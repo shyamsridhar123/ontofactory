@@ -118,6 +118,50 @@ def concepts_for_text(onto: Ontology, text: str, limit: int = 10) -> list[tuple[
     return hits[:max(0, limit)]
 
 
+def fields_for_text(onto: Ontology, doctype_ids: list[str], text: str, limit: int = 8) -> list[tuple[str, float]]:
+    """[(field id, score)] for fields of the given DocTypes and their child tables that share a term with text.
+
+    Two-step retrieval, as NVIDIA Auto Ontology does with terms and then columns: the caller picks the
+    DocTypes (best first), and this ranks their fields by the idf weight of the text terms each field's label
+    and fieldname contain. Terms from the first line (the issue title) count double. Words of the DocType
+    names themselves ("sales", "order") do not count, so a field does not match only because the text names
+    its DocType. A child table's fields score at 0.6 of the parent's, and ties keep the callers' DocType order.
+    """
+    index = _index(onto)
+    scope: list[tuple[str, float, int]] = []  # (doctype id, factor, rank)
+    for dt in doctype_ids:
+        if dt in onto.nodes and dt not in {d for d, _, _ in scope}:
+            scope.append((dt, 1.0, len(scope)))
+            for e in onto.out(dt, "hasChild"):
+                if e["dst"] in onto.nodes and e["dst"] not in {d for d, _, _ in scope}:
+                    scope.append((e["dst"], 0.6, len(scope)))
+    own = set().union(*(terms(onto.nodes[d]["label"]) for d, _, _ in scope))
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    title = terms(lines[0]) if lines else set()
+    useful = terms(text) - own
+    hits = []
+    for dt, factor, rank in scope:
+        for e in onto.out(dt, "hasField"):
+            node = onto.nodes.get(e["dst"])
+            shared = _node_terms(node) & useful if node else frozenset()
+            if shared:
+                value = factor * sum(index.weight(t) * (2 if t in title else 1) for t in shared)
+                hits.append((node["id"], round(value, 4), rank))
+    hits.sort(key=lambda h: (-h[1], h[2], h[0]))
+    return [(fid, score) for fid, score, _ in hits[:max(0, limit)]]
+
+
+PSEUDO_ROLES = frozenset({"All", "Guest"})
+
+
+def roles_for_text(onto: Ontology, text: str) -> list[str]:
+    """Roles whose whole name appears in the text: "Sales Manager" matches it, "Item Manager" does not.
+    Frappe's pseudo-roles All and Guest never match."""
+    query = terms(text)
+    return sorted(n["id"] for n in onto.nodes_of("Role")
+                  if n["label"] not in PSEUDO_ROLES and (words := terms(n["label"])) and words <= query)
+
+
 def neighbors(onto: Ontology, node_id: str, rel: str | None = None) -> list[str]:
     """Ids linked to node_id in either direction, optionally through one relation."""
     return sorted({e["dst"] for e in onto.out(node_id, rel)} | {e["src"] for e in onto.inn(node_id, rel)})

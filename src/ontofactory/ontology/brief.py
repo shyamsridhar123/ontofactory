@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 
-from .query import concepts_for_text
+from .query import concepts_for_text, fields_for_text, roles_for_text
 from .store import Ontology
 
 CHARS_PER_TOKEN = 4
@@ -24,11 +24,12 @@ def brief(onto: Ontology, work_item_text: str, max_tokens: int = 400) -> str:
     taken round-robin (the first line of every section, then the second, ...) so a tight budget still
     shows a little of each; a line that does not fit is skipped and shorter later lines may still fit.
     """
-    hits = [nid for nid, _ in concepts_for_text(onto, work_item_text, limit=12)]
-    return _fit(_sections(onto, hits), max(0, max_tokens) * CHARS_PER_TOKEN)
+    scored = concepts_for_text(onto, work_item_text, limit=12)
+    return _fit(_sections(onto, scored, work_item_text), max(0, max_tokens) * CHARS_PER_TOKEN)
 
 
-def _sections(onto: Ontology, hits: list[str]) -> list[tuple[str, list[str]]]:
+def _sections(onto: Ontology, scored: list[tuple[str, float]], text: str = "") -> list[tuple[str, list[str]]]:
+    hits = [nid for nid, _ in scored]
     doctypes: list[str] = []
     fields: list[str] = []
     reqs: list[str] = []
@@ -44,9 +45,23 @@ def _sections(onto: Ontology, hits: list[str]) -> list[tuple[str, list[str]]]:
         elif node["cls"] in ("Requirement", "DecisionCard"):
             _add(reqs, nid)
 
+    # Two-step retrieval: the best-matching DocTypes first, then their own fields ranked by the text's terms.
+    best = max((s for nid, s in scored if nid.startswith("DocType:")), default=0.0)
+    primary = [nid for nid, s in scored if nid.startswith("DocType:") and best and s >= 0.85 * best]
+    scoped = [f for f, _ in fields_for_text(onto, primary, text)] if text else []
+    fields = scoped + [f for f in fields if f not in scoped]
+    roles = roles_for_text(onto, text) if text else []
+    # Focus DocTypes (the primary matches and the owners of the ranked fields) come first and are the only
+    # ones whose handlers and controllers are listed; weaker matches follow in the DocTypes section.
+    focus: list[str] = []
+    for dt in primary + [f"DocType:{onto.nodes[f]['props'].get('doctype')}" for f in scoped]:
+        if dt in onto.nodes:
+            _add(focus, dt)
+    doctypes = focus + [d for d in doctypes if d not in focus] if focus else doctypes
+
     handlers: list[tuple[str, str, str]] = []  # (symbol, DocEvent, edge status)
     controllers: list[tuple[str, str]] = []
-    for dt in doctypes:
+    for dt in (focus or doctypes):
         for on in onto.inn(dt, "on"):
             handlers += [(h["src"], on["src"], h["status"]) for h in onto.inn(on["src"], "handles")]
         controllers += [(c["src"], dt) for c in onto.inn(dt, "implements")]
@@ -78,6 +93,7 @@ def _sections(onto: Ontology, hits: list[str]) -> list[tuple[str, list[str]]]:
     return [
         ("DocTypes", [_doctype_line(onto.nodes[d]) for d in doctypes]),
         ("Fields", [_field_line(onto.nodes[f]) for f in fields]),
+        ("Roles", [f"- {r.split(':', 1)[1]}" for r in roles]),
         ("Handlers", [f"- {s.split(':', 1)[1]} on {ev.split(':', 1)[1]}{_mark(st)}" for s, ev, st in handlers]
          + [f"- {s.split(':', 1)[1]} (controller of {dt.split(':', 1)[1]})" for s, dt in controllers]),
         ("Contracts", [_contract_line(onto.nodes[c]) for c in contracts if c in onto.nodes]),
