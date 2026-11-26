@@ -850,5 +850,25 @@ def test_repo_tests_launch_the_path_resolved_program(f, monkeypatch):
 
     monkeypatch.setattr(runner_mod.subprocess, "run", fake_run)
     f.config.tests.command = "bash sandbox/test-app.sh"
-    passed, _, _ = f.runner()._repo_tests()
+    passed, _, _, _ = f.runner()._repo_tests()
     assert seen["argv"][0] == "/opt/git/bin/bash" and passed
+
+
+def test_failure_excerpt_surfaces_the_exception_buried_above_the_summary():
+    """Regression (2026-11-26, Larkspur LFS-3): the fix prompt got only the output tail, which held the
+    test summary but not the ValidationError, and the fix agent guessed wrong three times."""
+    from ontofactory.lifecycle.runner import failure_excerpt
+
+    output = chr(10).join([
+        "Traceback (most recent call last):",
+        "    msg = 'Sales Order SAL-1 already exists against PO X'",
+        "frappe.exceptions.ValidationError: Sales Order SAL-1 already exists against PO X",
+        *[f"noise line {i}" for i in range(200)],
+        "test_missing_source_defaults_only_on_insert FAILED",
+        "Ran 5 tests in 7.5s",
+        "FAILED (errors=1)",
+    ])
+    text = failure_excerpt(output)
+    assert "frappe.exceptions.ValidationError: Sales Order SAL-1 already exists against PO X" in text
+    assert "FAILED (errors=1)" in text
+    assert text.count("ValidationError") == 1

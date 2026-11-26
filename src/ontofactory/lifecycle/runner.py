@@ -40,6 +40,7 @@ import json
 import math
 import os
 import secrets
+import re
 import shlex
 import shutil
 import subprocess
@@ -353,7 +354,7 @@ class Runner:
         attempts = 0
         while True:
             self._check_test_integrity(item)
-            passed, summary, shown = self._repo_tests()
+            passed, summary, shown, detail = self._repo_tests()
             item.metrics["fix_attempts"] = attempts
             if passed:
                 break
@@ -361,7 +362,8 @@ class Runner:
                 raise StageError(f"repository tests still failing after {attempts} fix attempt(s): `{shown}`: {summary}")
             attempts += 1
             values = {**self._values(item), "counterexamples": "", "surviving_mutants": "",
-                      "failing_tests": f"`{shown}`: {summary}", "uncovered_requirements": "", "vacuous_clauses": ""}
+                      "failing_tests": f"`{shown}`:" + chr(10) + (detail or summary),
+                      "uncovered_requirements": "", "vacuous_clauses": ""}
             self._fix(item, values, [f"`{shown}` failed: {summary}"], attempts)
         receipt = "\n".join(["## Receipt", "", *_sandbox_notes(self.config), "",
                              "Test lane: the router judged this an ordinary change, so the factory attempted no "
@@ -466,8 +468,10 @@ class Runner:
             raise StageError(f"refused: {self._spec_rel(item)} changed after decide (frozen {frozen[:12]}, now "
                              f"{current[:12]}{moved}); restore it, or answer the new cards and restart from plan")
 
-    def _repo_tests(self) -> tuple[bool, str, str]:
-        """(passed, output tail, command as shown) for the repository tests ([tests] command)."""
+    def _repo_tests(self) -> tuple[bool, str, str, str]:
+        """(passed, output tail, command as shown, failure detail) for the repository tests ([tests] command).
+        The detail adds the distinct exception lines from the whole output, which a verbose traceback
+        pushes far above the tail (LFS-3: the fix agent saw only the summary and guessed)."""
         from ..pdd.verify import summary_counts
 
         command = self.config.tests.command
@@ -477,13 +481,13 @@ class Runner:
             proc = subprocess.run(argv, cwd=self.repo, capture_output=True, encoding="utf-8", errors="replace",
                                   timeout=self.timeout_s)
         except subprocess.TimeoutExpired:
-            return False, f"timed out after {self.timeout_s:g} s", shown
+            return False, f"timed out after {self.timeout_s:g} s", shown, ""
         except OSError as exc:
-            return False, f"could not start: {exc}", shown
+            return False, f"could not start: {exc}", shown, ""
         output = proc.stdout + "\n" + proc.stderr
         counts = summary_counts(output)
         passed = proc.returncode == 0 and (counts is None or counts.get("passed", 0) > 0)
-        return passed, _tail(output), shown
+        return passed, _tail(output), shown, ("" if passed else failure_excerpt(output))
 
     # ------------------------------------------------------------ guards around agent runs
     def _snapshot(self) -> dict[str, bytes | None]:
@@ -847,6 +851,22 @@ def _refuse_lane(results: Sequence, who: str) -> None:
 
 def _last_line(text: str) -> str:
     return next((line.strip() for line in reversed((text or "").splitlines()) if line.strip()), "")
+
+
+_EXCEPTION_LINE = re.compile(r"^(?:[\w.]+\.)?(?:\w*Error|\w*Exception|\w*Failure|AssertionError)\b")
+
+
+def failure_excerpt(output: str, limit: int = 10) -> str:
+    """The last `limit` distinct exception lines in a test run's output, then its tail. Frappe and pytest
+    print the decisive error far above the summary, often inside a traceback of local variables."""
+    found: list[str] = []
+    for line in output.splitlines():
+        text = line.strip()
+        if _EXCEPTION_LINE.match(text) and text not in found:
+            found.append(text)
+    lines = [_clip(x, 400) for x in found[-limit:]]
+    tail = _tail(output, lines=8)
+    return chr(10).join(["Exception lines:", *lines, "", f"Output tail: {tail}"]) if lines else tail
 
 
 def _tail(text: str, lines: int = 5) -> str:
