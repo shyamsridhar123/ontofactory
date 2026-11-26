@@ -1,0 +1,1070 @@
+"""Stage machine for one work item, resumable from lifecycle.json.
+
+Stages run in order (model.STAGES; incidents start with observe). Each records its start,
+finish and evidence. A stage passes (or is skipped), waits for a person (decide, approve), or
+fails; waiting or failing stops the run and the next run() starts again at that stage.
+Human-lane items stop after route.
+
+Lanes. A proof-lane item takes the PDD path: plan writes intent, decision cards and contracts;
+decide waits until a person answers every card and freezes the spec; verify proves it. A
+test-lane item (an ordinary change) gets a short plan, no cards (decide is skipped), and a
+verify that runs the repository tests and says in the receipt that no proof was attempted.
+
+Agent stages are fenced. Issue text reaches a prompt only as quoted data. After each agent run
+the runner restores, and fails the stage on, any path that stage may not change: the planning
+agents may touch only specs/<id>/; implement and fix may touch nothing under specs/,
+.ontofactory/, .claude/, .github/, the run record or [project] protected_paths, except to append
+a card to the item's own decision-cards.md. Existing decision cards stay exactly as they were,
+and any answer or approver an agent writes on a new card is emptied before the commit, so only
+a person answers a card. The runner's own git calls never run repository hooks or fsmonitor.
+
+Dependencies are injected; None wires the default named on the right:
+  engine.run(prompt, cwd=, allowed_tools=, max_turns=, timeout=) -> result with text, usage,
+      cost_usd, duration_s, and ok/error when the engine reports failure    engine.ClaudeEngine
+  github: issue_view, issue_comment, issue_add_labels, issue_create, pr_create, pr_edit,
+      pr_checks_wait, pr_comment, pr_merge; a `calls` list, when present, is
+      appended to factory-runs/<item>.gh.jsonl after every stage             engine.GitHub
+  router_fn(work_item, ontology) -> RoutingDecision                         router.policy.route
+  ontology_fn(work_item) -> (ontology, brief, impact text); an optional
+      ontology_fn.refresh() drops a cached build                            ontology build/brief/impact
+  prover.validate_cards(spec_dir) -> [blocking problems]
+  prover.prove(spec_dir) -> Proof                                           PddProver (pdd package)
+  clock.now() -> timezone-aware datetime
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import json
+import math
+import os
+import secrets
+import shlex
+import subprocess
+import sys
+import tempfile
+from collections.abc import Iterable, Sequence
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+
+from ontofactory.lifecycle.integrity import integrity_problems
+
+from ..config import Config, load_config
+
+from .metrics import add_engine_result, item_metrics
+from .model import DONE, OBSERVE, STAGES, Item, Stage, WorkItem, load, route_record, save_items
+
+PROMPTS_DIR = Path(__file__).resolve().parents[1] / "engine" / "prompts"
+SRC_DIR = str(Path(__file__).resolve().parents[2])  # the directory that holds ontofactory/
+CONVENTIONS_FILE = Path(".ontofactory") / "conventions.md"
+RECORD_FILE = Path("factory-runs") / "lifecycle.json"
+CACHE_DIR = Path(".ontofactory") / "cache"  # code graph and graphify output
+CODE_GRAPH_FILE = CACHE_DIR / "code-graph.json"
+# never in an item commit
+FACTORY_OUTPUTS = (".ontofactory/ontology.json", CACHE_DIR.as_posix(), ".hypothesis", ".pytest_cache")
+SPEC_FILES = ("intent.md", "decision-cards.md", "contracts.py", "build-plan.md")  # the proof-lane plan writes these
+TEST_LANE_FILES = ("intent.md", "build-plan.md")
+CARDS_FILE = "decision-cards.md"
+RECEIPT_FILE = "receipt.md"  # written by verify, outside the frozen spec hash
+RECEIPT_JSON = "receipt.json"  # the evidence behind receipt.md, read by the ontology build
+APPROVED_FILE = "approved.sha256"  # the spec hash decide froze; `prove --ci` checks the spec still has it
+PLAN_TOOLS = ["Read", "Grep", "Glob", "Edit", "Write", "Bash(python -m py_compile:*)"]
+REVIEW_TOOLS = ["Read", "Grep", "Glob", "Edit"]
+CODE_TOOLS = ["Read", "Grep", "Glob", "Edit", "Write", "Bash(python -m pytest:*)", "Bash(pytest:*)",
+              "Bash(python -m py_compile:*)"]
+PROMPT_TOOLS = {"plan": PLAN_TOOLS, "plan_test": PLAN_TOOLS, "review_intent": REVIEW_TOOLS,
+                "review_overpromise": REVIEW_TOOLS}
+PROTECTED = (".ontofactory/", ".claude/", ".github/", ".gitattributes", ".gitmodules")  # beside specs/ and the record
+NO_IMPACT = "Not loaded: the router judged that this item needs no cross-module impact analysis."
+NO_CONVENTIONS = f"No {CONVENTIONS_FILE.as_posix()} in this repository: follow the existing code and tests."
+PLAN_PROMPTS = ("plan", "review_intent", "review_overpromise")
+FIX_REQUIRED = ("ontology_brief", "uncovered_requirements", "vacuous_clauses")  # fix.md has no slot for these
+SUITE = ("-m", "pytest", "-q", "-p", "no:cacheprovider", "--color=no")  # the default repository tests
+NEEDS_PROOF = "RESULT: needs proof lane"
+_CLEAN = object()  # a path git does not report as changed
+
+
+class StageError(Exception):
+    """A stage failed for a stated reason; the message becomes the stage evidence."""
+
+
+@dataclass
+class Proof:
+    """What prove found for one spec: the receipt, and everything that sends verify to the fix prompt."""
+
+    # per ensures clause and trusted entry: proved, checked, trusted, uncovered; "requirements": per requirement
+    receipt: dict
+    receipt_md: str
+    refuted: list[str] = field(default_factory=list)  # clause with its counterexample
+    uncovered: list[str] = field(default_factory=list)  # requirement ids with no evidence
+    vacuous: list[str] = field(default_factory=list)  # ensures clauses that killed no mutant
+    failed_tests: list[str] = field(default_factory=list)  # trusted-boundary tests not passing
+    survivors: list[str] = field(default_factory=list)  # surviving mutants: shown to the fixer, not blocking
+    mutation_score: float | None = None
+    untested: list[str] = field(default_factory=list)  # clauses no behaviour-changing mutant could test
+    spec_problems: list[str] = field(default_factory=list)  # spec files that do not read cleanly
+    evidence: dict = field(default_factory=dict)  # receipt.json: clause and test results, with the spec hash
+
+    def problems(self) -> list[str]:
+        return ([f"refuted {x}" for x in self.refuted]
+                + [f"uncovered requirement {x}" for x in self.uncovered]
+                + [f"vacuous clause {x} (killed no mutant)" for x in self.vacuous]
+                + [f"clause {x} untested (no mutant changed the target's behaviour)" for x in self.untested]
+                + [f"failing test {x}" for x in self.failed_tests]
+                + list(self.spec_problems))
+
+
+class SystemClock:
+    def now(self) -> datetime:
+        return datetime.now(timezone.utc)
+
+
+class Runner:
+    def __init__(self, repo_path: str | Path, config: Config | None = None, engine=None, github=None,
+                 router_fn=None, ontology_fn=None, prover=None, clock=None, *,
+                 record_path: str | Path | None = None, prompts_dir: str | Path | None = None,
+                 timeout_s: float = 3600.0, ci_timeout_s: float = 3600.0, ci_poll_s: float = 30.0) -> None:
+        self.repo = Path(repo_path).resolve()
+        self.config = config or load_config(self.repo)
+        self.engine = engine or _default_engine(self.config)
+        self.github = github or _default_github(self.config)
+        self.router_fn = router_fn or _default_router(self.config)
+        self.ontology_fn = ontology_fn or _default_ontology(self.repo, self.config)
+        self.prover = prover or PddProver(self.repo, notes=_sandbox_notes(self.config), timeout_s=timeout_s,
+                                          card_approvers=self.config.approval.card_approvers,
+                                          trusted_command=split_command(self.config.tests.trusted_command) or None)
+        self.clock = clock or SystemClock()
+        self.record_path = Path(record_path) if record_path else self.repo / RECORD_FILE
+        self.prompts_dir = Path(prompts_dir) if prompts_dir else PROMPTS_DIR
+        self.timeout_s, self.ci_timeout_s, self.ci_poll_s = timeout_s, ci_timeout_s, ci_poll_s
+        self._issues: dict[str, WorkItem] = {}
+        self._views: dict[str, tuple] = {}
+        self._gh_logged = len(getattr(self.github, "calls", None) or [])  # earlier calls are not this run's
+
+    # ------------------------------------------------------------ public
+    def run(self, item_id: str, issue: int | str | None = None, restart_from: str | None = None,
+            stop_after: str | None = None) -> Item:
+        """Start or resume an item. A new item needs its GitHub issue (number or URL).
+        restart_from drops that stage and every later record so they run again (for example
+        "plan" after a decision card changed the contract). stop_after runs no stage past it
+        (ontofactory plan stops after "plan")."""
+        item = load(self.record_path).item(item_id)
+        if item is None:
+            if issue is None:
+                raise ValueError(f"{item_id} is not in {self.record_path}: give its GitHub issue number or URL")
+            item = Item(id=item_id, issue_url=self._issue_url(issue))
+        if restart_from:
+            self._restart(item, restart_from)
+        last = _order(item).index(stop_after) if stop_after else None
+        while todo := self.pending(item):
+            if last is not None and _order(item).index(todo[0]) > last:
+                break
+            if not self._run_stage(item, todo[0]):
+                break
+        self._save(item)
+        return item
+
+    def pending(self, item: Item) -> list[str]:
+        """Stages still to run, in order; none once a human-lane item has been routed."""
+        if item.done("route") and (item.route or {}).get("lane") == "human":
+            return []
+        return [name for name in _order(item) if not item.done(name)]
+
+    def observe_incident(self, title: str, body: str, suspects_pr_url: str | None = None) -> Item:
+        """Open an issue labeled incident and record an incident item with a passed observe stage.
+        run(item.id) then takes it through intake, route and the rest."""
+        started = self._now()
+        text = body + (f"\n\nSuspected change: {suspects_pr_url}" if suspects_pr_url else "")
+        url = self.github.issue_create(title, text, ["incident"])
+        item = Item(id=f"INC-{url.rstrip('/').rsplit('/', 1)[-1]}", type="incident", title=title, issue_url=url,
+                    suspects=[suspects_pr_url] if suspects_pr_url else [])
+        evidence = f"opened incident issue {url}" + (f"; suspects {suspects_pr_url}" if suspects_pr_url else "")
+        item.stages.append(Stage(OBSERVE, "passed", started, self._now(), evidence))
+        self._log_gh(item, OBSERVE)
+        self._save(item)
+        return item
+
+    # ------------------------------------------------------------ stage machine
+    def _run_stage(self, item: Item, name: str) -> bool:
+        stage = item.stage(name)
+        if stage is None:
+            stage = Stage(name, "running", self._now())
+            item.stages.append(stage)
+        else:  # a re-run keeps its first start, so time spent waiting counts toward the stage
+            stage.status, stage.finished_at = "running", None
+        self._save(item)
+        try:
+            status, evidence = getattr(self, f"_{name}")(item)
+        except Exception as exc:  # the stage boundary: record any failure and stop
+            status, evidence = "failed", str(exc) if isinstance(exc, StageError) else f"{type(exc).__name__}: {exc}"
+        stage.status, stage.evidence, stage.finished_at = status, _clip(evidence, 2000), self._now()
+        self._log_gh(item, name)
+        self._save(item)
+        return status in DONE
+
+    def _restart(self, item: Item, name: str) -> None:
+        if name not in STAGES:  # observe is recorded once, by observe_incident, and always kept
+            raise ValueError(f"unknown stage {name!r}; expected one of {', '.join(STAGES)}")
+        keep = {OBSERVE, *STAGES[:STAGES.index(name)]}
+        item.stages = [s for s in item.stages if s.name in keep]
+
+    # ------------------------------------------------------------ stages
+    def _intake(self, item: Item) -> tuple[str, str]:
+        wi = self._work_item(item, refresh=True)
+        item.title, item.issue_url = wi.title, wi.issue_url
+        item.metrics["issue_sha"] = _issue_sha(wi)
+        labels = ", ".join(wi.labels) or "none"
+        return "passed", f"read {wi.issue_url}: {wi.title!r}, {len(wi.body)} chars, labels: {labels}"
+
+    def _route(self, item: Item) -> tuple[str, str]:
+        onto, _, _ = self._view(item)
+        decision = self.router_fn(self._work_item(item), onto)
+        item.route = route_record(decision)
+        if item.type != "incident":
+            item.type = decision.work_type
+        self.github.issue_comment(item.issue_url, _route_comment(item, getattr(decision, "reasons", [])))
+        self.github.issue_add_labels(item.issue_url, [f"lane:{item.route['lane']}", f"type:{item.type}"])
+        r = item.route
+        stop = "; human lane, the factory stops here" if r["lane"] == "human" else ""
+        return "passed", (f"lane {r['lane']}, work type {r['work_type']}, load_graph {r['load_graph']}, "
+                          f"abstained {r['abstained']}, backend {r['backend']}; comment and labels posted{stop}")
+
+    def _plan(self, item: Item) -> tuple[str, str]:
+        branch = self._checkout(item)
+        wi = self._work_item(item)
+        if item.metrics.get("issue_sha") not in (None, _issue_sha(wi)):
+            raise StageError(f"{item.issue_url} changed since intake read it: rerun with --restart-from intake "
+                             "to plan from the new text")
+        lane = self._lane(item)
+        prompts, required = (PLAN_PROMPTS, SPEC_FILES) if lane == "proof" else (("plan_test",), TEST_LANE_FILES)
+        values = {**self._values(item), **_issue_values(wi)}
+        cards = self._cards_bytes(item)
+        before = self._snapshot()
+        try:
+            results = [self._engine(item, self._render(name, values), PROMPT_TOOLS[name]) for name in prompts]
+        finally:  # a failed agent run is checked too: what it left behind must not reach the next run
+            _, cleared = self._settle(item, "planning agents", before, cards, allowed=[f"{self._spec_rel(item)}/"])
+        _refuse_lane(results, "planning agent")
+        missing = [name for name in required if not (self._spec_dir(item) / name).is_file()]
+        if missing:
+            raise StageError(f"plan did not write {', '.join(missing)} in {self._spec_rel(item)}")
+        sha = self._commit(f"{item.id}: plan, intent and decision cards" if lane == "proof"
+                           else f"{item.id}: plan (test lane)")
+        self._refresh_view(item)  # implement and fix get a brief that knows this item's spec
+        said = "; ".join(f"{name}: {_last_line(r.text)}" for name, r in zip(prompts, results))
+        note = f"; emptied the answers and approvers agents wrote on {_cards(cleared)}" if cleared else ""
+        return "passed", f"{branch} commit {sha}; {lane} lane; brief {item.metrics['brief_tokens']} tokens; {said}{note}"
+
+    def _decide(self, item: Item) -> tuple[str, str]:
+        from ..pdd.intent import parse_cards
+
+        self._checkout(item)
+        lane = self._lane(item)
+        if lane != "proof":
+            return "skipped", f"{lane} lane: no formal spec and no decision cards; a person reviews the pull request"
+        spec_dir = self._spec_dir(item)
+        problems = self.prover.validate_cards(spec_dir)
+        if problems:
+            return "waiting", f"{len(problems)} decision card(s) need an answer and an approver: " + "; ".join(problems)
+        cards = parse_cards((spec_dir / CARDS_FILE).read_text(encoding="utf-8"))
+        approvals = {str(c.number): _card_sig(c) for c in cards}
+        contract = spec_hash(spec_dir, skip=(CARDS_FILE,))
+        approved_contract, approved = item.metrics.get("contract_hash"), item.metrics.get("approvals") or {}
+        if approved_contract and contract != approved_contract and all(
+                approved.get(n) == sig for n, sig in approvals.items()):
+            return "waiting", (f"{self._spec_rel(item)} changed since it was approved (contract "
+                               f"{approved_contract[:12]}, now {contract[:12]}) and no decision card was added or "
+                               "re-approved: a person approves the change on a card, or restores the spec")
+        frozen = spec_hash(spec_dir)
+        (spec_dir / APPROVED_FILE).write_text(frozen + "\n", encoding="utf-8", newline="\n")
+        sha = self._commit(f"{item.id}: decision cards answered")
+        item.metrics.update(spec_hash=frozen, contract_hash=contract, approvals=approvals)
+        names = "; ".join(sorted({" ".join(c.approved_by.split()) for c in cards}))
+        simulated = "; approvals in this sandbox are simulated" if self.config.approval.approver else ""
+        return "passed", (f"every decision card answered; approved by {names}{simulated}; spec frozen at "
+                          f"{frozen[:12]}" + (f"; commit {sha}" if sha else ""))
+
+    def _implement(self, item: Item) -> tuple[str, str]:
+        branch = self._checkout(item)
+        name = "implement" if self._lane(item) == "proof" else "implement_test"
+        prompt = self._render(name, self._values(item))  # before the snapshot: a rebuilt ontology writes its cache
+        cards = self._cards_bytes(item)
+        before = self._snapshot()
+        try:
+            result = self._engine(item, prompt, CODE_TOOLS)
+        finally:
+            new, _ = self._settle(item, "implement agent", before, cards, **self._code_rules(item))
+        _refuse_lane([result], "implement agent")
+        if blocked := _blocked(result.text):
+            self._commit(f"{item.id}: implement blocked")
+            self._block(item, "implement agent", blocked, new, [])
+        sha = self._commit(f"{item.id}: implement {item.title}")
+        if sha is None:
+            raise StageError("the implement agent changed no files")
+        return "passed", f"{branch} commit {sha}; {_last_line(result.text)}"
+
+    def _verify(self, item: Item) -> tuple[str, str]:
+        self._checkout(item)
+        if self._lane(item) != "proof":
+            return self._verify_tests(item)
+        spec_dir = self._spec_dir(item)
+        frozen = item.metrics.get("spec_hash")
+        if not frozen:
+            raise StageError("no frozen spec hash: decide has not passed")
+        attempts = 0
+        while True:
+            self._check_frozen(item, frozen)
+            self._check_test_integrity(item)
+            proof = self.prover.prove(spec_dir)
+            item.receipt, item.metrics["mutation_score"] = dict(proof.receipt), proof.mutation_score
+            item.metrics["fix_attempts"] = attempts
+            problems = proof.problems()
+            if not problems:
+                break
+            if attempts >= self.config.pdd.max_fix_attempts:
+                raise StageError(f"still failing after {attempts} fix attempt(s): " + "; ".join(problems))
+            attempts += 1
+            self._fix(item, self._fix_values(item, proof), problems, attempts)
+        (spec_dir / RECEIPT_FILE).write_text(proof.receipt_md, encoding="utf-8", newline="\n")
+        (spec_dir / RECEIPT_JSON).write_text(json.dumps(proof.evidence, indent=2) + "\n", encoding="utf-8",
+                                             newline="\n")
+        sha = self._commit(f"{item.id}: receipt")
+        item.metrics["verified_sha"] = self._git("rev-parse", "HEAD")
+        counts = ", ".join(f"{v} {k}" for k, v in proof.receipt.items() if k != "requirements")
+        return "passed", (f"{counts}; mutation score {proof.mutation_score}; "
+                          f"{attempts} fix attempt(s); receipt commit {sha}")
+
+    def _check_test_integrity(self, item: Item) -> None:
+        """Refuse a branch that deleted tests, removed test functions or added skip markers."""
+        try:
+            problems = integrity_problems(self.repo, self.config.project.default_branch)
+        except RuntimeError as exc:
+            raise StageError(f"test-integrity check could not run: {exc}") from exc
+        item.metrics["test_integrity"] = "clean" if not problems else problems
+        if problems:
+            raise StageError("test integrity: the branch weakened the test suite, a person must decide: "
+                             + "; ".join(problems))
+
+    def _verify_tests(self, item: Item) -> tuple[str, str]:
+        """Test lane: the repository tests, with the fix loop; the receipt says no proof was attempted."""
+        attempts = 0
+        while True:
+            self._check_test_integrity(item)
+            passed, summary, shown = self._repo_tests()
+            item.metrics["fix_attempts"] = attempts
+            if passed:
+                break
+            if attempts >= self.config.pdd.max_fix_attempts:
+                raise StageError(f"repository tests still failing after {attempts} fix attempt(s): `{shown}`: {summary}")
+            attempts += 1
+            values = {**self._values(item), "counterexamples": "", "surviving_mutants": "",
+                      "failing_tests": f"`{shown}`: {summary}", "uncovered_requirements": "", "vacuous_clauses": ""}
+            self._fix(item, values, [f"`{shown}` failed: {summary}"], attempts)
+        receipt = "\n".join(["## Receipt", "", *_sandbox_notes(self.config), "",
+                             "Test lane: the router judged this an ordinary change, so the factory attempted no "
+                             "proof. No requirement here is proved, checked or trusted by the PDD engine.", "",
+                             f"Repository tests: `{shown}` passed: {summary}."]).replace("\n\n\n", "\n\n")
+        (self._spec_dir(item) / RECEIPT_FILE).write_text(receipt + "\n", encoding="utf-8", newline="\n")
+        item.receipt = dict.fromkeys(("proved", "checked", "trusted", "uncovered"), 0)
+        item.metrics["mutation_score"] = None
+        sha = self._commit(f"{item.id}: receipt (test lane)")
+        item.metrics["verified_sha"] = self._git("rev-parse", "HEAD")
+        return "passed", (f"test lane, no proof attempted: `{shown}` passed ({summary}); "
+                          f"{attempts} fix attempt(s); receipt commit {sha}")
+
+    def _pr(self, item: Item) -> tuple[str, str]:
+        branch = self._checkout(item)
+        receipt = self._spec_dir(item) / RECEIPT_FILE
+        if not receipt.is_file():
+            raise StageError(f"no {RECEIPT_FILE} in {self._spec_rel(item)}: verify has not passed")
+        self._git("push", "-u", "origin", branch)
+        body = self._pr_body(item, receipt.read_text(encoding="utf-8"))
+        if item.pr_url:  # a re-run after verify: the PR body must carry the receipt verify just wrote
+            self.github.pr_edit(item.pr_url, body)
+            return "passed", f"pushed {branch}; receipt in {item.pr_url} updated"
+        item.pr_url = self.github.pr_create(branch, self.config.project.default_branch,
+                                            f"{item.id}: {item.title}", body)
+        return "passed", f"pushed {branch}; PR {item.pr_url}"
+
+    def _ci(self, item: Item) -> tuple[str, str]:
+        passed, checks = self.github.pr_checks_wait(item.pr_url, timeout_s=self.ci_timeout_s, poll_s=self.ci_poll_s)
+        summary = ", ".join(f"{c.get('name') or c.get('context') or '?'} "
+                            f"{(c.get('conclusion') or c.get('state') or 'pending').lower()}" for c in checks)
+        if not passed:
+            raise StageError(f"CI did not pass for {item.pr_url}: {summary or 'no checks reported'}")
+        return "passed", f"{len(checks)} check(s): {summary}"
+
+    def _approve(self, item: Item) -> tuple[str, str]:
+        approver = self.config.approval.approver
+        if not approver:
+            return "waiting", "[approval] approver is not set: a person must approve this pull request"
+        self.github.pr_comment(item.pr_url, (
+            f"Approved by {approver}.\n\nThis approval is simulated in the {self.config.project.name} sandbox: "
+            "it records the configured sandbox approver, not a review by a real person."))
+        return "passed", f"approved by {approver} (simulated in the sandbox); comment on {item.pr_url}"
+
+    def _merge(self, item: Item) -> tuple[str, str]:
+        verified = item.metrics.get("verified_sha")
+        if not verified:
+            raise StageError("no verified commit recorded: restart from verify")
+        self.github.pr_merge(item.pr_url, method="squash", match_head_commit=verified)
+        return "passed", f"squash-merged {item.pr_url} at the verified head {verified[:12]}"
+
+    def _deploy(self, item: Item) -> tuple[str, str]:
+        command = self.config.deploy.command
+        if not command:
+            return "skipped", "no [deploy] command configured"
+        branch = self.config.project.default_branch
+        self._git("checkout", branch)
+        self._git("pull", "--ff-only", "origin", branch)
+        sha = self._git("rev-parse", "--short", "HEAD")
+        return "passed", f"deployed {branch} at {sha} with `{command}`: {self._shell(command, item)}"
+
+    def _smoke(self, item: Item) -> tuple[str, str]:
+        command = self.config.smoke.command
+        if not command:
+            return "skipped", "no [smoke] command configured"
+        return "passed", f"`{command}`: {self._shell(command, item)}"
+
+    # ------------------------------------------------------------ verify helpers
+    def _fix(self, item: Item, values: dict, problems: list[str], attempt: int) -> None:
+        prompt = self._render("fix", values, FIX_REQUIRED)
+        cards = self._cards_bytes(item)
+        before = self._snapshot()
+        try:
+            result = self._engine(item, prompt, CODE_TOOLS)
+        finally:
+            new, _ = self._settle(item, "fix agent", before, cards, **self._code_rules(item))
+        self._commit(f"{item.id}: fix attempt {attempt}")  # a blocked fixer's new card is kept on the branch
+        if blocked := _blocked(result.text):
+            self._block(item, "fix agent", blocked, new, problems)
+
+    def _block(self, item: Item, who: str, line: str, new: list[int], problems: list[str]) -> None:
+        """An agent stopped on a contract problem. In the proof lane its new card reopens decide, so
+        the next run waits there until a person answers it. Always raises StageError."""
+        still = "; open problems: " + "; ".join(problems) if problems else ""
+        if self._lane(item) != "proof" or not new:
+            missing = "" if new else f" but appended no decision card to {CARDS_FILE}"
+            raise StageError(f"{who} stopped with {line!r}{missing}: a person must look{still}")
+        decide = item.stage("decide")
+        if decide is not None:
+            decide.status, decide.finished_at = "waiting", self._now()
+            decide.evidence = (f"{_cards(new)} raised by the {who} needs an answer and an approver; if the answer "
+                               f"changes the contract, run `ontofactory plan {item.id} --replan` before resuming")
+        raise StageError(f"{who} blocked on {_cards(new)}: decide waits for a person{still}")
+
+    def _check_frozen(self, item: Item, frozen: str) -> None:
+        spec_dir = self._spec_dir(item)
+        current = spec_hash(spec_dir)
+        approved_file = spec_dir / APPROVED_FILE
+        approved = approved_file.read_text(encoding="utf-8").strip() if approved_file.is_file() else ""
+        if current != frozen or approved != frozen:
+            moved = "" if approved == frozen else f", {APPROVED_FILE} {approved[:12] or 'missing'}"
+            raise StageError(f"refused: {self._spec_rel(item)} changed after decide (frozen {frozen[:12]}, now "
+                             f"{current[:12]}{moved}); restore it, or answer the new cards and restart from plan")
+
+    def _repo_tests(self) -> tuple[bool, str, str]:
+        """(passed, output tail, command as shown) for the repository tests ([tests] command)."""
+        from ..pdd.verify import summary_counts
+
+        command = self.config.tests.command
+        argv = split_command(command) if command else [sys.executable, *SUITE]
+        shown = command or "python " + " ".join(SUITE)
+        try:
+            proc = subprocess.run(argv, cwd=self.repo, capture_output=True, encoding="utf-8", errors="replace",
+                                  timeout=self.timeout_s)
+        except subprocess.TimeoutExpired:
+            return False, f"timed out after {self.timeout_s:g} s", shown
+        except OSError as exc:
+            return False, f"could not start: {exc}", shown
+        output = proc.stdout + "\n" + proc.stderr
+        counts = summary_counts(output)
+        passed = proc.returncode == 0 and (counts is None or counts.get("passed", 0) > 0)
+        return passed, _tail(output), shown
+
+    # ------------------------------------------------------------ guards around agent runs
+    def _snapshot(self) -> dict[str, bytes | None]:
+        """Content of every path git reports as changed or untracked (ignored files and bytecode left out)."""
+        proc = self._git_proc("status", "--porcelain=v1", "-z", "--untracked-files=all")
+        if proc.returncode != 0:
+            raise StageError(f"git status failed: {(proc.stderr or proc.stdout).strip()}")
+        paths: set[str] = set()
+        rename_source = False
+        for entry in proc.stdout.split("\0"):
+            if rename_source:
+                paths.add(entry)
+            elif len(entry) > 3:
+                paths.add(entry[3:])
+            rename_source = not rename_source and len(entry) > 3 and entry[0] in "RC"
+        return {p: _read_bytes(self.repo / p) for p in paths if p and not _bytecode(p)}
+
+    def _guard_paths(self, who: str, before: dict, allowed: Sequence[str] | None = None,
+                     forbidden: Sequence[str] = (), exempt: Iterable[str] = ()) -> None:
+        """Fail the stage, after restoring them, when the agents changed paths outside `allowed`
+        (when given) or inside `forbidden` (other than `exempt`)."""
+        after = self._snapshot()
+        changed = sorted(p for p in before.keys() | after.keys() if before.get(p, _CLEAN) != after.get(p, _CLEAN))
+        bad = [p for p in changed if (not _under(p, allowed) if allowed is not None
+                                      else _under(p, forbidden) and not _under(p, exempt))]
+        if bad:
+            self._restore(before, bad)
+            shown = ", ".join(bad[:8]) + (f" and {len(bad) - 8} more" if len(bad) > 8 else "")
+            raise StageError(f"the {who} changed paths this stage may not change: {shown}; they were restored")
+
+    def _settle(self, item: Item, who: str, before: dict, cards: bytes | None, **rules) -> tuple[list[int], list[int]]:
+        """Both guards after an agent stage, the path guard first; the card guard runs even when the
+        path guard failed. Returns the card guard's (new cards, emptied cards)."""
+        try:
+            self._guard_paths(who, before, **rules)
+        finally:
+            found = self._guard_cards(item, who, cards)
+        return found
+
+    def _code_rules(self, item: Item) -> dict:
+        """Implement and fix: nothing under specs/ (but appending to the item's own cards), the
+        factory's config, the agent and CI settings, the run record or [project] protected_paths."""
+        forbidden = [f"{self.config.pdd.specs_dir.strip('/')}/", *PROTECTED, *self._record_paths(),
+                     *self.config.project.protected_paths]
+        return {"forbidden": forbidden, "exempt": [f"{self._spec_rel(item)}/{CARDS_FILE}"]}
+
+    def _restore(self, before: dict, paths: list[str]) -> None:
+        for p in paths:
+            target = self.repo / p
+            if p in before:  # changed before the stage too (a person's edit): put that version back
+                if before[p] is None:
+                    _remove(target)
+                else:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(before[p])
+            elif self._git_proc("cat-file", "-e", f"HEAD:{p}").returncode == 0:
+                self._git("checkout", "HEAD", "--", p)
+            else:
+                _remove(target)
+
+    def _cards_bytes(self, item: Item) -> bytes | None:
+        return _read_bytes(self._spec_dir(item) / CARDS_FILE)
+
+    def _guard_cards(self, item: Item, who: str, before: bytes | None) -> tuple[list[int], list[int]]:
+        """Existing cards must come out of an agent stage exactly as they went in (else the file is
+        restored and the stage fails); answers and approvers on new cards are emptied, because only
+        a person answers a card. Returns (new card numbers, numbers whose answers were emptied)."""
+        from ..pdd.intent import clear_answers, parse_cards
+
+        path = self._spec_dir(item) / CARDS_FILE
+        after_raw = _read_bytes(path)
+        after_text = after_raw.decode("utf-8-sig", errors="replace") if after_raw is not None else ""
+        old = parse_cards(before.decode("utf-8-sig", errors="replace") if before is not None else "")
+        new = parse_cards(after_text)
+        old_keys = {(c.number, _card_sig(c)) for c in old}  # a renumbered card counts as removed
+        new_keys = {(c.number, _card_sig(c)) for c in new}
+        lost = sorted({c.number for c in old if (c.number, _card_sig(c)) not in new_keys})
+        if lost:
+            if before is None:
+                _remove(path)
+            else:
+                path.write_bytes(before)
+            raise StageError(f"the {who} removed or changed decision card(s) {_cards(lost)}; existing cards stay "
+                             f"exactly as they are, so {CARDS_FILE} was restored")
+        fresh = [i for i, c in enumerate(new) if (c.number, _card_sig(c)) not in old_keys]
+        filled = [i for i in fresh if new[i].answer.strip() or new[i].approved_by.strip()]
+        if filled:
+            path.write_text(clear_answers(after_text, set(filled)), encoding="utf-8", newline="\n")
+        return [new[i].number for i in fresh], [new[i].number for i in filled]
+
+    # ------------------------------------------------------------ helpers
+    def _now(self) -> str:
+        return self.clock.now().isoformat(timespec="seconds")
+
+    def _save(self, item: Item) -> None:
+        item.metrics = item_metrics(item)
+        save_items(self.record_path, [item], repo=self.config.project.github or self.config.project.name)
+
+    def _log_gh(self, item: Item, stage: str) -> None:
+        """Append the gh calls made since the last flush to factory-runs/<item>.gh.jsonl."""
+        calls = getattr(self.github, "calls", None)
+        if not isinstance(calls, list) or len(calls) <= self._gh_logged:
+            return
+        path = self.record_path.parent / f"{item.id}.gh.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8", newline="\n") as log:
+            for call in calls[self._gh_logged:]:
+                log.write(json.dumps({"stage": stage, "call": call}, default=str, ensure_ascii=False) + "\n")
+        self._gh_logged = len(calls)
+
+    def _issue_url(self, issue: int | str) -> str:
+        ref = str(issue).lstrip("#")
+        if ref.startswith(("http://", "https://")):
+            return ref
+        if not self.config.project.github:
+            raise ValueError("[project] github is not set: give the issue as a URL")
+        return f"https://github.com/{self.config.project.github}/issues/{ref}"
+
+    def _work_item(self, item: Item, refresh: bool = False) -> WorkItem:
+        if refresh or item.id not in self._issues:
+            data = self.github.issue_view(item.issue_url)
+            labels = [x if isinstance(x, str) else x.get("name", "") for x in data.get("labels") or []]
+            self._issues[item.id] = WorkItem(item.id, data.get("title", ""), data.get("body") or "", labels,
+                                             data.get("url") or item.issue_url)
+        return self._issues[item.id]
+
+    def _lane(self, item: Item) -> str:
+        return (item.route or {}).get("lane") or "proof"  # unrouted: the strictest lane
+
+    def _view(self, item: Item) -> tuple:
+        if item.id not in self._views:
+            self._views[item.id] = self.ontology_fn(self._work_item(item))
+        return self._views[item.id]
+
+    def _refresh_view(self, item: Item) -> None:
+        self._views.pop(item.id, None)
+        getattr(self.ontology_fn, "refresh", lambda: None)()
+
+    def _values(self, item: Item) -> dict:
+        """Prompt values shared by every template (engine/prompts/*.md placeholders)."""
+        _, brief, impact = self._view(item)
+        item.metrics["brief_tokens"] = math.ceil(len(brief) / 4)  # the brief.py estimate: chars / 4
+        conventions = self.repo / CONVENTIONS_FILE
+        return {
+            "item_id": item.id,
+            "issue_title": _quoted(item.title),
+            "ontology_brief": brief,
+            "impact": impact if (item.route or {}).get("load_graph") else NO_IMPACT,
+            "repo_conventions": conventions.read_text(encoding="utf-8") if conventions.is_file() else NO_CONVENTIONS,
+        }
+
+    def _fix_values(self, item: Item, proof: Proof) -> dict:
+        untested = [f"{x} (untested: no mutant changed the target's behaviour)" for x in proof.untested]
+        return {**self._values(item),
+                "counterexamples": "\n".join(proof.refuted), "surviving_mutants": "\n".join(proof.survivors),
+                "failing_tests": "\n".join(proof.failed_tests),
+                "uncovered_requirements": "\n".join([*proof.uncovered, *proof.spec_problems]),
+                "vacuous_clauses": "\n".join([*proof.vacuous, *untested])}
+
+    def _render(self, name: str, values: dict, required: Sequence[str] = ("ontology_brief",)) -> str:
+        """Fill prompts/<name>.md like engine.render_prompt (unknown placeholders stay as written).
+        A required value the template has no placeholder for is appended as its own section:
+        DESIGN.md puts the ontology brief into every agent prompt."""
+        fill = _Values(values)
+        text = (self.prompts_dir / f"{name}.md").read_text(encoding="utf-8").format_map(fill).rstrip()
+        for key in required:
+            if key not in fill.used and values.get(key):
+                text += f"\n\n# {key.replace('_', ' ').capitalize()}\n\n{values[key]}"
+        return text + "\n"
+
+    def _engine(self, item: Item, prompt: str, tools: list[str]):
+        result = self.engine.run(prompt, cwd=str(self.repo), allowed_tools=tools,
+                                 max_turns=self.config.engine.max_turns, timeout=self.timeout_s)
+        add_engine_result(item.metrics, result)
+        if not getattr(result, "ok", True):
+            raise StageError(f"engine run failed: {getattr(result, 'error', None) or _last_line(result.text)}")
+        return result
+
+    def _spec_dir(self, item: Item) -> Path:
+        return self.repo / self.config.pdd.specs_dir / item.id
+
+    def _spec_rel(self, item: Item) -> str:
+        return f"{self.config.pdd.specs_dir.strip('/')}/{item.id}"
+
+    def _pr_body(self, item: Item, receipt_md: str) -> str:
+        route = item.route or {}
+        receipt = receipt_md if receipt_md.lstrip().startswith("## Receipt") else "## Receipt\n\n" + receipt_md
+        lines = [f"Closes {item.issue_url}", "",
+                 f"Work item {item.id}, built by ontofactory on branch factory/{item.id}. "
+                 f"Route: lane {route.get('lane')}, work type {route.get('work_type')}, "
+                 f"backend {route.get('backend')}. Spec, decision cards and receipt: {self._spec_rel(item)}/.", ""]
+        if self.config.approval.approver:
+            lines += [f"Approvals in this sandbox are simulated ({self.config.approval.approver}).", ""]
+        return "\n".join(lines) + receipt
+
+    def _checkout(self, item: Item) -> str:
+        """Check out factory/<item-id>, creating it from the default branch the first time."""
+        branch = f"factory/{item.id}"
+        if self._git_proc("rev-parse", "--verify", "--quiet", f"refs/heads/{branch}").returncode == 0:
+            self._git("checkout", branch)
+        else:
+            self._git("checkout", "-b", branch, self.config.project.default_branch)
+        return branch
+
+    def _commit(self, message: str) -> str | None:
+        """Stage everything except the run record and the factory's own outputs and commit;
+        None when nothing changed."""
+        self._git("add", "-A", "--", ".", *self._exclude_record())
+        if self._git_proc("diff", "--cached", "--quiet").returncode == 0:
+            return None
+        self._git("commit", "--no-verify", "-m", message)
+        return self._git("rev-parse", "--short", "HEAD")
+
+    def _record_paths(self) -> list[str]:
+        """The run record's directory, relative to the repo, when it lies inside it."""
+        try:
+            return [self.record_path.resolve().parent.relative_to(self.repo).as_posix().rstrip("/") + "/"]
+        except ValueError:
+            return []
+
+    def _exclude_record(self) -> list[str]:
+        """Pathspecs that keep the factory's outputs, the run record and the gh call logs out of commits."""
+        excluded = [f":(exclude){path}" for path in FACTORY_OUTPUTS]
+        try:
+            record = self.record_path.resolve().relative_to(self.repo).as_posix()
+        except ValueError:
+            return excluded
+        folder = record.rsplit("/", 1)[0] + "/" if "/" in record else ""
+        return [*excluded, f":(exclude){record}", f":(exclude){folder}*.gh.jsonl"]
+
+    def _git(self, *args: str) -> str:
+        proc = self._git_proc(*args)
+        if proc.returncode != 0:
+            raise StageError(f"git {' '.join(args)} failed: {(proc.stderr or proc.stdout).strip()}")
+        return proc.stdout.strip()
+
+    def _git_proc(self, *args: str) -> subprocess.CompletedProcess:
+        # an agent can write .git/hooks; the runner's own git never runs them or an fsmonitor
+        hardened = ["-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false"]
+        return subprocess.run(["git", *hardened, *args], cwd=self.repo, capture_output=True, encoding="utf-8",
+                              errors="replace")
+
+    def _shell(self, command: str, item: Item) -> str:
+        """Run a configured command (no shell; {item} becomes the item id); returns its output tail."""
+        try:
+            proc = subprocess.run(split_command(command.replace("{item}", item.id)), cwd=self.repo,
+                                  capture_output=True, encoding="utf-8", errors="replace", timeout=self.timeout_s)
+        except subprocess.TimeoutExpired as exc:
+            raise StageError(f"`{command}` timed out after {self.timeout_s:g} s") from exc
+        tail = _tail(proc.stdout + proc.stderr)
+        if proc.returncode != 0:
+            raise StageError(f"`{command}` exited {proc.returncode}: {tail}")
+        return tail
+
+
+class _Values(dict):
+    """format_map values that remember which keys the template used; unknown keys stay as written."""
+
+    def __init__(self, values: dict) -> None:
+        super().__init__(values)
+        self.used: set[str] = set()
+
+    def __getitem__(self, key: str) -> object:
+        if key in self:
+            self.used.add(key)
+        return super().__getitem__(key)
+
+    def __missing__(self, key: str) -> str:
+        return "{" + key + "}"
+
+
+def spec_hash(spec_dir: str | Path, skip: tuple[str, ...] = ()) -> str:
+    """sha256 of specs/<id> without the receipt, the approval record and bytecode (pdd.intent.spec_dir_hash)."""
+    from ..pdd.intent import spec_dir_hash
+
+    return spec_dir_hash(spec_dir, skip)
+
+
+def split_command(command: str) -> list[str]:
+    """argv of a configured command, run without a shell. On Windows a backslash is a path separator,
+    so the command splits without POSIX escapes and quotes around a whole argument are dropped:
+    quote an argument that holds spaces, as in "C:\\Program Files\\Git\\bin\\bash.exe" deploy.sh."""
+    if os.name != "nt":
+        return shlex.split(command)
+    parts = shlex.split(command, posix=False)
+    return [p[1:-1] if len(p) > 1 and p[0] == p[-1] and p[0] in "\"'" else p for p in parts]
+
+
+def _order(item: Item) -> tuple[str, ...]:
+    return (OBSERVE, *STAGES) if item.stage(OBSERVE) else STAGES
+
+
+def _route_comment(item: Item, reasons: Sequence[str]) -> str:
+    r = item.route
+    lines = [f"ontofactory routed {item.id}: lane {r['lane']}, work type {item.type}, code graph "
+             f"{'loaded' if r['load_graph'] else 'not loaded'}, backend {r['backend']}"
+             + (", abstained" if r["abstained"] else "") + ".", "", "Probabilities:"]
+    for name, probs in r["probabilities"].items():
+        lines.append(f"- {name}: " + ", ".join(f"{k} {v:.2f}" for k, v in sorted(probs.items(), key=lambda kv: -kv[1])))
+    if reasons:
+        lines += ["", "Reasons:", *[f"- {x}" for x in reasons]]
+    if r["lane"] == "human":
+        lines += ["", "This item needs a person, so the factory stops here."]
+    return "\n".join(lines)
+
+
+def _result_line(text: str) -> str:
+    """The reply's last line that starts with `RESULT:`, wherever it sits; "" when there is none."""
+    found = [line.strip() for line in (text or "").splitlines() if line.strip().startswith("RESULT:")]
+    return found[-1] if found else ""
+
+
+def _blocked(text: str) -> str | None:
+    """The agent's `RESULT: blocked...` line, if it stopped on a contract problem."""
+    line = _result_line(text)
+    return line if line.startswith("RESULT: blocked") else None
+
+
+def _refuse_lane(results: Sequence, who: str) -> None:
+    if any(_result_line(r.text) == NEEDS_PROOF for r in results):
+        raise StageError(f"the {who} judged that this item changes money, approval or access logic, so the test "
+                         "lane does not fit: a person re-routes it (edit the issue, then restart from intake)")
+
+
+def _last_line(text: str) -> str:
+    return next((line.strip() for line in reversed((text or "").splitlines()) if line.strip()), "")
+
+
+def _tail(text: str, lines: int = 5) -> str:
+    kept = [line.strip() for line in text.splitlines() if line.strip()][-lines:]
+    return _clip(" | ".join(kept), 600)
+
+
+def _clip(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[:limit - 3] + "..."
+
+
+def _quoted(text: str) -> str:
+    """Untrusted one-line text (an issue title) as a quoted string literal."""
+    return json.dumps(" ".join(text.split())[:300], ensure_ascii=False)
+
+
+def _issue_values(wi: WorkItem) -> dict:
+    """The issue as prompt data: the title quoted, the body between marker lines nobody can predict."""
+    marker = secrets.token_hex(6).upper()
+    body = wi.body.strip() or "(the issue has no body)"
+    return {"issue_title": _quoted(wi.title),
+            "issue_body": f"----- BEGIN ISSUE TEXT {marker} -----\n{body}\n----- END ISSUE TEXT {marker} -----"}
+
+
+def _issue_sha(wi: WorkItem) -> str:
+    return hashlib.sha256(f"{wi.title}\0{wi.body}".encode()).hexdigest()[:16]
+
+
+def _card_sig(card: object) -> str:
+    text = "\0".join((card.question, card.answer, card.approved_by))  # type: ignore[attr-defined]
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def _cards(numbers: Iterable[int]) -> str:
+    return ", ".join(f"D{n}" for n in numbers)
+
+
+def _under(path: str, prefixes: Iterable[str]) -> bool:
+    """path is one of the entries, or inside one (an entry ending in / is a directory). Windows
+    paths compare without case, as the file system does."""
+    fold = str.lower if os.name == "nt" else str
+    path = fold(path)
+    return any(path.startswith(p) if p.endswith("/") else path == p or path.startswith(p + "/")
+               for p in map(fold, prefixes))
+
+
+def _bytecode(path: str) -> bool:
+    return "__pycache__/" in f"/{path}" or path.endswith(".pyc")
+
+
+def _read_bytes(path: Path) -> bytes | None:
+    return path.read_bytes() if path.is_file() else None
+
+
+def _remove(path: Path) -> None:
+    if path.is_file() or path.is_symlink():
+        path.unlink()
+
+
+def _sandbox_notes(config: Config) -> list[str]:
+    approver = config.approval.approver
+    return [f"Approvals in this sandbox are simulated: {approver}."] if approver else []
+
+
+# ---------------------------------------------------------------- default wiring
+def _default_engine(config: Config):
+    """Copilot CLI when [engine] command names copilot, otherwise headless Claude Code."""
+    if Path(config.engine.command).name.lower().startswith("copilot"):
+        from ontofactory.engine.copilot import CopilotEngine
+
+        return CopilotEngine(command=config.engine.command, model=config.engine.model or None,
+                             max_turns=config.engine.max_turns)
+    from ontofactory.engine.claude import ClaudeEngine
+
+    return ClaudeEngine(command=config.engine.command, model=config.engine.model or None,
+                        max_turns=config.engine.max_turns)
+
+
+def _default_github(config: Config):
+    from ontofactory.engine.github import GitHub
+
+    if not config.project.github:
+        raise ValueError("[project] github (owner/repo) must be set for the runner to use GitHub")
+    return GitHub(config.project.github)
+
+
+def _default_router(config: Config):
+    from ontofactory.ontology.query import concepts_for_text
+    from ontofactory.router.contract import Thresholds
+    from ontofactory.router.policy import route
+
+    thresholds = Thresholds(config.router.act_threshold, config.router.noul_yes, config.router.noul_no)
+
+    def router_fn(work_item: WorkItem, onto) -> object:
+        hits = concepts_for_text(onto, work_item.text) if onto is not None else []
+        return route(work_item.to_dict(), hits, config.router.backend, thresholds=thresholds)
+
+    return router_fn
+
+
+def _default_ontology(repo: Path, config: Config):
+    from ontofactory.ontology import brief, concepts_for_text, impact
+
+    built: list = []
+
+    def ontology_fn(work_item: WorkItem) -> tuple:
+        if not built:  # one build per runner until refresh(): metadata, code graph, source and every spec on disk
+            built.append(repo_ontology(repo, config)[0])
+        onto = built[0]
+        reach = [impact(onto, nid) for nid, _ in concepts_for_text(onto, work_item.text, limit=3)]
+        return onto, brief(onto, work_item.text), _impact_text(reach)
+
+    ontology_fn.refresh = built.clear  # the runner calls it after plan wrote a new spec
+    return ontology_fn
+
+
+def repo_ontology(repo: Path, config: Config) -> tuple:
+    """(ontology, code graph or None) of a configured repo: DocType metadata, hooks, source,
+    every spec under [pdd] specs_dir, and the code graph of [ontology] graph_paths."""
+    from ontofactory.ontology import build_ontology
+
+    graph = repo_code_graph(repo, config)
+    return build_ontology(config, root=repo, specs_dir=repo / config.pdd.specs_dir, code_graph=graph), graph
+
+
+def repo_code_graph(repo: Path, config: Config, backend: str = "auto"):
+    """The code graph of [ontology] graph_paths (None when there are none), saved to
+    .ontofactory/cache/code-graph.json. graphify comes from [tools] graphify when set."""
+    from ontofactory.ast_index import build_code_graph
+
+    if not config.ontology.graph_paths:
+        return None
+    cache = repo / CACHE_DIR
+    graph = build_code_graph([repo / p for p in config.ontology.graph_paths], backend, cache_dir=cache,
+                             graphify_exe=config.tools.graphify or None)
+    cache.mkdir(parents=True, exist_ok=True)
+    graph.save(repo / CODE_GRAPH_FILE)
+    return graph
+
+
+def _impact_text(reports: list[dict]) -> str:
+    lines = []
+    for report in reports:
+        parts = [f"{key} {', '.join(values[:8])}" for key, values in report.items() if key != "node" and values]
+        lines.append(f"- {report['node']}: " + ("; ".join(parts) or "nothing else reachable"))
+    return "\n".join(lines) or "No ontology concept matched this item."
+
+
+class PddProver:
+    """Default prover over the ontofactory.pdd package. Each proof runs in a fresh, isolated
+    interpreter (python -I, working directory outside the repo), so code the fix prompt changed is
+    imported again, a mutant that hangs can be timed out, and no file in the repo can stand in for
+    ontofactory or the standard library at startup."""
+
+    def __init__(self, repo: str | Path, notes: Sequence[str] = (), timeout_s: float = 3600.0,
+                 python: str = sys.executable, *, card_approvers: Sequence[str] = (),
+                 trusted_command: Sequence[str] | None = None) -> None:
+        self.repo, self.notes, self.timeout_s, self.python = Path(repo), list(notes), timeout_s, python
+        self.card_approvers = [a.strip() for a in card_approvers if a.strip()]
+        self.trusted_command = list(trusted_command) if trusted_command else None
+
+    def validate_cards(self, spec_dir: str | Path) -> list[str]:
+        """Everything that keeps decide waiting. It fails closed: a card heading the parser cannot
+        read, a repeated card number or an empty card file never counts as approved."""
+        from ontofactory.pdd.intent import parse_cards, unreadable_cards, validate_cards
+
+        path = Path(spec_dir) / CARDS_FILE
+        if not path.is_file():
+            return [f"{path.name} does not exist"]
+        text = path.read_text(encoding="utf-8")
+        cards = parse_cards(text)
+        problems = [f"card {c.number} ({c.question}): {'no approver' if c.answered else 'no answer'}"
+                    for c in validate_cards(cards)]
+        problems += [f"a card heading the parser cannot read (write it as '## D<n>: <question>'): {line}"
+                     for line in unreadable_cards(text)]
+        numbers = [c.number for c in cards]
+        problems += [f"card number D{n} is used more than once" for n in sorted({n for n in numbers
+                                                                                if numbers.count(n) > 1})]
+        if self.card_approvers:
+            problems += [f"card {c.number}: {c.approved_by!r} is not one of the card approvers "
+                         f"({', '.join(self.card_approvers)})" for c in cards
+                         if c.answered and c.approved and not _approver_ok(c.approved_by, self.card_approvers)]
+        if not cards and not problems:
+            problems.append(f"{path.name} has no decision card: a proof-lane spec has at least the trust card of "
+                            "each trusted entry, so replan, or have a person add and answer a card that says "
+                            "nothing is open")
+        return problems
+
+    def prove(self, spec_dir: str | Path) -> Proof:
+        code = (f"import sys; sys.path.insert(0, {SRC_DIR!r}); "
+                "from ontofactory.lifecycle.runner import prove_main; prove_main()")
+        options = json.dumps({"notes": self.notes, "trusted_command": self.trusted_command})
+        argv = [self.python, "-I", "-c", code, str(Path(spec_dir).resolve()), str(self.repo.resolve()), options]
+        try:
+            proc = subprocess.run(argv, cwd=tempfile.gettempdir(), capture_output=True, encoding="utf-8",
+                                  errors="replace", timeout=self.timeout_s)
+        except subprocess.TimeoutExpired as exc:
+            raise StageError(f"prove timed out after {self.timeout_s:g} s") from exc
+        if proc.returncode != 0:
+            raise StageError(f"prove could not run: {_tail(proc.stderr, lines=8)}")
+        return Proof(**json.loads(_last_line(proc.stdout)))
+
+
+def _approver_ok(value: str, names: Sequence[str]) -> bool:
+    given = value.strip().strip("*_`").strip().casefold()
+    return any(given.startswith(name.casefold()) for name in names)
+
+
+def prove_spec(spec_dir: str | Path, repo: str | Path, notes: Sequence[str] = (), method: str = "auto",
+               crosshair: str | None = None, trusted_command: Sequence[str] | None = None) -> Proof:
+    """Verification, mutation check, trusted-boundary tests and receipt for one specs/<id>.
+    method and crosshair go to pdd.verify (ontofactory prove --method); trusted_command is the
+    [tests] trusted_command argv template (default: this interpreter's pytest)."""
+    from ontofactory.pdd.intent import parse_intent, unread_requirements
+    from ontofactory.pdd.landscape import build_landscape
+    from ontofactory.pdd.mutate import mutation_check
+    from ontofactory.pdd.receipt import render_receipt
+    from ontofactory.pdd.spec import load_spec
+    from ontofactory.pdd.verify import run_trusted_tests, verify
+
+    spec_dir = Path(spec_dir)
+    text = (spec_dir / "intent.md").read_text(encoding="utf-8")
+    intent = parse_intent(text)
+    spec = load_spec(spec_dir / "contracts.py", root=repo)
+    result = verify(spec, method, crosshair=crosshair)
+    mutation = mutation_check(spec, method)
+    trusted = run_trusted_tests(spec, repo, command=trusted_command)
+    markdown, counts = render_receipt(result, mutation, trusted, intent, notes=list(notes))
+    rows = build_landscape(intent, result, trusted)
+    unread = [f"a requirement line the parser cannot read (write it as '- R<n>: <text>'): {line}"
+              for line in unread_requirements(text)]
+    unstated = [f"requirement {row.requirement} is named by {', '.join(row.clauses) or 'the intent map'} but "
+                "intent.md does not state it" for row in rows if row.requirement not in intent.requirements]
+    return Proof(
+        receipt=counts,
+        receipt_md=markdown,
+        refuted=[f"{r.clause} ({r.requirement}): {r.text}; inputs {r.counterexample}; {r.detail}".strip("; ")
+                 for r in result.clause_results if r.status in ("refuted", "error")],
+        uncovered=[row.requirement for row in rows if row.status == "uncovered" and row.requirement in intent.requirements],
+        vacuous=list(mutation.vacuous_clauses),
+        untested=list(mutation.untested_clauses),
+        failed_tests=[f"{t.id} {t.test}: {t.status} {t.detail}".strip() for t in trusted if t.status != "passed"],
+        survivors=[f"{m.id} {m.description}\n{m.diff}" for m in mutation.survivors],
+        mutation_score=mutation.score,
+        spec_problems=unread + unstated,
+        evidence={"spec_hash": spec_hash(spec_dir),
+                  "clauses": [{"clause": r.clause, "status": r.status, "method": r.method,
+                               "inputs_checked": r.inputs_checked} for r in result.clause_results],
+                  "trusted": [{"test": t.test, "status": t.status} for t in trusted]},
+    )
+
+
+def prove_main() -> None:
+    """Child-process entry for PddProver: argv is spec_dir repo options-json; prints the Proof as JSON."""
+    spec_dir, repo, options = sys.argv[1:4]
+    opts = json.loads(options)
+    with contextlib.redirect_stdout(sys.stderr):  # target code and tools must not corrupt the JSON line
+        proof = prove_spec(spec_dir, repo, opts.get("notes") or [], trusted_command=opts.get("trusted_command"))
+    print(json.dumps(asdict(proof)))

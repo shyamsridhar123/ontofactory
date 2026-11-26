@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      # tests/test_ontology_build.py reads three real ERPNext DocTypes from here
+      ONTOFACTORY_ERPNEXT_SRC: ${{ github.workspace }}/.upstream/erpnext/erpnext
+    steps:
+      - uses: actions/checkout@v6
+
+      # ERPNext is GPL-3.0, so its files are fetched for the test run and never committed here.
+      - name: Fetch ERPNext v16.61.0 Sales Order, Sales Order Item and Customer
+        uses: actions/checkout@v6
+        with:
+          repository: frappe/erpnext
+          ref: v16.61.0
+          path: .upstream/erpnext
+          sparse-checkout: |
+            erpnext/selling/doctype/sales_order
+            erpnext/selling/doctype/sales_order_item
+            erpnext/selling/doctype/customer
+
+      - id: python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - uses: astral-sh/setup-uv@v6
+
+      # uv.toml and uv.lock are gitignored, so uv resolves from PyPI here.
+      - run: uv sync --python "${{ steps.python.outputs.python-path }}"
+
+      - run: uv run pytest -q
+
+      - run: uv run ontofactory --help

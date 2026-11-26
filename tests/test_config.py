@@ -1,0 +1,150 @@
+from pathlib import Path
+
+import pytest
+
+from ontofactory.config import Config, ConfigError, from_dict, load_config
+
+LARKSPUR = """
+[project]
+name = "larkspur-erp"
+github = "shyamsridhar123/larkspur-erp"
+app_package = "larkspur"
+default_branch = "main"
+
+[ontology]
+doctype_sources = ["larkspur", ".ontofactory/upstream/erpnext"]
+modules = ["Selling", "Accounts"]
+code_paths = ["larkspur"]
+graph_paths = ["graphify-out/graph.json"]
+
+[router]
+backend = "local"
+act_threshold = 0.75
+noul_yes = 1
+noul_no = 0
+
+[pdd]
+specs_dir = "specs"
+max_fix_attempts = 2
+
+[engine]
+command = "claude"
+model = "claude-opus-5-5"
+max_turns = 40
+
+[deploy]
+command = "bash sandbox/deploy.sh"
+
+[smoke]
+command = "python tests/smoke/run.py {item}"
+
+[approval]
+approver = "sandbox-operator (simulated Larkspur approver)"
+"""
+
+
+def write(repo: Path, text: str) -> Path:
+    (repo / ".ontofactory").mkdir(parents=True, exist_ok=True)
+    (repo / ".ontofactory" / "config.toml").write_text(text, encoding="utf-8")
+    return repo
+
+
+def test_missing_file_gives_defaults_named_after_the_repo(tmp_path):
+    repo = tmp_path / "acme-erp"
+    repo.mkdir()
+    config = load_config(repo)
+    assert config.project.name == "acme-erp"
+    assert config.project.default_branch == "main"
+    assert (config.router.backend, config.router.act_threshold, config.router.noul_yes, config.router.noul_no) == (
+        "auto", 0.70, 0.80, 0.20)
+    assert (config.pdd.specs_dir, config.pdd.max_fix_attempts) == ("specs", 3)
+    assert config.engine.command == "claude" and config.engine.max_turns >= 1
+    assert config.deploy.command == config.smoke.command == config.approval.approver == ""
+
+
+def test_full_file_loads_every_section(tmp_path):
+    config = load_config(write(tmp_path, LARKSPUR))
+    assert config.project.github == "shyamsridhar123/larkspur-erp"
+    assert config.project.app_package == "larkspur"
+    assert config.ontology.doctype_sources == ["larkspur", ".ontofactory/upstream/erpnext"]
+    assert config.ontology.modules == ["Selling", "Accounts"]
+    assert config.ontology.graph_paths == ["graphify-out/graph.json"]
+    assert config.router.noul_yes == 1.0 and isinstance(config.router.noul_yes, float)  # TOML int widened
+    assert config.router.act_threshold == 0.75
+    assert config.pdd.max_fix_attempts == 2
+    assert config.engine.model == "claude-opus-5-5"
+    assert config.deploy.command == "bash sandbox/deploy.sh"
+    assert config.smoke.command.endswith("{item}")
+    assert config.approval.approver.startswith("sandbox-operator")
+
+
+def test_unknown_section_is_rejected_with_the_allowed_names(tmp_path):
+    with pytest.raises(ConfigError, match=r"unknown section \[tool\].*approval.*smoke"):
+        load_config(write(tmp_path, "[tool]\ngraphify = 'x'\n"))
+
+
+def test_unknown_key_is_rejected_with_section_and_allowed_keys(tmp_path):
+    with pytest.raises(ConfigError, match=r"\[pdd\]: unknown key 'max_fix_attempt'.*max_fix_attempts.*specs_dir"):
+        load_config(write(tmp_path, "[pdd]\nmax_fix_attempt = 2\n"))
+
+
+@pytest.mark.parametrize("toml, message", [
+    ("[pdd]\nmax_fix_attempts = '3'\n", "expected an integer"),
+    ("[engine]\nmax_turns = true\n", "expected an integer"),
+    ("[router]\nact_threshold = 'high'\n", "expected a number"),
+    ("[ontology]\nmodules = 'Selling'\n", "expected a list of strings"),
+    ("[ontology]\nmodules = ['Selling', 3]\n", "expected a list of strings"),
+    ("[deploy]\ncommand = ['bash', 'x']\n", "expected a string"),
+    ("project = 'x'\n", r"\[project\] must be a table"),
+])
+def test_wrong_types_are_rejected(tmp_path, toml, message):
+    with pytest.raises(ConfigError, match=message):
+        load_config(write(tmp_path, toml))
+
+
+@pytest.mark.parametrize("router, message", [
+    ({"backend": "gpt"}, "backend must be one of auto, local, md1"),
+    ({"act_threshold": 0.0}, "act_threshold"),
+    ({"noul_yes": 0.3, "noul_no": 0.5}, "noul_no < noul_yes"),
+    ({"noul_yes": 1.2}, "noul_no < noul_yes <= 1"),
+])
+def test_out_of_range_router_settings_are_rejected(router, message):
+    with pytest.raises(ConfigError, match=message):
+        from_dict({"router": router})
+
+
+def test_negative_fix_attempts_and_empty_branch_are_rejected():
+    with pytest.raises(ConfigError, match="max_fix_attempts must be >= 0"):
+        from_dict({"pdd": {"max_fix_attempts": -1}})
+    with pytest.raises(ConfigError, match="default_branch must not be empty"):
+        from_dict({"project": {"default_branch": ""}})
+
+
+def test_invalid_toml_names_the_file(tmp_path):
+    with pytest.raises(ConfigError, match="config.toml"):
+        load_config(write(tmp_path, "[project\n"))
+
+
+def test_defaults_are_not_shared_between_configs():
+    a, b = Config(), Config()
+    a.ontology.modules.append("Selling")
+    assert b.ontology.modules == []
+
+
+def test_relative_tool_paths_are_repo_relative_and_bare_names_stay_for_path(tmp_path, monkeypatch):
+    repo = write(tmp_path / "repo", '[tools]\ncrosshair = "tools/crosshair.exe"\ngraphify = "graphify"\n')
+    monkeypatch.chdir(tmp_path)  # the command runs from somewhere else
+    config = load_config(repo)
+    assert Path(config.tools.crosshair) == (repo / "tools" / "crosshair.exe").resolve()
+    assert config.tools.graphify == "graphify"
+
+
+def test_tests_approval_and_protected_path_keys_load(tmp_path):
+    config = load_config(write(tmp_path, (
+        '[tests]\ncommand = "bash sandbox/test-app.sh"\n'
+        'trusted_command = "bash sandbox/test-app.sh --module {module} --test {name}"\n'
+        '[approval]\ncard_approvers = ["sandbox-operator"]\n'
+        '[project]\nprotected_paths = ["sandbox/", "tests/smoke/run.py"]\n')))
+    assert config.tests.command == "bash sandbox/test-app.sh" and "{module}" in config.tests.trusted_command
+    assert config.approval.card_approvers == ["sandbox-operator"]
+    assert config.project.protected_paths == ["sandbox/", "tests/smoke/run.py"]

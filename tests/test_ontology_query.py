@@ -1,0 +1,153 @@
+"""concepts_for_text, impact, trace, brief and summary over the fixture app, its specs and a code graph."""
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from ontofactory.ontology import (
+    Ontology, brief, build_ontology, concepts_for_text, estimate_tokens, impact, neighbors, record_evidence,
+    summary, trace,
+)
+from ontofactory.ontology.query import fold, terms
+
+APP = Path(__file__).parent / "fixtures" / "frappe_app"
+H = "Symbol:frappe_app.handlers."
+POLICY = H + "required_approval"
+TEXT = "Field orders with discounts above 10% need approval"
+
+
+@pytest.fixture
+def onto() -> Ontology:
+    graph = Ontology()  # what the code index would add: the handler calls the policy function
+    graph.add_edge(H + "check_discount", "calls", POLICY, prov={"source": "pyast", "ref": "frappe_app/handlers.py:14"})
+    graph.add_node(H + "check_discount", props={"kind": "function"})
+    graph.add_node(POLICY, props={"kind": "function"})
+    return build_ontology(doctype_sources=[APP], specs_dir=APP / "specs", code_graph=graph)
+
+
+def test_fold_and_terms():
+    assert [fold(w) for w in ["orders", "entries", "taxes", "addresses", "batches", "warehouses"]] == [
+        "order", "entry", "tax", "address", "batch", "warehouse"]
+    assert [fold(w) for w in ["status", "analysis", "class", "qty", "is"]] == ["status", "analysis", "class", "qty", "is"]
+    assert terms("Sales_Orders and the Taxes, 10%") == {"sale", "order", "tax", "10"}
+
+
+def test_concepts_rank_what_the_text_names(onto):
+    hits = concepts_for_text(onto, TEXT)
+    ids = [nid for nid, _ in hits]
+    assert ids[:2] == ["Requirement:FO-1.R2", "Requirement:FO-1.R1"]  # the text paraphrases R2
+    assert [i for i in ids if i.startswith("DocType:")][0] == "DocType:Field Order"
+    assert "Field:Field Order.discount_percent" in ids[:6]
+    assert all(0 < score <= 1 for _, score in hits)
+    assert [s for _, s in hits] == sorted((s for _, s in hits), reverse=True)
+    assert concepts_for_text(onto, TEXT) == hits  # cached index, same answer
+
+
+def test_field_on_the_named_doctype_outranks_the_same_field_elsewhere():
+    onto = Ontology()
+    for dt in ("Sales Order", "Delivery Note"):
+        onto.add_node(f"DocType:{dt}")
+        onto.add_node(f"Field:{dt}.customer", label="Customer",
+                      props={"doctype": dt, "fieldname": "customer", "fieldtype": "Link"})
+    ids = [nid for nid, _ in concepts_for_text(onto, "change the customer on sales orders")]
+    assert ids.index("Field:Sales Order.customer") < ids.index("Field:Delivery Note.customer")
+
+
+def test_fieldnames_synonyms_and_requirements_match(onto):
+    assert concepts_for_text(onto, "credit_hold", limit=1)[0][0] == "Field:Customer.credit_hold"
+    onto.add_node("Field:Customer.credit_hold", props={"synonyms": ["account freeze"]})
+    assert concepts_for_text(onto, "account freeze", limit=1)[0][0] == "Field:Customer.credit_hold"
+    ids = [nid for nid, _ in concepts_for_text(onto, "credit hold blocks submission")]
+    assert "Requirement:FO-1.R3" in ids
+
+
+def test_concepts_for_empty_or_stopword_text(onto):
+    assert concepts_for_text(onto, "") == []
+    assert concepts_for_text(onto, "the of and with") == []
+    assert concepts_for_text(onto, "zebra quantum") == []
+    assert len(concepts_for_text(onto, TEXT, limit=1)) == 1
+
+
+def test_impact_of_the_policy_function_reaches_callers_doctypes_and_specs(onto):
+    result = impact(onto, POLICY)
+    assert result["callers"] == [H + "check_discount"]
+    assert result["doctypes"] == ["DocType:Field Order"]
+    assert "Field:Field Order.discount_percent" in result["fields"]
+    assert result["contracts"] == ["Contract:FO-1.C1", "Contract:FO-1.C2", "Contract:FO-1.C9", "Contract:FO-1.P1"]
+    assert result["requirements"] == ["Requirement:FO-1.R1", "Requirement:FO-1.R2"]
+    assert impact(onto, POLICY, depth=0)["callers"] == []
+
+
+def test_impact_never_follows_an_unchecked_calls_edge(onto):
+    onto.add_edge(H + "audit_trash", "calls", POLICY, prov={"source": "code_graph.graphify", "ref": "calls"},
+                  status="proposed", confidence=0.5)
+    assert impact(onto, POLICY)["callers"] == [H + "check_discount"]
+
+
+def test_impact_of_a_doctype_and_a_field(onto):
+    result = impact(onto, "DocType:Field Order")
+    assert result["symbols"] == [
+        "Symbol:frappe_app.field_sales.doctype.field_order.field_order.FieldOrder",
+        H + "check_discount", H + "record_submit"]
+    assert result["contracts"] == []  # the handlers themselves carry no contract
+    assert impact(onto, "Field:Field Order.approval_status")["symbols"] == [H + "check_discount", H + "record_submit"]
+    with pytest.raises(KeyError):
+        impact(onto, "Symbol:nope")
+
+
+def test_trace_follows_requirement_to_contracts_symbols_and_evidence(onto):
+    before = trace(onto, "Requirement:FO-1.R2")
+    assert before["status"] == "proposed"
+    assert before["text"].startswith("A discount above 10%")
+    assert before["contracts"] == [{"id": "Contract:FO-1.C2", "status": "proposed", "text": "above 10% needs an approver",
+                                    "symbols": [POLICY], "tests": [], "verifications": []}]
+    record_evidence(onto, "FO-1", [SimpleNamespace(clause="C2", status="checked", method="hypothesis")])
+    after = trace(onto, "Requirement:FO-1.R2")
+    assert after["status"] == "confirmed"
+    assert after["contracts"][0]["verifications"] == [{"id": "Verification:FO-1.C2", "status": "checked"}]
+
+
+def test_neighbors_both_directions(onto):
+    assert neighbors(onto, "DocEvent:Field Order.validate") == ["DocType:Field Order", H + "check_discount"]
+    assert neighbors(onto, "DocType:Field Order", "hasChild") == ["DocType:Field Order Item"]
+
+
+def test_brief_lists_doctypes_fields_handlers_contracts_and_tests(onto):
+    text = brief(onto, TEXT, max_tokens=400)
+    assert estimate_tokens(text) <= 400
+    for expected in ["DocTypes:\n- Field Order (module Field Sales, submittable)",
+                     "- Field Order.discount_percent: Percent",
+                     "- Field Order.approval_status: Select (custom)",
+                     "- frappe_app.handlers.check_discount on Field Order.validate",
+                     "- FO-1.C1 (R1) on frappe_app.handlers:required_approval: 10% or less needs no approval [proposed]",
+                     "Tests:\n- tests/test_roles.py::test_get_roles_contract [proposed]",
+                     "- FO-1.R1: A discount of 10% or less needs no approval. [proposed]"]:
+        assert expected in text
+    assert brief(onto, TEXT, max_tokens=400) == text
+
+
+def test_brief_never_exceeds_the_budget_and_keeps_every_section_when_tight(onto):
+    texts = [TEXT, "credit hold on customers", "who can submit field orders", "quantity on order items"]
+    for text in texts:
+        full = brief(onto, text, max_tokens=10_000)
+        for budget in range(0, estimate_tokens(full) + 2):
+            out = brief(onto, text, max_tokens=budget)
+            assert len(out) <= budget * 4
+            assert out == "" or out.startswith("Ontology brief")
+    tight = brief(onto, TEXT, max_tokens=90)
+    assert all(f"{name}:" in tight for name in ("DocTypes", "Fields", "Handlers", "Contracts"))
+
+
+def test_brief_is_empty_when_nothing_matches(onto):
+    assert brief(onto, "zebra quantum", max_tokens=400) == ""
+
+
+def test_summary_is_json_ready_and_counts_the_drop_report(onto):
+    s = summary(onto)
+    assert json.loads(json.dumps(s)) == s
+    assert s["problems"] == 0 and s["problem_examples"] == []
+    assert s["dropped_by_relation"] == {"handles": 2, "implements": 1, "on": 1, "readsField": 1, "refinedBy": 1}
+    assert s["dropped"] == 6 and s["warnings"] == 1
+    assert s["classes"]["Requirement"] == 3 and s["relations"]["calls"] == 1

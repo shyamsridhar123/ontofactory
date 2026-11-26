@@ -1,0 +1,32 @@
+[
+ {
+  "doctype": "Custom Field",
+  "name": "Field Order-approval_status",
+  "dt": "Field Order",
+  "fieldname": "approval_status",
+  "fieldtype": "Select",
+  "label": "Approval Status",
+  "options": "\nPending Approval\nApproved\nSubmitted",
+  "insert_after": "discount_percent",
+  "module": "Field Sales"
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Customer-credit_hold",
+  "dt": "Customer",
+  "fieldname": "credit_hold",
+  "fieldtype": "Check",
+  "label": "Credit Hold",
+  "insert_after": "customer_group",
+  "module": "Field Sales"
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Field Order-approval_section",
+  "dt": "Field Order",
+  "fieldname": "approval_section",
+  "fieldtype": "Section Break",
+  "label": "Approval",
+  "module": "Field Sales"
+ }
+]

@@ -1,0 +1,411 @@
+"""ontofactory command line: one subcommand per factory step (docs/DESIGN.md).
+
+Every command takes --repo (default: the current directory) and reads
+<repo>/.ontofactory/config.toml through ontofactory.config. Component modules are imported
+inside the command that needs them, so --help never loads the router model or the pdd engine.
+Exit codes: 0 done, 1 the check failed (prove problems, validation problems, a failed stage),
+2 usage or configuration error.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+from collections import Counter
+from pathlib import Path
+
+from . import __version__
+from .config import ConfigError, load_config
+
+ONTOLOGY_FILE = Path(".ontofactory") / "ontology.json"
+DEFAULT_CROSSHAIR = (Path(__file__).resolve().parents[2] / ".tools" / "verify"
+                     / ("Scripts/crosshair.exe" if os.name == "nt" else "bin/crosshair"))
+VERIFY_METHODS = ("auto", "exhaustive", "property", "sampled", "symbolic", "verus")
+EVIDENCE_CLIP = 300
+
+
+class CliError(Exception):
+    """A user-facing problem: printed without a traceback, exit code 2."""
+
+
+def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):  # a cp1252 pipe must not crash on a non-ASCII label
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
+    args = parser().parse_args(argv)
+    repo = Path(args.repo).resolve()
+    try:
+        return args.func(args, repo, load_config(repo)) or 0
+    except (CliError, ConfigError, ValueError, FileNotFoundError) as exc:
+        print(f"ontofactory {args.command}: {exc}", file=sys.stderr)
+        return 2
+
+
+def parser() -> argparse.ArgumentParser:
+    from .lifecycle.model import STAGES
+
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--repo", default=".", help="target repository (default: the current directory)")
+    top = argparse.ArgumentParser(
+        prog="ontofactory",
+        description="Software factory: AST code graph, lifecycle ontology and decision routing, "
+                    "with Proof-Driven Development gates. Reads <repo>/.ontofactory/config.toml.")
+    top.add_argument("--version", action="version", version=f"ontofactory {__version__}")
+    sub = top.add_subparsers(dest="command", required=True, metavar="command")
+
+    def command(name: str, func, help: str) -> argparse.ArgumentParser:
+        p = sub.add_parser(name, parents=[common], help=help, description=help)
+        p.set_defaults(func=func)
+        return p
+
+    p = command("index", cmd_index, "build the code graph of [ontology] graph_paths (graphify, else pyast)")
+    p.add_argument("--backend", choices=("auto", "graphify", "pyast"), default="auto")
+
+    p = command("ontology", cmd_ontology, "build .ontofactory/ontology.json, or print its stats or problems")
+    p.add_argument("action", choices=("build", "stats", "validate"))
+
+    p = command("route", cmd_route, "route a work item: lane, work type, code graph context")
+    p.add_argument("title", nargs="+", help="the issue title, or its whole text")
+    p.add_argument("--body", default="", help="the issue body")
+    p.add_argument("--label", action="append", default=[], help="an issue label (repeatable)")
+    p.add_argument("--id", default="CLI-1", help="work item id (default: CLI-1)")
+    p.add_argument("--backend", choices=("auto", "local", "md1"), help="default: [router] backend")
+    p.add_argument("--json", action="store_true", help="print the full decision as JSON")
+
+    p = command("plan", cmd_plan, "run intake, route and plan for an item, then show its spec landscape "
+                                  "and decision cards")
+    p.add_argument("item", help="work item id, e.g. LFS-1")
+    p.add_argument("--issue", help="GitHub issue number or URL (needed the first time)")
+    p.add_argument("--replan", action="store_true", help="run the plan stage again, e.g. after cards were answered")
+
+    p = command("prove", cmd_prove, "check specs/<item>: verification, mutation check, trusted-boundary tests")
+    p.add_argument("items", nargs="*", metavar="item")
+    p.add_argument("--method", choices=VERIFY_METHODS, default="auto")
+    p.add_argument("--ci", action="store_true", help="with no item, prove every spec under [pdd] specs_dir; also "
+                                                     "fail on open decision cards and on a spec changed after decide")
+
+    p = command("receipt", cmd_receipt, "prove an item, write specs/<item>/receipt.md and print it")
+    p.add_argument("item")
+    p.add_argument("--method", choices=VERIFY_METHODS, default="auto")
+
+    p = command("brief", cmd_brief, "print the ontology brief an agent prompt gets for a work item text")
+    p.add_argument("text", nargs="+")
+    p.add_argument("--max-tokens", type=int, default=400)
+
+    p = command("run", cmd_run, "run or resume an item through the lifecycle stages")
+    p.add_argument("item", nargs="?", help="work item id, e.g. LFS-1")
+    p.add_argument("--issue", help="GitHub issue number or URL (needed the first time)")
+    p.add_argument("--restart-from", choices=STAGES, help="run this stage and every later one again")
+    p.add_argument("--incident", metavar="TITLE", help="open an incident issue, then run it")
+    p.add_argument("--body", default="", help="incident description")
+    p.add_argument("--suspects", metavar="PR_URL", help="the pull request the incident points to")
+
+    p = command("metrics", cmd_metrics, "summarize factory-runs/lifecycle.json")
+    p.add_argument("--router", action="store_true", help="also evaluate the local router on the held-out set")
+    return top
+
+
+# ---------------------------------------------------------------- code graph and ontology
+def cmd_index(args, repo: Path, config) -> int:
+    from .lifecycle.runner import CODE_GRAPH_FILE, repo_code_graph
+
+    if not config.ontology.graph_paths:
+        raise CliError("[ontology] graph_paths is empty: list the source directories to index")
+    graph = repo_code_graph(repo, config, args.backend)
+    print(f"code graph: {graph.backend} {graph.backend_version}, {len(graph.nodes)} nodes, {len(graph.edges)} edges")
+    print("paths: " + ", ".join(graph.paths))
+    print("nodes: " + _tally(n["kind"] for n in graph.nodes))
+    print("edges: " + _tally(e["rel"] for e in graph.edges))
+    for note in graph.notes:
+        print(f"note: {note}")
+    print(f"saved {(repo / CODE_GRAPH_FILE).as_posix()}")
+    return 0
+
+
+def cmd_ontology(args, repo: Path, config) -> int:
+    from .lifecycle.runner import repo_ontology
+    from .ontology import summary
+
+    if args.action == "build":
+        start = time.perf_counter()
+        onto, graph = repo_ontology(repo, config)
+        onto.save(repo / ONTOLOGY_FILE)
+        code = f"{graph.backend} {graph.backend_version}" if graph else "none ([ontology] graph_paths is empty)"
+        report = summary(onto) | {"code_graph": code, "seconds": round(time.perf_counter() - start, 1),
+                                  "saved": (repo / ONTOLOGY_FILE).as_posix()}
+        print(json.dumps(report, indent=2))
+        return 0
+    onto = _saved_ontology(repo)
+    if args.action == "stats":
+        print(json.dumps(summary(onto), indent=2))
+        return 0
+    problems = onto.validate()
+    for problem in problems:
+        print(problem)
+    print(f"{len(problems)} problem(s) in {len(onto.nodes)} nodes and {len(onto.edges)} edges")
+    return 1 if problems else 0
+
+
+def _saved_ontology(repo: Path):
+    from .ontology import Ontology
+
+    path = repo / ONTOLOGY_FILE
+    if not path.is_file():
+        raise CliError(f"no {path.as_posix()}: run `ontofactory ontology build` first")
+    return Ontology.load(path)
+
+
+def _ontology(repo: Path, config):
+    """The saved ontology, or one built in memory when none is saved."""
+    from .lifecycle.runner import repo_ontology
+
+    if (repo / ONTOLOGY_FILE).is_file():
+        return _saved_ontology(repo)
+    print(f"no {ONTOLOGY_FILE.as_posix()}: building the ontology in memory "
+          "(`ontofactory ontology build` saves it)", file=sys.stderr)
+    return repo_ontology(repo, config)[0]
+
+
+def cmd_brief(args, repo: Path, config) -> int:
+    from .ontology import brief, estimate_tokens
+
+    text = brief(_ontology(repo, config), " ".join(args.text), args.max_tokens)
+    if not text:
+        print("no ontology concept matched this text", file=sys.stderr)
+        return 0
+    print(text)
+    print(f"({estimate_tokens(text)} of {args.max_tokens} tokens)", file=sys.stderr)
+    return 0
+
+
+# ---------------------------------------------------------------- routing
+def cmd_route(args, repo: Path, config) -> int:
+    from .lifecycle.model import WorkItem
+    from .ontology import concepts_for_text
+    from .router.contract import Thresholds
+    from .router.policy import route
+
+    item = WorkItem(args.id, " ".join(args.title), args.body, list(args.label))
+    hits = concepts_for_text(_ontology(repo, config), item.text)
+    thresholds = Thresholds(config.router.act_threshold, config.router.noul_yes, config.router.noul_no)
+    decision = route(item.to_dict(), hits, args.backend or config.router.backend, thresholds=thresholds)
+    record = decision.route_record()
+    if args.json:
+        print(json.dumps({"route": record, "decision": decision.to_dict(), "concepts": hits}, indent=2))
+        return 0
+    print(f"{item.id}: lane {record['lane']}, work type {record['work_type']}, load_graph {record['load_graph']}, "
+          f"abstained {record['abstained']}, backend {record['backend']}")
+    for name, answer in decision.answers.items():
+        probs = ", ".join(f"{k} {v:.2f}" for k, v in sorted(answer.probabilities.items(), key=lambda kv: -kv[1]))
+        print(f"  {name}: {answer.choice or 'undecided'} ({probs})")
+    print("concepts: " + (", ".join(f"{nid} {score:.2f}" for nid, score in hits) or "none matched"))
+    print("reasons:")
+    for reason in decision.reasons:
+        print(f"  - {reason}")
+    return 0
+
+
+# ---------------------------------------------------------------- lifecycle
+def _runner(repo: Path, config):
+    from .lifecycle.runner import Runner
+
+    return Runner(repo, config)
+
+
+def cmd_plan(args, repo: Path, config) -> int:
+    runner = _runner(repo, config)
+    item = runner.run(args.item, issue=args.issue, restart_from="plan" if args.replan else None, stop_after="plan")
+    _print_item(item)
+    spec_dir = repo / config.pdd.specs_dir / args.item
+    if (spec_dir / "intent.md").is_file():
+        _print_landscape(spec_dir)
+    if (spec_dir / "decision-cards.md").is_file():
+        _print_cards(spec_dir, runner.prover)
+    return _status(item)
+
+
+def cmd_run(args, repo: Path, config) -> int:
+    if bool(args.item) == bool(args.incident):
+        raise CliError("give either an item id or --incident TITLE")
+    runner = _runner(repo, config)
+    if args.incident:
+        item = runner.run(runner.observe_incident(args.incident, args.body, args.suspects).id)
+    else:
+        item = runner.run(args.item, issue=args.issue, restart_from=args.restart_from)
+    _print_item(item)
+    todo = runner.pending(item)
+    if todo:
+        waiting = item.stage(todo[0])
+        why = f": {waiting.evidence}" if waiting is not None and waiting.status == "waiting" else ""
+        print(f"next: {todo[0]} (`ontofactory run {item.id}` resumes there){why}")
+    elif (item.route or {}).get("lane") == "human":
+        print("next: a person; the factory stops human-lane items after route")
+    else:
+        print("next: nothing; every stage passed")
+    return _status(item)
+
+
+def _print_item(item) -> None:
+    print(f"{item.id}: {item.title or '(title not read yet)'} {item.issue_url}".rstrip())
+    for stage in item.stages:
+        evidence = stage.evidence if len(stage.evidence) <= EVIDENCE_CLIP else stage.evidence[:EVIDENCE_CLIP - 3] + "..."
+        print(f"  {stage.name:<9} {stage.status:<8} {evidence}")
+    if item.pr_url:
+        print(f"pull request: {item.pr_url}")
+
+
+def _status(item) -> int:
+    return 1 if item.stages and item.stages[-1].status == "failed" else 0
+
+
+def _print_landscape(spec_dir: Path) -> None:
+    from .pdd.intent import parse_intent
+    from .pdd.landscape import build_landscape
+
+    intent = parse_intent((spec_dir / "intent.md").read_text(encoding="utf-8"))
+    print("spec landscape (no evidence until `ontofactory prove`):")
+    for row in build_landscape(intent, None):
+        print(f"  {row.requirement} -> {', '.join(row.clauses) or 'nothing mapped'}: {row.wording}")
+
+
+def _print_cards(spec_dir: Path, prover) -> None:
+    from .pdd.intent import parse_cards
+
+    cards = parse_cards((spec_dir / "decision-cards.md").read_text(encoding="utf-8"))
+    print(f"decision cards ({len(cards)}):")
+    for card in cards:
+        state = "approved" if card.answered and card.approved else "answered, no approver" if card.answered else "open"
+        print(f"  D{card.number} [{state}] {card.question}")
+    problems = prover.validate_cards(spec_dir)
+    print(f"decide waits on {len(problems)} card problem(s)" if problems
+          else "every card has an answer and an approver: `ontofactory run` continues at decide")
+
+
+# ---------------------------------------------------------------- proof
+def _spec_dir(repo: Path, config, item: str) -> Path:
+    spec_dir = repo / config.pdd.specs_dir / item
+    for name in ("intent.md", "contracts.py"):
+        if not (spec_dir / name).is_file():
+            raise CliError(f"no {(spec_dir / name).as_posix()}: plan this item first")
+    return spec_dir
+
+
+def _prove(repo: Path, config, item: str, method: str):
+    from .lifecycle.runner import prove_spec, split_command
+
+    approver = config.approval.approver
+    notes = [f"Approvals in this sandbox are simulated: {approver}."] if approver else []
+    return prove_spec(_spec_dir(repo, config, item), repo, notes, method=method, crosshair=_crosshair(config),
+                      trusted_command=split_command(config.tests.trusted_command) or None)
+
+
+def _crosshair(config) -> str | None:
+    """[tools] crosshair, else the factory's .tools install, else None (pdd.verify searches PATH)."""
+    if config.tools.crosshair:
+        return config.tools.crosshair
+    return str(DEFAULT_CROSSHAIR) if DEFAULT_CROSSHAIR.is_file() else None
+
+
+def _approval_problems(repo: Path, config, item: str) -> list[str]:
+    """What keeps a spec from counting as approved in CI: open or unreadable decision cards, and a
+    spec that no longer has the hash decide froze in approved.sha256."""
+    from .lifecycle.runner import APPROVED_FILE, PddProver, spec_hash
+
+    spec_dir = repo / config.pdd.specs_dir / item
+    problems = PddProver(repo, card_approvers=config.approval.card_approvers).validate_cards(spec_dir)
+    approved = spec_dir / APPROVED_FILE
+    if not approved.is_file():
+        problems.append(f"no {APPROVED_FILE}: decide never approved this spec")
+    elif (frozen := approved.read_text(encoding="utf-8").strip()) != (current := spec_hash(spec_dir)):
+        problems.append(f"the spec changed after it was approved (approved {frozen[:12]}, now {current[:12]})")
+    return problems
+
+
+def _counts(receipt: dict) -> str:
+    clauses = ", ".join(f"{n} {label}" for label, n in receipt.items() if label != "requirements")
+    per_requirement = ", ".join(f"{n} {label}" for label, n in (receipt.get("requirements") or {}).items())
+    return f"clauses {clauses}; requirements {per_requirement}"
+
+
+def cmd_prove(args, repo: Path, config) -> int:
+    items = list(args.items)
+    specs = repo / config.pdd.specs_dir
+    named = bool(items)
+    if not items and args.ci:
+        items = sorted(p.name for p in specs.iterdir() if (p / "contracts.py").is_file()) if specs.is_dir() else []
+        if not items:
+            print(f"no contracts.py under {specs.as_posix()}: nothing to prove")
+            return 0
+    if not items:
+        raise CliError(f"name an item, or pass --ci to prove every spec under {specs.as_posix()}")
+    if named:
+        for item in items:
+            _spec_dir(repo, config, item)  # a missing spec file is a usage error, before any proof runs
+    failed = 0
+    for item in items:
+        try:
+            proof = _prove(repo, config, item, args.method)
+        except Exception as exc:  # one broken spec must not hide the results of the others
+            print(f"{item}: could not prove: {type(exc).__name__}: {exc}")
+            failed += 1
+            continue
+        score = "n/a" if proof.mutation_score is None else f"{proof.mutation_score:.2f}"
+        print(f"{item}: {_counts(proof.receipt)}; mutation score {score}")
+        problems = proof.problems() + (_approval_problems(repo, config, item) if args.ci else [])
+        for problem in problems:
+            print(f"  problem: {problem}")
+        if proof.survivors:
+            print(f"  {len(proof.survivors)} surviving mutant(s): `ontofactory receipt {item}` shows their diffs")
+        failed += bool(problems)
+    return 1 if failed else 0
+
+
+def cmd_receipt(args, repo: Path, config) -> int:
+    from .lifecycle.runner import RECEIPT_FILE, RECEIPT_JSON
+
+    proof = _prove(repo, config, args.item, args.method)
+    path = repo / config.pdd.specs_dir / args.item / RECEIPT_FILE
+    path.write_text(proof.receipt_md, encoding="utf-8", newline="\n")
+    path.with_name(RECEIPT_JSON).write_text(json.dumps(proof.evidence, indent=2) + "\n", encoding="utf-8",
+                                            newline="\n")
+    print(proof.receipt_md, end="")
+    print(f"wrote {path.as_posix()} and {RECEIPT_JSON}", file=sys.stderr)
+    return 0
+
+
+# ---------------------------------------------------------------- measurement
+def cmd_metrics(args, repo: Path, config) -> int:
+    from .lifecycle.metrics import summarize
+    from .lifecycle.model import load
+    from .lifecycle.runner import RECORD_FILE
+
+    record = repo / RECORD_FILE
+    run = load(record)
+    out = {
+        "record": record.as_posix(),
+        "summary": summarize(run),
+        "items": [{"id": i.id, "type": i.type, "lane": (i.route or {}).get("lane"), "pr_url": i.pr_url,
+                   "stages": {s.name: s.status for s in i.stages}, "receipt": i.receipt, "metrics": i.metrics}
+                  for i in run.items],
+        "experiments": {"brief_vs_random_concepts_control": "not run"},  # DESIGN.md, Measurement
+    }
+    if args.router:
+        from .router.contract import Thresholds
+        from .router.eval import HELDOUT_PATH, evaluate
+        from .router.policy import get_local_model
+
+        thresholds = Thresholds(config.router.act_threshold, config.router.noul_yes, config.router.noul_no)
+        out["router_heldout"] = evaluate(get_local_model(), HELDOUT_PATH, thresholds)
+    print(json.dumps(out, indent=2))
+    return 0
+
+
+def _tally(values) -> str:
+    return ", ".join(f"{k} {n}" for k, n in sorted(Counter(values).items())) or "none"
+
+
+if __name__ == "__main__":
+    sys.exit(main())

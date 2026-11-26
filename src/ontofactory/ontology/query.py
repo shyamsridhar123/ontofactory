@@ -1,0 +1,239 @@
+"""Questions over the ontology: concepts named in a text, impact of a change, trace of a requirement."""
+
+from __future__ import annotations
+
+import math
+import re
+from collections import Counter
+from dataclasses import dataclass
+
+from .store import Ontology
+
+MATCH_CLASSES = ("DocType", "Field", "Role", "Requirement", "DecisionCard")
+STOPWORDS = frozenset("""
+    a an and are as at be by can for from has have if in into is it its may must need needs no not of
+    on or per should than that the then this to was we were when which will with without
+""".split())
+_WORD = re.compile(r"[a-z0-9]+")
+
+
+def fold(word: str) -> str:
+    """Plural folding: orders -> order, entries -> entry, taxes -> tax, addresses -> address."""
+    if len(word) <= 3 or not word.endswith("s"):
+        return word
+    if word.endswith("ies"):
+        return word[:-3] + "y"
+    if word.endswith(("sses", "xes", "ches", "shes")):
+        return word[:-2]
+    if word.endswith(("ss", "us", "is")):
+        return word
+    return word[:-1]
+
+
+def terms(text: str) -> set[str]:
+    """Lowercased words of a label, fieldname or sentence (snake_case splits), stopwords out, plurals folded."""
+    return {fold(w) for w in _WORD.findall(text.lower()) if w not in STOPWORDS}
+
+
+@dataclass
+class _Index:
+    rev: int
+    entries: list[tuple[str, frozenset[str], float, str]]  # (node id, terms, norm, owner DocType id or "")
+    postings: dict[str, list[int]]
+    idf: dict[str, float]
+    unseen_idf: float
+    doctype_terms: dict[str, tuple[frozenset[str], float]]
+
+    def weight(self, term: str) -> float:
+        return self.idf.get(term, self.unseen_idf)
+
+    def cosine(self, node_terms: frozenset[str], norm: float, query: set[str], qnorm: float) -> float:
+        shared = sum(self.weight(t) ** 2 for t in node_terms & query)
+        return shared / (norm * qnorm) if shared else 0.0
+
+
+def _node_terms(node: dict) -> frozenset[str]:
+    synonyms = node["props"].get("synonyms") or []
+    synonyms = [synonyms] if isinstance(synonyms, str) else list(synonyms)
+    words = [node["label"], node["props"].get("fieldname", ""), *synonyms]
+    return frozenset(t for w in words for t in terms(str(w)))
+
+
+def _owner(node: dict) -> str:
+    doctype = node["props"].get("doctype") if node["cls"] == "Field" else None
+    return f"DocType:{doctype}" if doctype else ""
+
+
+def _index(onto: Ontology) -> _Index:
+    cached = getattr(onto, "_concept_index", None)
+    if cached is not None and cached.rev == onto.rev:
+        return cached
+    raw = [(n["id"], _node_terms(n), _owner(n)) for n in onto.nodes.values() if n["cls"] in MATCH_CLASSES]
+    df = Counter(t for _, ts, _ in raw for t in ts)
+    idf = {t: math.log((1 + len(raw)) / (1 + c)) + 1 for t, c in df.items()}
+
+    def norm(ts: frozenset[str]) -> float:
+        return math.sqrt(sum(idf[t] ** 2 for t in ts))
+
+    entries = [(nid, ts, norm(ts), owner) for nid, ts, owner in raw if ts]
+    postings: dict[str, list[int]] = {}
+    for i, (_, ts, _, _) in enumerate(entries):
+        for t in ts:
+            postings.setdefault(t, []).append(i)
+    doctypes = {nid: (ts, n) for nid, ts, n, _ in entries if nid.startswith("DocType:")}
+    index = _Index(onto.rev, entries, postings, idf, math.log(1 + len(raw)) + 1, doctypes)
+    onto._concept_index = index
+    return index
+
+
+def concepts_for_text(onto: Ontology, text: str, limit: int = 10) -> list[tuple[str, float]]:
+    """[(node_id, score)] best first, score in (0, 1].
+
+    Matches DocType, Field, Role, Requirement and DecisionCard nodes on their label, Field fieldname
+    and props["synonyms"], case- and plural-folded, as idf-weighted cosine similarity. When the text
+    names a DocType, a field's score is scaled by 0.5 + 0.5 * (its DocType's score / the best DocType
+    score), so 'customer' on the named DocType outranks the same field elsewhere. Ties sort by id.
+    """
+    index = _index(onto)
+    query = terms(text)
+    if not query:
+        return []
+    qnorm = math.sqrt(sum(index.weight(t) ** 2 for t in query))
+
+    def score(entry_terms: frozenset[str], norm: float) -> float:
+        return index.cosine(entry_terms, norm, query, qnorm)
+
+    candidates = [index.entries[i] for i in sorted({i for t in query for i in index.postings.get(t, ())})]
+    owners = {e[3] for e in candidates if e[3]}
+    owner_scores = {o: score(*index.doctype_terms[o]) for o in owners if o in index.doctype_terms}
+    best_doctype = max([score(ts, n) for nid, ts, n, _ in candidates if nid.startswith("DocType:")], default=0.0)
+    hits = []
+    for nid, node_terms, norm, owner in candidates:
+        value = score(node_terms, norm)
+        if owner and best_doctype:
+            value *= 0.5 + 0.5 * owner_scores.get(owner, 0.0) / best_doctype
+        if round(value, 4) > 0:
+            hits.append((nid, round(value, 4)))
+    hits.sort(key=lambda h: (-h[1], h[0]))
+    return hits[:max(0, limit)]
+
+
+def neighbors(onto: Ontology, node_id: str, rel: str | None = None) -> list[str]:
+    """Ids linked to node_id in either direction, optionally through one relation."""
+    return sorted({e["dst"] for e in onto.out(node_id, rel)} | {e["src"] for e in onto.inn(node_id, rel)})
+
+
+def impact(onto: Ontology, node_id: str, depth: int = 3) -> dict:
+    """What a change to node_id reaches: symbols involved (the node or the symbols touching it), their
+    callers up to `depth` hops, the DocTypes and fields they touch, and the contracts, requirements and
+    tests that constrain or check them. Works for Symbol, DocType, Field, Contract and Requirement."""
+    node = onto.get(node_id)
+    if node is None:
+        raise KeyError(node_id)
+    seeds = _seed_symbols(onto, node)
+    callers = _callers(onto, seeds, depth)
+    scope = seeds | callers
+    doctypes = {node_id} if node["cls"] == "DocType" else set()
+    fields = {node_id} if node["cls"] == "Field" else set()
+    for sym in scope:
+        for e in onto.out(sym):
+            if e["rel"] == "implements":
+                doctypes.add(e["dst"])
+            elif e["rel"] == "handles":
+                doctypes.update(x["dst"] for x in onto.out(e["dst"], "on"))
+            elif e["rel"] in ("readsField", "writesField"):
+                fields.add(e["dst"])
+    doctypes |= {e["src"] for f in fields for e in onto.inn(f, "hasField")}
+    contracts = {e["src"] for s in scope for e in onto.inn(s, "constrains")}
+    contracts |= {node_id} if node["cls"] == "Contract" else set()
+    contracts |= {e["dst"] for e in onto.out(node_id, "refinedBy")}
+    requirements = {e["src"] for c in contracts for e in onto.inn(c, "refinedBy")}
+    requirements |= {e["src"] for x in doctypes | fields for e in onto.inn(x, "concerns")}
+    trusted = {e["src"] for s in scope for e in onto.inn(s, "guards")}
+    tests = {e["src"] for x in contracts | trusted for e in onto.inn(x, "verifies")}
+    return {
+        "node": node_id, "callers": sorted(callers), "symbols": sorted(scope), "doctypes": sorted(doctypes),
+        "fields": sorted(fields), "requirements": sorted(requirements), "contracts": sorted(contracts),
+        "tests": sorted(tests),
+    }
+
+
+def _seed_symbols(onto: Ontology, node: dict) -> set[str]:
+    nid, cls = node["id"], node["cls"]
+    if cls == "Symbol":
+        return {nid}
+    if cls == "Field":
+        return {e["src"] for e in onto.inn(nid) if e["rel"] in ("readsField", "writesField")}
+    if cls == "DocType":
+        found = {e["src"] for e in onto.inn(nid, "implements")}
+        found |= {h["src"] for ev in onto.inn(nid, "on") for h in onto.inn(ev["src"], "handles")}
+        for f in onto.out(nid, "hasField"):
+            found |= _seed_symbols(onto, onto.nodes[f["dst"]]) if f["dst"] in onto.nodes else set()
+        return found
+    if cls == "Contract":
+        return {e["dst"] for e in onto.out(nid, "constrains")}
+    if cls == "Requirement":
+        return {s["dst"] for c in onto.out(nid, "refinedBy") for s in onto.out(c["dst"], "constrains")}
+    return set()
+
+
+def _callers(onto: Ontology, seeds: set[str], depth: int) -> set[str]:
+    """Callers over confirmed calls edges only: an unchecked edge never reaches a prompt as fact."""
+    found: set[str] = set()
+    frontier = set(seeds)
+    for _ in range(max(0, depth)):
+        frontier = {e["src"] for s in frontier for e in onto.inn(s, "calls")
+                    if e["status"] in ("confirmed", "certified")} - found - seeds
+        if not frontier:
+            break
+        found |= frontier
+    return found
+
+
+def trace(onto: Ontology, requirement_id: str) -> dict:
+    """A requirement with its work items, decision cards, receipts, concerns and, per contract, the
+    constrained symbols, tests and verification results."""
+    req = onto.get(requirement_id)
+    if req is None:
+        raise KeyError(requirement_id)
+    contracts = []
+    for e in onto.out(requirement_id, "refinedBy"):
+        cid = e["dst"]
+        contract = onto.get(cid) or {"status": "missing", "props": {}}
+        contracts.append({
+            "id": cid,
+            "status": contract["status"],
+            "text": contract["props"].get("text", ""),
+            "symbols": [x["dst"] for x in onto.out(cid, "constrains")],
+            "tests": [x["src"] for x in onto.inn(cid, "verifies")],
+            "verifications": [{"id": x["src"], "status": _props(onto, x["src"]).get("status", "")}
+                              for x in onto.inn(cid, "evidences")],
+        })
+    return {
+        "requirement": requirement_id,
+        "text": req["props"].get("text", req["label"]),
+        "status": req["status"],
+        "work_items": [e["src"] for e in onto.inn(requirement_id, "states")],
+        "decision_cards": [e["src"] for e in onto.inn(requirement_id, "resolves")],
+        "receipts": [e["src"] for e in onto.inn(requirement_id, "covers")],
+        "concerns": [e["dst"] for e in onto.out(requirement_id, "concerns")],
+        "contracts": contracts,
+    }
+
+
+def _props(onto: Ontology, node_id: str) -> dict:
+    node = onto.get(node_id)
+    return node["props"] if node else {}
+
+
+def summary(onto: Ontology) -> dict:
+    """stats() plus validation problems and the build's drop report, as plain JSON-ready values."""
+    problems = onto.validate()
+    dropped = onto.report.get("dropped", [])
+    return onto.stats() | {
+        "problems": len(problems),
+        "problem_examples": problems[:5],
+        "dropped": len(dropped),
+        "dropped_by_relation": dict(sorted(Counter(d["rel"] for d in dropped).items())),
+        "warnings": len(onto.report.get("warnings", [])),
+    }

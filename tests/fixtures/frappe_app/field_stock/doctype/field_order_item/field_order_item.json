@@ -1,0 +1,13 @@
+{
+ "doctype": "DocType",
+ "name": "Field Order Item",
+ "module": "Field Stock",
+ "istable": 1,
+ "fields": [
+  {"fieldname": "item_code", "fieldtype": "Link", "label": "Item Code", "options": "Item", "reqd": 1},
+  {"fieldname": "qty", "fieldtype": "Float", "label": "Quantity"},
+  {"fieldname": "rate", "fieldtype": "Currency", "label": "Rate", "options": "currency"},
+  {"fieldname": "amount", "fieldtype": "Currency", "label": "Amount", "read_only": 1}
+ ],
+ "permissions": []
+}

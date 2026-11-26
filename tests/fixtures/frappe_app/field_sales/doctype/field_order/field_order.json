@@ -1,0 +1,26 @@
+{
+ "doctype": "DocType",
+ "name": "Field Order",
+ "module": "Field Sales",
+ "is_submittable": 1,
+ "fields": [
+  {"fieldname": "customer", "fieldtype": "Link", "label": "Customer", "options": "Customer", "reqd": 1},
+  {"fieldname": "order_date", "fieldtype": "Date", "label": "Order Date"},
+  {"fieldname": "items_section", "fieldtype": "Section Break", "label": "Items"},
+  {"fieldname": "items", "fieldtype": "Table", "label": "Items", "options": "Field Order Item"},
+  {"fieldname": "column_break_1", "fieldtype": "Column Break"},
+  {"fieldname": "discount_percent", "fieldtype": "Percent", "label": "Discount Percent"},
+  {"fieldname": "approved_by", "fieldtype": "Link", "label": "Approved By", "options": "User"},
+  {"fieldname": "grand_total", "fieldtype": "Currency", "label": "Grand Total", "options": "currency"},
+  {"fieldname": "party_type", "fieldtype": "Link", "label": "Party Type", "options": "DocType"},
+  {"fieldname": "party", "fieldtype": "Dynamic Link", "label": "Party", "options": "party_type"},
+  {"fieldname": "amended_from", "fieldtype": "Link", "label": "Amended From", "options": "Field Order", "read_only": 1}
+ ],
+ "permissions": [
+  {"role": "Field Sales User", "read": 1, "write": 1, "create": 1},
+  {"role": "Field Sales Manager", "read": 1, "write": 1, "submit": 1, "cancel": 1},
+  {"role": "Field Sales Manager", "permlevel": 1, "read": 1, "write": 1},
+  {"role": "Auditor", "read": 1},
+  {"role": "Guest", "select": 1}
+ ]
+}

@@ -1,0 +1,239 @@
+# ontofactory design
+
+Status: draft for build, 2026-11-26. Owner: the user. Scope: a software factory that combines an
+AST graph, a lifecycle ontology, and a decision-model router, with Proof-Driven Development (PDD)
+gates borrowed from GitHub Next's PDD Kit. Test bed: the fictitious Larkspur Field Supply Co.
+running ERPNext v16 (repo `larkspur-erp`).
+
+## Why this shape (evidence the design must respect)
+
+These come from the user's own measurements (TokenMaster, ATV-FDE) and the research digest in
+`../artifacts/ast-ontology-routing-research/`. Each one is a design constraint, not a slogan.
+
+1. Graph context helps on multi-hop and impact questions and can cost more on short lookups
+   (Express: grep 15/15, graphify arm +78.8% cost; Django multi-hop: -72% input tokens, confounded
+   with a prompt nudge). So the router decides per work item whether to load graph context.
+2. A compact brief built from the code graph reached the prompt and cut tokens 15.3%
+   (pre-registered, 96 sessions). So the ontology feeds a short brief into every agent prompt.
+3. Stateless per-turn routing made unneeded mid-session changes and failed certification.
+   So routing runs once per work item at stage boundaries and the decision is stored.
+4. ATV-FDE v1: 776 green tests while the ontology never reached the prompt and actions never ran.
+   So the ontology must (a) feed prompts, (b) drive routing and impact analysis, and (c) be measured
+   against a no-ontology control.
+5. ATV-FDE v2: business concepts (Approval Threshold, Credit Hold) matched no table. Metadata alone
+   misses policy concepts, so requirements and decision cards enter the ontology too.
+6. graphify 0.9.17 found 51/56 Django callers, 0.9.91 found 56/56. Pin graphifyy>=0.9.91 in the
+   factory's own environment; never upgrade the user's global tool install.
+7. DarkFactory records no outcome metrics. The factory records stage timings, routing confidence,
+   verification coverage, mutation score, CI result, deploy result, smoke result, and post-deploy
+   incidents for every work item.
+
+## PDD Kit mapping
+
+PDD Kit (GitHub Next + Microsoft Research, research prototype, Nov 2026) has no public package; it
+runs inside Chopin and proves Rust with Verus. ERPNext is Python. The factory keeps PDD's artifacts
+and gates and swaps the prover per language:
+
+| PDD Kit element | ontofactory element |
+| --- | --- |
+| Plain-language requirements | `WorkItem` from a GitHub issue; requirements R1..Rn in `intent.md` |
+| Decision cards | `specs/<id>/decision-cards.md`; the run stops until each card has an answer and an approver |
+| Intent artifact | `specs/<id>/intent.md` (requirements in the user's words, intent map R -> clauses) |
+| Spec landscape (proved vs trusted) | `ontofactory plan` writes it; `ontofactory receipt` fills it with evidence |
+| Formal spec (`requires` / `ensures`) | `specs/<id>/contracts.py`: executable clauses over inputs and result |
+| Trusted boundary with assumed contract | `Trusted(...)` entries, each paired with a named test |
+| Verus check | exhaustive check over finite domains (a proof for deterministic pure code), CrossHair when installed, Verus for Rust crates when installed |
+| LLM verifier for uncovered requirements | `prove` lists requirements with neither a proved clause nor a passing test |
+| Mutation check per `ensures` clause | AST mutants of the target; every clause must kill at least one mutant |
+| PR as receipt | PR body section `## Receipt` with proved / checked / trusted labels |
+| CI runs the check | larkspur-erp `factory-verify` workflow runs `ontofactory prove --ci` |
+
+Labels mean exactly this: **proved** = every input in a declared finite domain checked (or Verus
+proof); **checked** = property-based or symbolic search found no counterexample (not a proof);
+**trusted** = assumed contract at a boundary we do not verify, paired with a test; **uncovered** = no
+evidence. A green receipt on a wrong spec is worse than no receipt, so decision cards come first.
+
+## Package layout (Python >= 3.11, stdlib core)
+
+```
+src/ontofactory/
+  cli.py              argparse entry: index | ontology | route | plan | prove | receipt | brief | run | metrics
+  config.py           load <repo>/.ontofactory/config.toml (tomllib) -> Config dataclass
+  pyast.py            stdlib ast facts for Python files
+  ast_index.py        code graph: graphify adapter (subprocess, optional) + pyast fallback
+  ontology/
+    schema.py         classes, relations, allowed (class, relation, class) triples, required props
+    store.py          Ontology graph: nodes/edges, provenance, status, validate(), load/save JSON
+    frappe.py         Frappe DocType JSON + hooks.py -> domain concepts and mappings
+    build.py          orchestrates: metadata + code graph + specs -> ontology; confirm-or-drop rule
+    query.py          concepts_for_text, impact(symbol), trace(requirement), neighbors
+    brief.py          <= N-token brief for an agent prompt
+  router/
+    contract.py       typed questions (choice, noul), answers with probabilities, thresholds, abstain
+    features.py       text + ontology features
+    local.py          stdlib multinomial logistic regression + temperature scaling; train/predict/save
+    md1.py            Microsoft-Decision systemone backend (Entra via az CLI or api-key), per-question fallback
+    policy.py         SDLC questions, lanes, thresholds; route(work_item, ontology) -> RoutingDecision
+    eval.py           accuracy, macro-F1, ECE, abstain rate on a held-out file
+    data/routing_train.jsonl, routing_heldout.jsonl
+  pdd/
+    spec.py           DSL: Spec, requires, ensures, finite domains, Trusted, relational clauses
+    verify.py         exhaustive | property (hypothesis, optional) | symbolic (crosshair, optional) | verus (optional)
+    mutate.py         AST mutation operators, per-clause kill matrix, equivalent-mutant detection on finite domains
+    landscape.py      requirement -> evidence status table
+    receipt.py        Markdown receipt for the PR body; JSON receipt for the ontology
+    intent.py         intent.md + decision-cards.md parsing and validation (all cards answered?)
+  engine/
+    claude.py         headless `claude -p --output-format json` adapter; usage/cost capture
+    copilot.py        headless GitHub Copilot CLI adapter (`copilot -p`, JSON events); the default engine here
+    github.py         gh wrapper: issue view/comment/label, pr create/view/checks/merge
+    prompts/          plan.md, implement.md, review_intent.md, review_overpromise.md, fix.md
+  lifecycle/
+    model.py          WorkItem, Stage, Run records; lifecycle.json schema (see below)
+    runner.py         stage machine and resume
+    metrics.py        per-item and per-run metrics
+tests/                pytest; no network; engine and gh mocked
+```
+
+Core runtime has no third-party dependency. Optional extra: `verify` (hypothesis). CrossHair and
+graphify (>= 0.9.91, checked at run time) are found through `[tools]` in the config or PATH; this
+checkout keeps pinned installs in its gitignored `.tools/` directory, so the user's global tool
+installs are never touched. Dev: pytest, hypothesis.
+
+## Interfaces
+
+### Ontology (`ontology/schema.py`, `store.py`)
+
+Node: `{"id": str, "cls": str, "label": str, "props": dict, "prov": {"source": str, "ref": str}, "status": "proposed"|"confirmed"|"certified"|"ambiguous", "confidence": float}`
+
+Edge: `{"src": str, "rel": str, "dst": str, "prov": {...}, "status": ..., "confidence": float}`
+
+Classes: `DocType, Field, Role, Module, Symbol, DocEvent, WorkItem, Requirement, DecisionCard, Contract, Trusted, Test, Verification, Mutant, Receipt, RoutingDecision, PullRequest, Deployment, Incident`.
+
+Allowed triples (anything else fails `validate()`):
+
+```
+DocType hasField Field          Field linksTo DocType          DocType hasChild DocType
+Role canRead DocType            Role canWrite DocType          Role canSubmit DocType
+Module defines Symbol           Symbol calls Symbol            Module imports Module
+Symbol implements DocType       Symbol handles DocEvent        DocEvent on DocType
+Symbol readsField Field         Symbol writesField Field
+WorkItem states Requirement     DecisionCard resolves Requirement
+Requirement refinedBy Contract  Contract constrains Symbol     Requirement concerns DocType
+Requirement concerns Field      Trusted guards Symbol          Test verifies Contract
+Test verifies Trusted           Verification evidences Contract Mutant mutates Symbol
+Mutant killedBy Contract        Receipt covers Requirement     RoutingDecision routes WorkItem
+PullRequest implements WorkItem Deployment includes PullRequest Incident observedIn Deployment
+Incident opens WorkItem         Incident suspects PullRequest
+```
+
+Id scheme: `cls:key`, e.g. `DocType:Sales Order`, `Field:Sales Order.additional_discount_percentage`,
+`Symbol:larkspur.policy.discount.required_approval`, `Requirement:LFS-1.R2`, `Contract:LFS-1.C3`.
+
+Status rule (the NVIDIA Auto Ontology rule): an edge proposed by an LLM or by name matching starts
+`proposed`; `build.py` promotes it to `confirmed` only when a deterministic check passes (the field
+exists in DocType metadata, the handler resolves to a symbol in the AST, the test exists and ran);
+it drops proposed edges that fail. `certified` requires a recorded human approver. graphify labels
+map EXTRACTED -> confirmed, INFERRED -> proposed, AMBIGUOUS -> ambiguous.
+
+`Ontology` API: `add_node(...)`, `add_edge(...)`, `get(id)`, `out(id, rel=None)`, `inn(id, rel=None)`,
+`validate() -> list[str]`, `save(path)`, `load(path)`, `stats() -> dict`, `merge(other)`.
+
+`query.py`: `concepts_for_text(onto, text) -> list[(node_id, score)]` (labels, field names, synonyms,
+case and plural folding); `impact(onto, symbol_id, depth=3) -> dict` (callers, DocTypes, requirements,
+contracts, tests); `trace(onto, requirement_id) -> dict`.
+
+`brief.py`: `brief(onto, work_item_text, max_tokens=400) -> str`, token estimate = chars/4.
+
+### Router (`router/contract.py`, `policy.py`)
+
+```python
+Question(name, type: "choice"|"noul", instructions, criteria: dict[str, str])
+Answer(name, choice: str|None, probabilities: dict[str, float], p_yes: float|None, decided: bool, backend: str)
+RoutingDecision(work_item_id, answers: dict[str, Answer], lane, work_type, load_graph: bool, abstained: bool, reasons: list[str])
+```
+
+Questions (one call per work item):
+- `work_type` choice: feature, bug, incident, question, chore
+- `lane` choice: proof (money, approvals, pricing, permissions logic), test (ordinary change), human (needs a person: policy, ambiguity, no code)
+- `needs_code_graph` noul: change needs cross-module impact analysis
+- `touches_money_or_access` noul
+
+Thresholds (config, defaults): choice decided when top p >= 0.70; noul yes >= 0.80, no <= 0.20,
+else undecided. Any undecided `lane`, or `touches_money_or_access` undecided, gives `lane=human`
+(abstain). `touches_money_or_access=yes` with `lane=test` escalates to `proof`.
+
+Backends: `local` (default; trained on `data/routing_train.jsonl`, features = word n-grams +
+ontology concept hits), `md1` (when `ONTOFACTORY_DECISION_ENDPOINT` is set; `systemone` route,
+`model` = `ONTOFACTORY_DECISION_DEPLOYMENT`, auth from `az account get-access-token --resource
+https://cognitiveservices.azure.com` or `ONTOFACTORY_DECISION_API_KEY`; on error or timeout each
+question falls back to `local` and the answer records `backend`).
+
+### PDD (`pdd/spec.py`)
+
+```python
+spec = Spec(target="larkspur.policy.discount:required_approval", item="LFS-1")
+spec.domain(discount_bp=finite(range(0, 10001)), roles=finite(subsets(["Sales User", ...])))
+@spec.requires("R1")                     # precondition over inputs
+def in_range(discount_bp, roles): ...
+@spec.ensures("C1", requirement="R1", text="<= 10% needs no approval")
+def c1(discount_bp, roles, result): ...
+@spec.ensures("C5", requirement="R3", text="more discount never needs less approval", relational=True)
+def c5(call, discount_bp, roles): return call(discount_bp, roles) <= call(min(discount_bp + 1, 10000), roles)
+spec.trusted("T1", guards="frappe.get_roles", assumes="returns the session user's roles", test="tests/test_roles.py::test_get_roles_contract")
+```
+
+`verify(spec, method="auto") -> SpecResult` with per-clause `ClauseResult(clause, status: proved|checked|refuted|error, method, inputs_checked, counterexample)`.
+`auto`: exhaustive when the product of finite domains <= 2,000,000, else property (hypothesis) when
+installed, else random sampling labeled `checked (sampled)`.
+
+`mutation_check(spec) -> MutationReport(mutants, killed, equivalent, survived, per_clause_kills, vacuous_clauses)`.
+Operators: comparison swap, boundary shift (+/-1 on int constants), boolean and/or swap, unary not
+removal, return-value swap among returned names, branch deletion. On fully finite domains a mutant
+whose outputs equal the original's everywhere is `equivalent`, not a spec gap.
+
+`receipt(spec_result, mutation_report, trusted_results, requirements) -> (markdown, json)`.
+
+### Engine
+
+`ClaudeEngine.run(prompt, cwd, allowed_tools, max_turns, timeout) -> EngineResult(text, usage, cost_usd, duration_s, session_id)` using
+`claude -p <prompt> --output-format json --permission-mode acceptEdits --allowedTools ...`.
+
+`CopilotEngine` has the same `run` signature and is chosen when `[engine] command` names copilot (the Claude CLI on this machine is not signed in; Copilot CLI is). The prompt goes to a file under the gitignored `.ontofactory/cache/prompts/` with a random name, so issue text never reaches a command line, and a `.cmd` or `.bat` shim is refused. The stage's tool list maps to Copilot permission rules (`write`, `shell(python)`, `shell(pytest)`), never `--allow-all-tools`; `git push`, `gh`, `docker`, `curl` and `wget` are always denied and the built-in GitHub MCP server is disabled.
+
+### Test-integrity guard
+
+Before every verification attempt (both lanes, including after each fix), `lifecycle/integrity.py` compares the item branch with its merge base on the default branch and refuses the stage if a test file was deleted or moved, a `test_` function disappeared, or skip or expected-failure markers were added. Evidence: a 2026 migration benchmark (FreshBrew) found agents passing builds by deleting tests or modules. Removing an obsolete test is a decision for a person.
+`GitHub` wraps `gh` with JSON output; every call is logged to the run record.
+
+### lifecycle.json (consumed by the acceptance gate; do not change field names)
+
+```json
+{"version": 1, "repo": "shyamsridhar123/larkspur-erp", "items": [
+  {"id": "LFS-1", "type": "feature", "title": "...", "issue_url": "https://github.com/.../issues/1",
+   "route": {"lane": "proof", "work_type": "feature", "load_graph": true, "abstained": false,
+             "backend": "local", "probabilities": {"lane": {"proof": 0.91, "test": 0.07, "human": 0.02}}},
+   "stages": [{"name": "intake", "status": "passed", "started_at": "...", "finished_at": "...", "evidence": "..."}],
+   "pr_url": "https://github.com/.../pull/3", "receipt": {"proved": 5, "checked": 1, "trusted": 2, "uncovered": 0},
+   "metrics": {"lead_time_s": 0, "agent_cost_usd": 0, "mutation_score": 0.0}}]}
+```
+
+Stage names, in order: `intake, route, plan, decide, implement, verify, pr, ci, approve, merge, deploy, smoke`.
+`human`-lane items stop after `route` (plus a comment on the issue). Incidents add `observe` before
+`intake` and record `suspects` (the PR the incident points to).
+
+## Sandbox contract (larkspur-erp)
+
+`.ontofactory/config.toml` names: the app package (`larkspur`), DocType metadata sources (app source
+plus ERPNext source extracted from the pinned image), the deploy command (`bash sandbox/deploy.sh`),
+the smoke command (`python tests/smoke/run.py`), and the approver name for the sandbox
+(`sandbox-operator (simulated Larkspur approver)`). Approvals in the sandbox are simulated and say so
+in every artifact.
+
+## Measurement
+
+Per item: lead time, stage durations, agent tokens and cost, routing probabilities and abstentions,
+clauses proved / checked / trusted / uncovered, mutation score, CI duration and result, deploy result,
+smoke result, incidents within the run that suspect the item's PR (change failure). The no-ontology
+control for the brief (random concepts at the same token budget) is a planned experiment, recorded as
+not run until it runs.

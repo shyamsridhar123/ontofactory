@@ -1,0 +1,185 @@
+# ontofactory
+
+ontofactory takes a GitHub issue through twelve stages (intake, route, plan, decide, implement, verify, pr, ci, approve, merge, deploy, smoke) and records each one in `factory-runs/lifecycle.json` of the target repository. Claude Code runs headless for planning, coding and fixing; `gh` does every GitHub step.
+
+Three parts decide what an item gets. An AST code graph of the repository (graphify 0.9.91 or later when it is installed, Python's `ast` module otherwise) supplies callers and imports. A lifecycle ontology joins Frappe DocType metadata, hooks, code symbols, requirements and contracts; every agent prompt gets a short brief from it. A decision router asks four questions once per item and picks a lane: proof (money, approvals, pricing or permissions logic), test, or human.
+
+Proof-lane items follow Proof-Driven Development as GitHub Next and Microsoft Research describe it for PDD Kit: a person answers decision cards before any code is written, the spec is executable, every ensures clause must kill a mutant, and the pull request carries the receipt. Test-lane items (ordinary changes) get a short plan and no decision cards; decide is skipped, verify runs the repository tests, and the receipt says that no proof was attempted.
+
+The test bed is [larkspur-erp](https://github.com/shyamsridhar123/larkspur-erp), an ERPNext v16.61.0 sandbox for the fictitious Larkspur Field Supply Co. [docs/DESIGN.md](docs/DESIGN.md) has the design and the measurements behind it.
+
+## Install
+
+```bash
+uv sync
+uv run ontofactory --help
+```
+
+Python 3.11 or later. The runtime uses only the standard library. Optional tools are found through `[tools]` in the config, then this checkout's `.tools/` directory, then PATH; a missing tool is reported as unavailable and nothing is faked:
+
+| Tool | Used for | Default location |
+| --- | --- | --- |
+| graphify >= 0.9.91 | code graph (`index`, `ontology build`) | `.tools/graphify/Scripts/graphify.exe` (`bin/graphify` off Windows) |
+| CrossHair | `prove --method symbolic` | `.tools/verify/Scripts/crosshair.exe` (`bin/crosshair` off Windows) |
+| hypothesis | property checks on domains too large to enumerate | the `verify` extra |
+| `claude`, `gh` | the plan, implement and fix agents (Claude Code with the `--restricted` flag, present in 2.1.295); issues and pull requests | PATH, logged in |
+
+graphify reads a temporary copy of the sources, writes only under `.ontofactory/cache/`, and runs with `GRAPHIFY_NO_AUTO_REFRESH=1`, so it never rewrites your global graphify skill files.
+
+## Configuration
+
+Each target repository has `.ontofactory/config.toml`. Every key has a default, and an unknown section or key is an error. The Larkspur sandbox uses:
+
+```toml
+[project]
+app_package = "larkspur"
+github = "shyamsridhar123/larkspur-erp"
+default_branch = "main"
+
+[ontology]
+doctype_sources = ["larkspur", ".ontofactory/upstream/erpnext", ".ontofactory/upstream/frappe-core"]
+modules = ["Selling", "Stock", "Setup", "Accounts", "Core", "Larkspur"]
+code_paths = ["larkspur"]   # read with pyast for handlers, controllers and spec targets
+graph_paths = ["larkspur"]  # indexed into the code graph
+
+[deploy]
+command = "bash sandbox/deploy.sh"
+
+[smoke]
+command = "python tests/smoke/run.py"
+
+[approval]
+approver = "sandbox-operator (simulated Larkspur approver)"
+```
+
+Other sections: `[router]` (backend `auto`, `local` or `md1`; `act_threshold` 0.70, `noul_yes` 0.80, `noul_no` 0.20), `[pdd]` (`specs_dir`, `max_fix_attempts`), `[engine]` (`command`: `copilot` for GitHub Copilot CLI or `claude` for headless Claude Code; `model`, `max_turns`) and `[tools]` (`graphify`, `crosshair`; a relative path is relative to the repo root, a bare name is looked up on PATH).
+
+Three more keys decide where tests run and who may approve. In the Larkspur sandbox they would read:
+
+```toml
+[tests]
+command = "bash sandbox/test-app.sh"                                   # repository tests, for test-lane verify
+trusted_command = "bash sandbox/test-app.sh --module {module} --test {name}"  # one trusted-boundary test
+
+[approval]
+card_approvers = ["sandbox-operator"]   # an "Approved by" line must start with one of these
+
+[project]
+protected_paths = ["sandbox/", "tests/smoke/run.py"]  # implement and fix may not change these
+```
+
+`trusted_command` gets the test id as `{test}`, the dotted module of its file as `{module}` and its last `::` part as `{name}`; with none of them the id is appended. Both commands default to this interpreter's pytest.
+
+Commit `config.toml` on the default branch before `ontofactory run`. The runner commits what each stage may change and nothing else: the planning agents may change only `specs/<id>/`, and implement and fix may change nothing under `specs/` (except appending a card to their own item's `decision-cards.md`), `.ontofactory/`, `.claude/`, `.github/`, `factory-runs/` or `protected_paths`. A stage that changes anything else fails, and the runner restores those paths. Commits always leave out `factory-runs/`, `.ontofactory/ontology.json`, `.ontofactory/cache/`, `.hypothesis/` and `.pytest_cache/`, and the runner's git never runs repository hooks. Deploy, smoke and test commands run without a shell, and `{item}` in them becomes the item id. On Windows a backslash stays a path separator; put quotes around an argument that holds spaces, such as `"C:\Program Files\Git\bin\bash.exe"`. A bare `bash` can resolve to WSL's `bash.exe`; give the full path to Git Bash if that happens.
+
+## PDD Kit mapping
+
+| PDD Kit | ontofactory |
+| --- | --- |
+| Plain-language requirements | the GitHub issue, then R1..Rn in `specs/<id>/intent.md` |
+| Decision cards | `specs/<id>/decision-cards.md`; decide waits until every card has an answer and an approver |
+| Intent artifact | `intent.md` with an intent map from each requirement to clause (C) and trusted (T) ids |
+| Formal spec | `specs/<id>/contracts.py`: `Spec`, `requires`, `ensures`, `trusted` over finite domains |
+| Trusted boundary | `spec.trusted(...)` naming the framework call, the assumption and the test that checks it |
+| Verus check | exhaustive check of every declared input (proved); a CrossHair search when installed (checked); Verus reports unavailable, since every target is a Python function |
+| Mutation check per ensures clause | AST mutants of the target; a clause that kills none is vacuous |
+| Spec landscape | `ontofactory plan` prints it; `ontofactory receipt` fills it with evidence |
+| PR as receipt | the `## Receipt` section of the pull request body |
+
+## Commands
+
+Every command takes `--repo` (default: the current directory). Exit codes: 0 done, 1 a check failed (prove problems, validation problems, a failed stage), 2 a usage or configuration error.
+
+`index` builds the code graph of `graph_paths` and saves it to `.ontofactory/cache/code-graph.json`.
+
+```bash
+ontofactory index --repo ../larkspur-erp
+```
+
+`ontology build` builds the ontology (metadata, hooks, source, specs and the code graph) and saves `.ontofactory/ontology.json`; `ontology stats` and `ontology validate` read the saved file. On larkspur-erp the build has 6,741 nodes, 9,250 edges, no validation problems and 21 dropped edges, in 42 s with a cold disk cache.
+
+```bash
+ontofactory ontology build --repo ../larkspur-erp
+```
+
+`brief` prints the brief an agent prompt gets for a work item, at most `--max-tokens` (default 400, estimated as characters / 4).
+
+```bash
+ontofactory brief --repo ../larkspur-erp "Sales orders with big discounts need a manager to approve them"
+```
+
+`route` routes an issue text given on the command line and prints the lane, the probabilities and the ontology concepts it matched. `--json` prints the full decision.
+
+```bash
+ontofactory route --repo ../larkspur-erp "Approval before big discounts go out on Sales Orders" --body "Above 10% needs a Sales Manager"
+```
+
+`plan` runs intake, route and plan for an item, then prints its spec landscape and decision cards. It never runs decide. `--replan` runs the plan stage again after cards are answered.
+
+```bash
+ontofactory plan LFS-1 --issue 1 --repo ../larkspur-erp
+```
+
+`run` starts or resumes an item and stops when a stage waits for a person or fails; the `next:` line says why it waits. `--restart-from <stage>` reruns a stage and everything after it. `--incident TITLE --suspects <PR URL>` opens an incident issue and runs it. When the implement or fix agent finds that the contract cannot be met, it appends a decision card and the run goes back to wait at decide.
+
+```bash
+ontofactory run LFS-1 --repo ../larkspur-erp
+```
+
+`prove` checks `specs/<id>/contracts.py` against the code: verification, mutation check and trusted-boundary tests. It lists every refuted clause, uncovered requirement, vacuous or untested clause, failing test and unreadable requirement line, and exits 1 if there is any. `--ci` also fails a spec with an open or unreadable decision card, or one that changed after decide froze it in `approved.sha256`; with no item it proves every spec under `specs_dir`, reports a spec that fails to load without skipping the rest, and passes when there is no spec yet. `--method` picks `exhaustive`, `property`, `sampled`, `symbolic` (CrossHair) or `verus`; the default `auto` is exhaustive up to 2,000,000 inputs.
+
+```bash
+ontofactory prove LFS-1 --repo ../larkspur-erp
+```
+
+`receipt` proves an item, writes `specs/<id>/receipt.md` and `receipt.json` (the evidence `ontology build` reads) and prints the receipt.
+
+```bash
+ontofactory receipt LFS-1 --repo ../larkspur-erp
+```
+
+`metrics` summarizes `factory-runs/lifecycle.json`: items by lane, abstentions, agent cost, change failure rate, and per item the stage results, receipt counts and lead time. `--router` adds the local router's scores on the held-out set.
+
+```bash
+ontofactory metrics --router --repo ../larkspur-erp
+```
+
+In Claude Code, `/pdd-plan LFS-1 --issue 1 --repo ../larkspur-erp` and `/pdd-prove LFS-1 --repo ../larkspur-erp` (from `.claude/commands/`) run the same commands and walk through the output without answering cards or touching `specs/`.
+
+## Evidence labels
+
+| Label | Meaning |
+| --- | --- |
+| proved | every input in the declared finite domain was checked, and the target answered the same way twice for each. The proof covers only that domain, only inputs that pass `requires()`, and only a deterministic, pure target. |
+| checked | hypothesis, random sampling or a CrossHair search found no counterexample. This is not a proof, even when CrossHair explored every path. |
+| trusted | an assumed contract at a boundary the factory does not verify, such as `frappe.get_roles`, paired with a named test that passed. |
+| uncovered | no evidence. A clause whose tool is missing (`unavailable`) lands here. |
+| refuted | a counterexample, a clause that raised, or a failing trusted test. |
+
+A requirement takes the weakest label of the clauses and trusted entries its intent map names: refuted, then uncovered, trusted, checked, proved. A green receipt on a wrong spec is worse than none, which is why decide comes before implement.
+
+## Limits
+
+Python verification is exhaustive or checked. A requirement is proved only when its domains are finite and their product is at most 2,000,000 inputs; anything larger is checked at best. Verus proves Rust crates only, so no Python spec gets a Verus proof.
+
+The MD-1 router backend (Microsoft-Decision `systemone`) needs access: `ONTOFACTORY_DECISION_ENDPOINT`, `ONTOFACTORY_DECISION_DEPLOYMENT`, and either `az login` or `ONTOFACTORY_DECISION_API_KEY`. Without them the local model answers every question. On the 60-item held-out set the local model scores 0.73 accuracy and 0.71 macro-F1 on the lane question and abstains to the human lane on 38% of items. One author wrote both the training and the held-out data, so treat those numbers as an upper bound.
+
+Trusted-boundary tests run with `[tests] trusted_command`, or with this interpreter's pytest when it is empty. Larkspur's boundary tests need a Frappe site inside the sandbox container, so on the host they report `not run` or `missing` until `trusted_command` points at the container. A boundary counts as trusted only when its run reports at least one test, every one passed, and the command exited 0: a skip, an xfail or an empty collection is not a pass. A custom command whose output has no pytest or unittest summary is judged by its exit code alone.
+
+Each lifecycle.json `receipt` counts clauses and trusted entries (proved, checked, trusted, uncovered, as docs/DESIGN.md defines them); its `requirements` key holds the per-requirement tally the receipt table shows.
+
+The verifier imports the target into its own process, so every label assumes the code under test does not tamper with the verifier. The proof itself runs in a separate `python -I` process whose working directory is outside the repository, so no file in the repository can stand in for ontofactory or the standard library at startup.
+
+Agents run as the operator's user. Issue text reaches them only as quoted data, Claude Code runs with `--restricted`, `--strict-mcp-config` and only the tools each stage needs (no shell for the reviewers, `python -m py_compile` for the planner, pytest for implement and fix), and the environment carries no `ONTOFACTORY_DECISION_*`, `GH_*`, `GITHUB_*` or `AZURE_*` variable. A test is still code, so an implement or fix agent that follows an injected instruction can run code on the host; running those stages in a container or under a separate user without `gh` or `az` credentials is not built yet. The path guard sees what git sees, so it does not check gitignored files.
+
+`ontology build` reads each spec's `receipt.json` and confirms the contracts and trusted entries it shows proved, checked or passed, as long as the spec still has the hash the receipt was written for. Code-graph edges that graphify only inferred are confirmed against the source or dropped, and impact analysis follows confirmed calls only.
+
+Approvals in the Larkspur sandbox are simulated. The approve stage, the pull request body and the receipt all name `sandbox-operator (simulated Larkspur approver)` and say that no person reviewed the change.
+
+Frappe core extracted to `.ontofactory/upstream/frappe-core` gets symbol ids under `frappe-core.` rather than `frappe.core.`, because a config path cannot name its package.
+
+The brief against a control of random concepts at the same token budget (docs/DESIGN.md, Measurement) has not run. `metrics` reports it as not run.
+
+## Test integrity
+
+Verify refuses a branch that deletes test files, removes `test_` functions, or adds skip or expected-failure markers relative to the default branch (`lifecycle/integrity.py`). An obsolete test is a decision for a person, not for the agent.

@@ -1,0 +1,185 @@
+"""Load <repo>/.ontofactory/config.toml into a Config dataclass.
+
+Every key has a default, so a repo without the file still loads. An unknown section or key,
+a wrong type, or an out-of-range threshold raises ConfigError naming the file and the
+allowed keys: a typo must never fall back to a default without a word.
+"""
+
+from __future__ import annotations
+
+import tomllib
+from dataclasses import dataclass, field, fields
+from pathlib import Path
+
+CONFIG_FILE = Path(".ontofactory") / "config.toml"
+ROUTER_BACKENDS = ("auto", "local", "md1")  # auto: md1 when ONTOFACTORY_DECISION_ENDPOINT is set
+
+
+class ConfigError(ValueError):
+    """config.toml has an unknown key, a wrong type, or an out-of-range value."""
+
+
+@dataclass
+class ProjectConfig:
+    name: str = ""  # empty: the repo directory name
+    github: str = ""  # owner/repo
+    app_package: str = ""  # the app under change, e.g. "larkspur"
+    default_branch: str = "main"
+    # paths the implement and fix agents may not change, on top of specs/, .ontofactory/, .claude/,
+    # .github/, .gitattributes, .gitmodules and the run record (a trailing / names a directory)
+    protected_paths: list[str] = field(default_factory=list)
+
+
+@dataclass
+class OntologyConfig:
+    doctype_sources: list[str] = field(default_factory=list)  # dirs with */doctype/<name>/<name>.json
+    modules: list[str] = field(default_factory=list)  # Frappe modules to keep; empty keeps all
+    code_paths: list[str] = field(default_factory=list)  # source dirs the ontology build reads with pyast
+    graph_paths: list[str] = field(default_factory=list)  # source dirs for the code graph (ontofactory index)
+
+
+@dataclass
+class RouterConfig:
+    backend: str = "auto"
+    act_threshold: float = 0.70  # a choice question is decided when its top p reaches this
+    noul_yes: float = 0.80
+    noul_no: float = 0.20
+
+
+@dataclass
+class PddConfig:
+    specs_dir: str = "specs"
+    max_fix_attempts: int = 3
+
+
+@dataclass
+class RepoTestsConfig:
+    """Commands run with the repo as working directory, without a shell. Empty: this interpreter's pytest."""
+
+    command: str = ""  # the repository tests; the test lane's verify stage runs it
+    # one trusted-boundary test; {test} is its id (path.py::name), {module} the dotted module of
+    # path.py and {name} the last ::part. With none of them, the id is appended.
+    trusted_command: str = ""
+
+
+@dataclass
+class EngineConfig:
+    command: str = "claude"
+    model: str = ""  # empty: the CLI's default model
+    max_turns: int = 60
+
+
+@dataclass
+class DeployConfig:
+    command: str = ""  # empty: the deploy stage is skipped
+
+
+@dataclass
+class SmokeConfig:
+    command: str = ""  # empty: the smoke stage is skipped
+
+
+@dataclass
+class ApprovalConfig:
+    approver: str = ""  # empty: the approve stage waits for a person
+    # names a decision card's "Approved by" line must start with; empty: any non-blank name
+    card_approvers: list[str] = field(default_factory=list)
+
+
+@dataclass
+class ToolsConfig:
+    """Optional tool paths. Empty: the factory's own .tools install when present, else PATH."""
+
+    graphify: str = ""  # needs graphify >= 0.9.91
+    crosshair: str = ""
+
+
+@dataclass
+class Config:
+    project: ProjectConfig = field(default_factory=ProjectConfig)
+    ontology: OntologyConfig = field(default_factory=OntologyConfig)
+    router: RouterConfig = field(default_factory=RouterConfig)
+    pdd: PddConfig = field(default_factory=PddConfig)
+    tests: RepoTestsConfig = field(default_factory=RepoTestsConfig)
+    engine: EngineConfig = field(default_factory=EngineConfig)
+    deploy: DeployConfig = field(default_factory=DeployConfig)
+    smoke: SmokeConfig = field(default_factory=SmokeConfig)
+    approval: ApprovalConfig = field(default_factory=ApprovalConfig)
+    tools: ToolsConfig = field(default_factory=ToolsConfig)
+
+
+def load_config(repo: str | Path) -> Config:
+    """Config for a repo; defaults when .ontofactory/config.toml does not exist."""
+    path = Path(repo) / CONFIG_FILE
+    data: dict = {}
+    if path.exists():
+        try:
+            data = tomllib.loads(path.read_text(encoding="utf-8"))
+        except tomllib.TOMLDecodeError as exc:
+            raise ConfigError(f"{path}: {exc}") from exc
+    config = from_dict(data, where=str(path))
+    if not config.project.name:
+        config.project.name = Path(repo).resolve().name
+    for name in ("graphify", "crosshair"):  # a relative tool path is repo-relative, like every other path
+        value = getattr(config.tools, name)
+        if ("/" in value or "\\" in value) and not Path(value).is_absolute():
+            setattr(config.tools, name, str(Path(repo).resolve() / value))
+    return config
+
+
+load = load_config
+
+
+def from_dict(data: dict, where: str = "config") -> Config:
+    config = Config()
+    sections = sorted(f.name for f in fields(Config))
+    for name, table in data.items():
+        if name not in sections:
+            raise ConfigError(f"{where}: unknown section [{name}]; expected one of {', '.join(sections)}")
+        if not isinstance(table, dict):
+            raise ConfigError(f"{where}: [{name}] must be a table")
+        _fill(getattr(config, name), table, f"{where} [{name}]")
+    _check(config, where)
+    return config
+
+
+def _fill(section: object, table: dict, where: str) -> None:
+    known = sorted(f.name for f in fields(section))
+    for key, value in table.items():
+        if key not in known:
+            raise ConfigError(f"{where}: unknown key {key!r}; expected one of {', '.join(known)}")
+        setattr(section, key, _coerce(getattr(section, key), value, f"{where} {key}"))
+
+
+def _coerce(default: object, value: object, where: str) -> object:
+    """Check value against the type of the field's default (TOML has no bool fields here)."""
+    number = isinstance(value, (int, float)) and not isinstance(value, bool)
+    if isinstance(default, float) and number:
+        return float(value)
+    if isinstance(default, int) and number and isinstance(value, int):
+        return value
+    if isinstance(default, str) and isinstance(value, str):
+        return value
+    if isinstance(default, list) and isinstance(value, list) and all(isinstance(v, str) for v in value):
+        return list(value)
+    kind = {float: "a number", int: "an integer", str: "a string", list: "a list of strings"}[type(default)]
+    raise ConfigError(f"{where}: expected {kind}, got {value!r}")
+
+
+def _check(config: Config, where: str) -> None:
+    router = config.router
+    problems = []
+    if router.backend not in ROUTER_BACKENDS:
+        problems.append(f"[router] backend must be one of {', '.join(ROUTER_BACKENDS)}, got {router.backend!r}")
+    if not 0.0 < router.act_threshold <= 1.0:
+        problems.append(f"[router] act_threshold must be in (0, 1], got {router.act_threshold}")
+    if not 0.0 <= router.noul_no < router.noul_yes <= 1.0:
+        problems.append(f"[router] needs 0 <= noul_no < noul_yes <= 1, got {router.noul_no} and {router.noul_yes}")
+    if config.pdd.max_fix_attempts < 0:
+        problems.append(f"[pdd] max_fix_attempts must be >= 0, got {config.pdd.max_fix_attempts}")
+    if config.engine.max_turns < 1:
+        problems.append(f"[engine] max_turns must be >= 1, got {config.engine.max_turns}")
+    if not config.project.default_branch:
+        problems.append("[project] default_branch must not be empty")
+    if problems:
+        raise ConfigError(f"{where}: " + "; ".join(problems))

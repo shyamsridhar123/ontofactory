@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.hypothesis/
+uv.toml
+uv.lock
+.tools/
+dist/
+build/
+*.egg-info/
+.omc/

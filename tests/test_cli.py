@@ -1,0 +1,458 @@
+"""The ontofactory command line, run in-process against fixture repositories.
+
+Component calls are real: ontology build over the fixture Frappe app, the local router, the pdd
+engine on a toy spec. plan and run use a real Runner and a real git repository with the engine,
+GitHub, router and ontology swapped for fakes, so no agent, gh or network call happens.
+"""
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+import ontofactory.lifecycle.runner as runner_mod
+from ontofactory.ast_index import CodeGraph
+from ontofactory.cli import main, parser
+from ontofactory.lifecycle.model import load
+from ontofactory.router.contract import Answer, RoutingDecision
+
+APP = Path(__file__).parent / "fixtures" / "frappe_app"
+COMMANDS = ("index", "ontology", "route", "plan", "prove", "receipt", "brief", "run", "metrics")
+APPROVER = "sandbox-operator (simulated Larkspur approver)"
+
+
+def cli(capsys, *argv):
+    code = main([str(a) for a in argv])
+    out, err = capsys.readouterr()
+    return code, out, err
+
+
+def write_config(repo: Path, text: str) -> Path:
+    (repo / ".ontofactory").mkdir(parents=True, exist_ok=True)
+    (repo / ".ontofactory" / "config.toml").write_text(text, encoding="utf-8")
+    return repo
+
+
+@pytest.fixture
+def app_repo(tmp_path, monkeypatch):
+    """The fixture Frappe app as a repo; [tools] graphify points nowhere, so the code graph uses pyast."""
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "cache"))  # the router model cache stays in tmp
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    repo = tmp_path / "repo"
+    shutil.copytree(APP, repo / "frappe_app")
+    missing = (tmp_path / "missing" / "graphify.exe").as_posix()
+    return write_config(repo, f"""
+[ontology]
+doctype_sources = ["frappe_app"]
+code_paths = ["frappe_app"]
+graph_paths = ["frappe_app"]
+
+[pdd]
+specs_dir = "frappe_app/specs"
+
+[router]
+backend = "local"
+
+[tools]
+graphify = "{missing}"
+""")
+
+
+# ---------------------------------------------------------------- parser
+def test_help_lists_every_command(capsys):
+    with pytest.raises(SystemExit) as stop:
+        main(["--help"])
+    out = capsys.readouterr().out
+    assert stop.value.code == 0
+    for name in COMMANDS:
+        assert f"\n    {name} " in out
+
+
+@pytest.mark.parametrize("argv", [
+    ["index"], ["ontology", "stats"], ["route", "x"], ["plan", "LFS-1"], ["prove", "LFS-1"],
+    ["receipt", "LFS-1"], ["brief", "x"], ["run", "LFS-1"], ["metrics"],
+])
+def test_every_command_takes_repo(argv):
+    args = parser().parse_args([*argv, "--repo", "some/repo"])
+    assert args.command == argv[0] and args.repo == "some/repo" and callable(args.func)
+
+
+def test_a_bad_config_is_a_usage_error(tmp_path, capsys):
+    write_config(tmp_path, "[tool]\ngraphify = 'x'\n")
+    code, _, err = cli(capsys, "metrics", "--repo", tmp_path)
+    assert code == 2 and "unknown section [tool]" in err
+
+
+# ---------------------------------------------------------------- code graph and ontology
+def test_index_uses_the_configured_graphify_path_then_falls_back_to_pyast(app_repo, capsys):
+    code, out, _ = cli(capsys, "index", "--repo", app_repo)
+    assert code == 0
+    assert out.startswith("code graph: pyast ")
+    assert "note: graphify not used:" in out and "missing" in out
+    graph = CodeGraph.load(app_repo / ".ontofactory" / "cache" / "code-graph.json")
+    assert graph.backend == "pyast"
+    assert {"src": "frappe_app.handlers.check_discount", "rel": "calls",
+            "dst": "frappe_app.handlers.required_approval", "confidence_label": "EXTRACTED"} in graph.edges
+
+
+def test_index_without_graph_paths_says_what_to_set(tmp_path, capsys):
+    code, _, err = cli(capsys, "index", "--repo", tmp_path)
+    assert code == 2 and "[ontology] graph_paths is empty" in err
+
+
+def test_ontology_build_then_stats_and_validate_read_the_saved_file(app_repo, capsys):
+    code, _, err = cli(capsys, "ontology", "stats", "--repo", app_repo)
+    assert code == 2 and "ontofactory ontology build" in err
+
+    code, out, _ = cli(capsys, "ontology", "build", "--repo", app_repo)
+    built = json.loads(out)
+    assert code == 0 and built["problems"] == 0
+    assert built["code_graph"].startswith("pyast ")
+    assert built["classes"]["DocType"] >= 2 and built["relations"]["calls"] >= 1
+    assert (app_repo / ".ontofactory" / "ontology.json").is_file()
+
+    code, out, _ = cli(capsys, "ontology", "stats", "--repo", app_repo)
+    stats = json.loads(out)
+    assert code == 0 and (stats["nodes"], stats["edges"]) == (built["nodes"], built["edges"])
+
+    code, out, _ = cli(capsys, "ontology", "validate", "--repo", app_repo)
+    assert code == 0 and out.strip() == f"0 problem(s) in {built['nodes']} nodes and {built['edges']} edges"
+
+
+def test_validate_fails_on_a_saved_ontology_with_a_bad_triple(app_repo, capsys):
+    path = app_repo / ".ontofactory" / "ontology.json"
+    path.write_text(json.dumps({"version": 1, "nodes": [
+        {"id": "Role:Sales User", "cls": "Role"}, {"id": "Field:Sales Order.customer", "cls": "Field",
+                                                   "props": {"doctype": "Sales Order", "fieldname": "customer"}}],
+        "edges": [{"src": "Role:Sales User", "rel": "canRead", "dst": "Field:Sales Order.customer"}]}))
+    code, out, _ = cli(capsys, "ontology", "validate", "--repo", app_repo)
+    assert code == 1 and "(Role, canRead, Field) is not an allowed triple" in out
+
+
+def test_brief_builds_in_memory_until_an_ontology_is_saved(app_repo, capsys):
+    code, out, err = cli(capsys, "brief", "--repo", app_repo, "Field orders with big discounts need approval")
+    assert code == 0 and "building the ontology in memory" in err
+    assert out.startswith("Ontology brief") and "- Field Order (module Field Sales, submittable)" in out
+    assert "frappe_app.handlers.check_discount on Field Order.validate" in out
+
+    cli(capsys, "ontology", "build", "--repo", app_repo)
+    code, saved, err = cli(capsys, "brief", "--repo", app_repo, "--max-tokens", "60",
+                           "Field orders with big discounts need approval")
+    assert code == 0 and "in memory" not in err and "of 60 tokens" in err
+    assert len(saved.strip()) <= 60 * 4 and saved.startswith("Ontology brief")
+
+
+def test_route_prints_the_decision_and_the_ontology_concepts(app_repo, capsys):
+    text = "Field orders with a discount above 10% need a Field Sales Manager to approve"
+    code, out, _ = cli(capsys, "route", "--repo", app_repo, "--id", "FO-2", text)
+    lines = out.splitlines()
+    assert code == 0 and lines[0].startswith("FO-2: lane ") and lines[0].endswith("backend local")
+    assert [line.split(":")[0].strip() for line in lines[1:5]] == [
+        "work_type", "lane", "needs_code_graph", "touches_money_or_access"]
+    assert "DocType:Field Order" in out and "reasons:" in out
+
+    code, out, _ = cli(capsys, "route", "--repo", app_repo, "--json", text)
+    data = json.loads(out)
+    assert set(data["route"]) == {"lane", "work_type", "load_graph", "abstained", "backend", "probabilities"}
+    assert data["route"]["lane"] in ("proof", "test", "human") and data["route"]["backend"] == "local"
+    assert any(hit[0] == "DocType:Field Order" for hit in data["concepts"])
+
+
+# ---------------------------------------------------------------- proof
+CONTRACTS = '''
+from ontofactory.pdd.spec import Spec, finite
+
+spec = Spec(target="{package}.discount:needs_approval", item="T-1")
+spec.domain(discount_bp=finite(range(0, 2001)))
+
+
+@spec.ensures("C1", requirement="R1", text="above 10% needs approval")
+def c1(discount_bp, result):
+    return result == (discount_bp > 1000)
+'''
+
+
+def toy_repo(tmp_path: Path, op: str, crosshair: str = "") -> Path:
+    """A repo with one pure function and its spec. The package name is unique per test because
+    prove imports the target in this process."""
+    package = f"toy_{tmp_path.name}"
+    (tmp_path / package).mkdir(exist_ok=True)
+    (tmp_path / package / "__init__.py").write_text("")
+    (tmp_path / package / "discount.py").write_text(f"def needs_approval(discount_bp):\n"
+                                                     f"    return discount_bp {op} 1000\n")
+    spec = tmp_path / "specs" / "T-1"
+    spec.mkdir(parents=True, exist_ok=True)
+    (spec / "intent.md").write_text("## Requirements\n- R1: a discount above 10% needs approval\n\n"
+                                    "## Intent map\n- R1 -> C1\n")
+    (spec / "contracts.py").write_text(CONTRACTS.format(package=package))
+    tools = f'\n[tools]\ncrosshair = "{crosshair}"\n' if crosshair else ""
+    return write_config(tmp_path, f'[approval]\napprover = "{APPROVER}"\n{tools}')
+
+
+def test_prove_reports_proved_clauses_and_exits_zero(tmp_path, capsys):
+    repo = toy_repo(tmp_path, ">")
+    code, out, _ = cli(capsys, "prove", "T-1", "--repo", repo)
+    assert code == 0
+    assert out.splitlines()[0] == ("T-1: clauses 1 proved, 0 checked, 0 trusted, 0 uncovered; requirements 1 proved, "
+                                   "0 checked, 0 trusted, 0 uncovered, 0 refuted; mutation score 1.00")
+
+
+def test_prove_lists_a_counterexample_and_exits_one(tmp_path, capsys):
+    repo = toy_repo(tmp_path, ">=")
+    code, out, _ = cli(capsys, "prove", "--ci", "--repo", repo)  # --ci with no item proves every spec
+    assert code == 1
+    assert out.startswith("T-1: clauses 0 proved") and "problem: refuted C1 (R1)" in out and "discount_bp" in out
+
+
+def test_prove_needs_an_item_or_ci(tmp_path, capsys):
+    repo = toy_repo(tmp_path, ">")
+    code, _, err = cli(capsys, "prove", "--repo", repo)
+    assert code == 2 and "--ci" in err
+    code, _, err = cli(capsys, "prove", "T-9", "--repo", repo)
+    assert code == 2 and "specs/T-9/intent.md" in err
+
+
+def test_prove_ci_passes_when_there_is_no_spec_yet(tmp_path, capsys):
+    code, out, _ = cli(capsys, "prove", "--ci", "--repo", tmp_path)
+    assert code == 0 and "nothing to prove" in out
+
+
+def test_prove_ci_reports_a_spec_that_cannot_load_and_still_proves_the_others(tmp_path, capsys):
+    repo = toy_repo(tmp_path, ">")
+    broken = repo / "specs" / "T-0"
+    shutil.copytree(repo / "specs" / "T-1", broken)
+    contracts = broken / "contracts.py"
+    contracts.write_text(contracts.read_text().replace(f"toy_{tmp_path.name}.discount", "no_such_package.discount"))
+    code, out, _ = cli(capsys, "prove", "--ci", "--repo", repo)
+    lines = out.splitlines()
+    assert code == 1
+    assert lines[0].startswith("T-0: could not prove: ModuleNotFoundError")
+    assert lines[1].startswith("T-1: clauses 1 proved")
+
+
+def test_receipt_writes_the_pr_body_section_with_the_sandbox_note(tmp_path, capsys):
+    repo = toy_repo(tmp_path, ">")
+    code, out, err = cli(capsys, "receipt", "T-1", "--repo", repo)
+    written = (repo / "specs" / "T-1" / "receipt.md").read_text(encoding="utf-8")
+    assert code == 0 and out == written and "receipt.md" in err
+    assert written.startswith("## Receipt") and f"simulated: {APPROVER}" in written
+    assert "| R1 | a discount above 10% needs approval | C1 | proved |" in written
+    evidence = json.loads((repo / "specs" / "T-1" / "receipt.json").read_text(encoding="utf-8"))
+    assert evidence["spec_hash"] == runner_mod.spec_hash(repo / "specs" / "T-1")
+    assert evidence["clauses"] == [{"clause": "C1", "status": "proved", "method": "exhaustive", "inputs_checked": 2001}]
+
+
+def approve(repo: Path, item: str = "T-1", answer: str = "A") -> None:
+    """What decide leaves behind: answered cards and the frozen spec hash."""
+    spec = repo / "specs" / item
+    (spec / "decision-cards.md").write_text(
+        f"# Decision cards: {item}\n\n## D1: Does exactly 10% need approval?\n\nAnswer: {answer}\n"
+        f"Approved by: {APPROVER}\n", encoding="utf-8")
+    (spec / "approved.sha256").write_text(runner_mod.spec_hash(spec) + "\n", encoding="utf-8")
+
+
+def test_prove_ci_fails_on_open_cards_and_on_a_spec_changed_after_approval(tmp_path, capsys):
+    repo = toy_repo(tmp_path, ">")
+    code, out, _ = cli(capsys, "prove", "T-1", "--repo", repo)
+    assert code == 0  # a local prove does not need approvals yet
+    code, out, _ = cli(capsys, "prove", "--ci", "--repo", repo)
+    assert code == 1 and "problem: decision-cards.md does not exist" in out and "no approved.sha256" in out
+
+    approve(repo)
+    code, out, _ = cli(capsys, "prove", "--ci", "--repo", repo)
+    assert code == 0 and "problem" not in out
+
+    approve(repo, answer="")
+    code, out, _ = cli(capsys, "prove", "--ci", "--repo", repo)
+    assert code == 1 and "problem: card 1 (Does exactly 10% need approval?): no answer" in out
+
+    approve(repo)
+    contracts = repo / "specs" / "T-1" / "contracts.py"
+    contracts.write_text(contracts.read_text() + "\n# pushed after the approval\n")
+    code, out, _ = cli(capsys, "prove", "--ci", "--repo", repo)
+    assert code == 1 and "problem: the spec changed after it was approved" in out
+
+
+def test_prove_ci_reports_a_spec_without_intent_and_still_proves_the_others(tmp_path, capsys):
+    repo = toy_repo(tmp_path, ">")
+    (repo / "specs" / "AAA-0").mkdir()
+    (repo / "specs" / "AAA-0" / "contracts.py").write_text("# no intent.md next to me\n")
+    code, out, _ = cli(capsys, "prove", "--ci", "--repo", repo)
+    lines = out.splitlines()
+    assert code == 1
+    assert lines[0].startswith("AAA-0: could not prove: CliError: no ") and "intent.md" in lines[0]
+    assert lines[1].startswith("T-1: clauses 1 proved")
+
+
+def test_symbolic_method_uses_the_configured_crosshair_path(tmp_path, capsys):
+    repo = toy_repo(tmp_path, ">", crosshair=(tmp_path / "missing" / "crosshair.exe").as_posix())
+    code, out, _ = cli(capsys, "receipt", "T-1", "--method", "symbolic", "--repo", repo)
+    assert code == 0
+    assert "| uncovered |" in out and "C1 unavailable: crosshair not found" in out  # never a faked result
+
+
+# ---------------------------------------------------------------- lifecycle (fake agents, real git)
+ISSUE = "https://github.com/o/r/issues/1"
+INTENT = """# Intent: LFS-1
+
+## Requirements
+- R1: A discount above 10% needs a Sales Manager.
+- R2: Approver roles come from Frappe for the session user.
+
+## Intent map
+- R1 -> C1
+- R2 -> T1
+"""
+CARD = """# Decision cards: LFS-1
+
+## D1: Does exactly 10.00% need approval?
+
+Requirement: R1
+Why it matters: C1 differs at 1000 basis points.
+
+Context: the policy says "above 10%".
+
+```python
+# larkspur/policy/discount.py:1-2
+def required_approval(discount_bp, roles):
+```
+
+Options:
+- A. No, only above 10.00% (recommended). Consequence: 1000 bp needs no approval.
+- B. Yes. Consequence: 1000 bp needs a Sales Manager.
+
+Answer:
+Approved by:
+"""
+
+
+class FakeEngine:
+    """Writes the four spec files when the real plan prompt arrives; reviewers change nothing."""
+
+    def __init__(self):
+        self.prompts = []
+
+    def run(self, prompt, cwd, allowed_tools, max_turns, timeout):
+        self.prompts.append(prompt.split("\n", 1)[0])
+        spec = Path(cwd) / "specs" / "LFS-1"
+        if prompt.startswith("You are the planning agent"):
+            spec.mkdir(parents=True, exist_ok=True)
+            (spec / "intent.md").write_text(INTENT)
+            if not (spec / "decision-cards.md").exists():  # answered cards are kept on a re-plan
+                (spec / "decision-cards.md").write_text(CARD)
+            (spec / "contracts.py").write_text("# contracts for LFS-1\n")
+            (spec / "build-plan.md").write_text("# Build plan: LFS-1\n")
+        return SimpleNamespace(text="RESULT: planned, 1 decision cards", usage={}, cost_usd=0.1, duration_s=1.0,
+                               session_id="s", ok=True, error=None)
+
+
+class FakeGitHub:
+    def __init__(self):
+        self.calls = []
+
+    def issue_view(self, ref):
+        return {"title": "Approval before big discounts", "body": "Above 10% needs a Sales Manager.", "url": ref,
+                "labels": [{"name": "finance"}]}
+
+    def issue_comment(self, ref, body):
+        self.calls.append(("comment", ref, body))
+
+    def issue_add_labels(self, ref, labels):
+        self.calls.append(("labels", ref, list(labels)))
+
+
+def decision(lane: str) -> RoutingDecision:
+    def choice(name, probs):
+        top = max(probs, key=probs.get)
+        return Answer(name, top, probs, None, True, "local")
+
+    def noul(name, p):
+        return Answer(name, "yes" if p >= 0.8 else "no", {"yes": p, "no": 1 - p}, p, True, "local")
+
+    answers = {"work_type": choice("work_type", {"feature": 0.9, "bug": 0.1}),
+               "lane": choice("lane", {"proof": 0.04, "test": 0.04, "human": 0.04} | {lane: 0.92}),
+               "needs_code_graph": noul("needs_code_graph", 0.9),
+               "touches_money_or_access": noul("touches_money_or_access", 0.95)}
+    return RoutingDecision("LFS-1", answers, lane, "feature", True, False, [f"lane: {lane} (p=0.92, local)"])
+
+
+def git(cwd, *args) -> str:
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+@pytest.fixture
+def factory(tmp_path, monkeypatch):
+    """A git repo whose runner gets fake agents, GitHub, router and ontology; lane is settable."""
+    repo = tmp_path / "work"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    for key, value in (("user.name", "Factory Test"), ("user.email", "factory@example.test"),
+                       ("commit.gpgsign", "false"), ("core.autocrlf", "false"), ("core.hooksPath", "no-hooks")):
+        git(repo, "config", key, value)
+    write_config(repo, f'[project]\ngithub = "o/r"\n\n[approval]\napprover = "{APPROVER}"\n')
+    (repo / "README.md").write_text("sandbox\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "init")
+    engine, github, state = FakeEngine(), FakeGitHub(), {"lane": "proof"}
+    monkeypatch.setattr(runner_mod, "_default_engine", lambda config: engine)
+    monkeypatch.setattr(runner_mod, "_default_github", lambda config: github)
+    monkeypatch.setattr(runner_mod, "_default_router", lambda config: lambda wi, onto: decision(state["lane"]))
+    monkeypatch.setattr(runner_mod, "_default_ontology",
+                        lambda repo, config: lambda wi: (None, "Ontology brief: DocType Sales Order", "- impact"))
+    return repo, engine, github, state
+
+
+def test_plan_stops_after_the_plan_stage_and_shows_landscape_and_cards(factory, capsys):
+    repo, engine, _, _ = factory
+    (repo / ".ontofactory" / "cache").mkdir()
+    (repo / ".ontofactory" / "cache" / "code-graph.json").write_text("{}")  # left by earlier commands
+    (repo / ".ontofactory" / "ontology.json").write_text("{}")
+
+    code, out, _ = cli(capsys, "plan", "LFS-1", "--issue", "1", "--repo", repo)
+    assert code == 0, out
+    assert [line.split()[0] for line in out.splitlines()[1:4]] == ["intake", "route", "plan"]
+    assert "\n  decide " not in out  # no decide stage line
+    assert "  R1 -> C1: A discount above 10% needs a Sales Manager." in out
+    assert "  R2 -> T1: Approver roles come from Frappe for the session user." in out
+    assert "  D1 [open] Does exactly 10.00% need approval?" in out
+    assert "decide waits on 1 card problem(s)" in out
+    assert len(engine.prompts) == 3  # plan, intent review, over-promise review
+
+    committed = git(repo, "show", "--name-only", "--format=", "factory/LFS-1").splitlines()
+    assert sorted(committed) == [f"specs/LFS-1/{n}" for n in ("build-plan.md", "contracts.py",
+                                                               "decision-cards.md", "intent.md")]
+    assert [s.name for s in load(repo / "factory-runs" / "lifecycle.json").item("LFS-1").stages] == [
+        "intake", "route", "plan"]
+
+    cards = repo / "specs" / "LFS-1" / "decision-cards.md"
+    cards.write_text(CARD.replace("Answer:\n", "Answer: A\n").replace("Approved by:", f"Approved by: {APPROVER}"))
+    code, out, _ = cli(capsys, "plan", "LFS-1", "--repo", repo)
+    assert code == 0 and "\n  decide " not in out and len(engine.prompts) == 3
+    assert "D1 [approved]" in out and "every card has an answer and an approver" in out
+
+    code, out, _ = cli(capsys, "plan", "LFS-1", "--replan", "--repo", repo)
+    assert code == 0 and len(engine.prompts) == 6 and "D1 [approved]" in out
+
+
+def test_run_stops_a_human_lane_item_after_route_and_metrics_count_it(factory, capsys):
+    repo, engine, github, state = factory
+    state["lane"] = "human"
+    code, out, _ = cli(capsys, "run", "LFS-1", "--issue", ISSUE, "--repo", repo)
+    assert code == 0 and engine.prompts == []
+    assert [line.split()[0] for line in out.splitlines()[1:3]] == ["intake", "route"]
+    assert "next: a person" in out
+    assert github.calls[0][0] == "comment" and "factory stops here" in github.calls[0][2]
+
+    code, out, _ = cli(capsys, "metrics", "--repo", repo)
+    report = json.loads(out)
+    assert code == 0 and report["summary"]["items"] == 1 and report["summary"]["by_lane"] == {"human": 1}
+    assert report["items"][0]["stages"] == {"intake": "passed", "route": "passed"}
+    assert report["experiments"] == {"brief_vs_random_concepts_control": "not run"}
+
+
+def test_run_needs_an_item_or_an_incident(tmp_path, capsys):
+    code, _, err = cli(capsys, "run", "--repo", tmp_path)
+    assert code == 2 and "--incident" in err
