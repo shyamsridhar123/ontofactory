@@ -41,6 +41,7 @@ import math
 import os
 import secrets
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -746,7 +747,7 @@ class Runner:
     def _shell(self, command: str, item: Item) -> str:
         """Run a configured command (no shell; {item} becomes the item id); returns its output tail."""
         try:
-            proc = subprocess.run(split_command(command.replace("{item}", item.id)), cwd=self.repo,
+            proc = subprocess.run(resolve_program(split_command(command.replace("{item}", item.id))), cwd=self.repo,
                                   capture_output=True, encoding="utf-8", errors="replace", timeout=self.timeout_s)
         except subprocess.TimeoutExpired as exc:
             raise StageError(f"`{command}` timed out after {self.timeout_s:g} s") from exc
@@ -782,11 +783,23 @@ def spec_hash(spec_dir: str | Path, skip: tuple[str, ...] = ()) -> str:
 def split_command(command: str) -> list[str]:
     """argv of a configured command, run without a shell. On Windows a backslash is a path separator,
     so the command splits without POSIX escapes and quotes around a whole argument are dropped:
-    quote an argument that holds spaces, as in "C:\\Program Files\\Git\\bin\\bash.exe" deploy.sh."""
+    quote an argument that holds spaces, as in "C:\\Program Files\\Git\\bin\\bash.exe" deploy.sh.
+    A bare program name is resolved through PATH (see resolve_program)."""
     if os.name != "nt":
         return shlex.split(command)
     parts = shlex.split(command, posix=False)
     return [p[1:-1] if len(p) > 1 and p[0] == p[-1] and p[0] in "\"'" else p for p in parts]
+
+
+def resolve_program(argv: list[str]) -> list[str]:
+    """Replace a bare program name with its PATH match. Without a shell, Windows CreateProcess looks in
+    System32 before PATH, so "bash" ran WSL's bash.exe instead of Git Bash (2026-11-26, Larkspur LFS-3:
+    WSL's docker saw no sandbox containers). shutil.which follows PATH order, as a shell would."""
+    if argv and not os.path.dirname(argv[0]):
+        found = shutil.which(argv[0])
+        if found:
+            return [found, *argv[1:]]
+    return argv
 
 
 def _order(item: Item) -> tuple[str, ...]:

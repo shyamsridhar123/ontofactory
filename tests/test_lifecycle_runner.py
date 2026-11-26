@@ -806,3 +806,31 @@ def test_prompts_name_the_protected_paths(f):
     for path in ("tests/smoke/run.py", ".github/", ".ontofactory/", "specs/"):
         assert f"`{path}`" in note
     assert "a person" in note
+
+
+def test_bare_program_names_resolve_through_path(monkeypatch):
+    """Regression (2026-11-26, Larkspur LFS-3): without a shell, Windows CreateProcess searched System32
+    first and ran WSL's bash.exe; programs now resolve through PATH order like a shell."""
+    from ontofactory.lifecycle import runner as runner_mod
+
+    monkeypatch.setattr(runner_mod.shutil, "which", lambda name: f"/opt/git/bin/{name}" if name == "bash" else None)
+    assert runner_mod.resolve_program(["bash", "sandbox/test-app.sh"]) == ["/opt/git/bin/bash", "sandbox/test-app.sh"]
+    assert runner_mod.resolve_program(["/usr/bin/bash", "x"]) == ["/usr/bin/bash", "x"]  # explicit paths stay
+    assert runner_mod.resolve_program(["no-such-tool"]) == ["no-such-tool"]
+
+
+def test_shell_runs_the_path_resolved_program(f, monkeypatch):
+    from ontofactory.lifecycle import runner as runner_mod
+    from ontofactory.lifecycle.model import Item
+
+    seen = {}
+    monkeypatch.setattr(runner_mod.shutil, "which", lambda name: f"/opt/git/bin/{name}" if name == "bash" else None)
+
+    def fake_run(argv, **kw):
+        seen["argv"] = argv
+        return subprocess.CompletedProcess(argv, 0, "ok", "")
+
+    monkeypatch.setattr(runner_mod.subprocess, "run", fake_run)
+    item = Item(id="LFS-9", type="feature", title="t", issue_url="https://github.com/o/r/issues/9")
+    f.runner()._shell("bash sandbox/test-app.sh {item}", item)
+    assert seen["argv"] == ["/opt/git/bin/bash", "sandbox/test-app.sh", "LFS-9"]
