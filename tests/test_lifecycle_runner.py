@@ -777,3 +777,19 @@ def test_prover_card_gate_fails_closed_on_empty_duplicate_and_unlisted_cards(tmp
         "card 1: 'planning agent' is not one of the card approvers (sandbox-operator)"]
     cards.write_text("## D1: A?\nAnswer: yes\nApproved by: Sandbox-Operator (simulated Larkspur approver)\n")
     assert gate.validate_cards(tmp_path) == []
+
+
+def test_commit_works_when_factory_outputs_are_gitignored(f):
+    """Regression (2026-11-26, Larkspur LFS-3): git refuses `git add -A -- . :(exclude)<path>` when
+    <path> is gitignored, and larkspur-erp ignores .ontofactory/ontology.json and .ontofactory/cache/."""
+    (f.repo / ".gitignore").write_text(".ontofactory/ontology.json\n.ontofactory/cache/\n")
+    git(f.repo, "add", ".gitignore")
+    git(f.repo, "commit", "-q", "-m", "ignore factory outputs")
+    (f.repo / ".ontofactory" / "cache").mkdir(parents=True, exist_ok=True)
+    (f.repo / ".ontofactory" / "cache" / "graph.json").write_text("{}")
+    (f.repo / ".ontofactory" / "ontology.json").write_text("{}")
+    (f.repo / "app.py").write_text("x = 1\n")
+    assert f.runner()._commit("add app")
+    changed = subprocess.run(["git", "show", "--name-only", "--format=", "HEAD"], cwd=f.repo,
+                             capture_output=True, text=True, check=True).stdout.split()
+    assert changed == ["app.py"]

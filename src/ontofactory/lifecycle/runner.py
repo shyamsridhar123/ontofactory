@@ -704,14 +704,23 @@ class Runner:
             return []
 
     def _exclude_record(self) -> list[str]:
-        """Pathspecs that keep the factory's outputs, the run record and the gh call logs out of commits."""
-        excluded = [f":(exclude){path}" for path in FACTORY_OUTPUTS]
+        """Pathspecs that keep the factory's outputs, the run record and the gh call logs out of commits.
+        Paths .gitignore already keeps out are left off: `git add -A` never stages them, and git refuses
+        an exclude pathspec that names an ignored path ("The following paths are ignored")."""
+        paths = list(FACTORY_OUTPUTS)
         try:
             record = self.record_path.resolve().relative_to(self.repo).as_posix()
         except ValueError:
-            return excluded
-        folder = record.rsplit("/", 1)[0] + "/" if "/" in record else ""
-        return [*excluded, f":(exclude){record}", f":(exclude){folder}*.gh.jsonl"]
+            record = None
+        if record is not None:
+            folder = record.rsplit("/", 1)[0] + "/" if "/" in record else ""
+            paths += [record, f"{folder}*.gh.jsonl"]
+        return [f":(exclude){path}" for path in paths if not self._ignored(path)]
+
+    def _ignored(self, path: str) -> bool:
+        """True when .gitignore rules cover path (a glob is checked with its * filled in)."""
+        probe = path.replace("*", "x")
+        return self._git_proc("check-ignore", "-q", "--no-index", probe).returncode == 0
 
     def _git(self, *args: str) -> str:
         proc = self._git_proc(*args)
