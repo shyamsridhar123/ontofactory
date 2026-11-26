@@ -294,12 +294,12 @@ def _spec_dir(repo: Path, config, item: str) -> Path:
 
 
 def _prove(repo: Path, config, item: str, method: str):
-    from .lifecycle.runner import prove_spec, split_command
+    from .lifecycle.runner import prove_spec, command_argv
 
     approver = config.approval.approver
     notes = [f"Approvals in this sandbox are simulated: {approver}."] if approver else []
     return prove_spec(_spec_dir(repo, config, item), repo, notes, method=method, crosshair=_crosshair(config),
-                      trusted_command=split_command(config.tests.trusted_command) or None)
+                      trusted_command=command_argv(config.tests.trusted_command) or None)
 
 
 def _crosshair(config) -> str | None:

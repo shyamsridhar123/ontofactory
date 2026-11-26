@@ -135,7 +135,7 @@ class Runner:
         self.ontology_fn = ontology_fn or _default_ontology(self.repo, self.config)
         self.prover = prover or PddProver(self.repo, notes=_sandbox_notes(self.config), timeout_s=timeout_s,
                                           card_approvers=self.config.approval.card_approvers,
-                                          trusted_command=split_command(self.config.tests.trusted_command) or None)
+                                          trusted_command=command_argv(self.config.tests.trusted_command) or None)
         self.clock = clock or SystemClock()
         self.record_path = Path(record_path) if record_path else self.repo / RECORD_FILE
         self.prompts_dir = Path(prompts_dir) if prompts_dir else PROMPTS_DIR
@@ -471,7 +471,7 @@ class Runner:
         from ..pdd.verify import summary_counts
 
         command = self.config.tests.command
-        argv = split_command(command) if command else [sys.executable, *SUITE]
+        argv = command_argv(command) if command else [sys.executable, *SUITE]
         shown = command or "python " + " ".join(SUITE)
         try:
             proc = subprocess.run(argv, cwd=self.repo, capture_output=True, encoding="utf-8", errors="replace",
@@ -747,7 +747,7 @@ class Runner:
     def _shell(self, command: str, item: Item) -> str:
         """Run a configured command (no shell; {item} becomes the item id); returns its output tail."""
         try:
-            proc = subprocess.run(resolve_program(split_command(command.replace("{item}", item.id))), cwd=self.repo,
+            proc = subprocess.run(command_argv(command.replace("{item}", item.id)), cwd=self.repo,
                                   capture_output=True, encoding="utf-8", errors="replace", timeout=self.timeout_s)
         except subprocess.TimeoutExpired as exc:
             raise StageError(f"`{command}` timed out after {self.timeout_s:g} s") from exc
@@ -789,6 +789,13 @@ def split_command(command: str) -> list[str]:
         return shlex.split(command)
     parts = shlex.split(command, posix=False)
     return [p[1:-1] if len(p) > 1 and p[0] == p[-1] and p[0] in "\"'" else p for p in parts]
+
+
+def command_argv(command: str) -> list[str]:
+    """argv to launch a configured command: split without a shell, program resolved through PATH.
+    Every place that runs a configured command uses this (the repository tests, trusted-boundary
+    tests, deploy and smoke), so none can fall back to CreateProcess's System32-first search."""
+    return resolve_program(split_command(command))
 
 
 def resolve_program(argv: list[str]) -> list[str]:

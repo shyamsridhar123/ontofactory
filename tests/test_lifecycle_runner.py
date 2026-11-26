@@ -834,3 +834,21 @@ def test_shell_runs_the_path_resolved_program(f, monkeypatch):
     item = Item(id="LFS-9", type="feature", title="t", issue_url="https://github.com/o/r/issues/9")
     f.runner()._shell("bash sandbox/test-app.sh {item}", item)
     assert seen["argv"] == ["/opt/git/bin/bash", "sandbox/test-app.sh", "LFS-9"]
+
+
+def test_repo_tests_launch_the_path_resolved_program(f, monkeypatch):
+    """Regression (2026-11-26, Larkspur LFS-3): _repo_tests split the [tests] command but did not resolve
+    the program, so Windows still ran WSL's bash.exe for the repository tests."""
+    from ontofactory.lifecycle import runner as runner_mod
+
+    seen = {}
+    monkeypatch.setattr(runner_mod.shutil, "which", lambda name: f"/opt/git/bin/{name}" if name == "bash" else None)
+
+    def fake_run(argv, **kw):
+        seen["argv"] = argv
+        return subprocess.CompletedProcess(argv, 0, "Ran 5 tests in 1.0s\nOK", "")
+
+    monkeypatch.setattr(runner_mod.subprocess, "run", fake_run)
+    f.config.tests.command = "bash sandbox/test-app.sh"
+    passed, _, _ = f.runner()._repo_tests()
+    assert seen["argv"][0] == "/opt/git/bin/bash" and passed
