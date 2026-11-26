@@ -872,3 +872,11 @@ def test_failure_excerpt_surfaces_the_exception_buried_above_the_summary():
     assert "frappe.exceptions.ValidationError: Sales Order SAL-1 already exists against PO X" in text
     assert "FAILED (errors=1)" in text
     assert text.count("ValidationError") == 1
+
+
+def test_tail_strips_terminal_colour_codes():
+    """Regression (2026-11-26, Larkspur LFS-3): bench's coloured test report leaked escape codes into the receipt."""
+    from ontofactory.lifecycle.runner import _tail
+
+    coloured = chr(27) + "[32m ok " + chr(27) + "[0m test_a" + chr(10) + "Ran 5 tests" + chr(10) + "OK"
+    assert _tail(coloured) == "ok  test_a | Ran 5 tests | OK"

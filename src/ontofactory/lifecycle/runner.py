@@ -869,7 +869,12 @@ def failure_excerpt(output: str, limit: int = 10) -> str:
     return chr(10).join(["Exception lines:", *lines, "", f"Output tail: {tail}"]) if lines else tail
 
 
+_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
 def _tail(text: str, lines: int = 5) -> str:
+    """Last lines of command output, without terminal colour codes (bench colours its test report)."""
+    text = _ANSI.sub("", text)
     kept = [line.strip() for line in text.splitlines() if line.strip()][-lines:]
     return _clip(" | ".join(kept), 600)
 
