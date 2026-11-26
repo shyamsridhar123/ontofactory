@@ -793,3 +793,16 @@ def test_commit_works_when_factory_outputs_are_gitignored(f):
     changed = subprocess.run(["git", "show", "--name-only", "--format=", "HEAD"], cwd=f.repo,
                              capture_output=True, text=True, check=True).stdout.split()
     assert changed == ["app.py"]
+
+
+def test_prompts_name_the_protected_paths(f):
+    """Regression (2026-11-26, Larkspur LFS-3): the plan scheduled an edit to a protected path because
+    no prompt said which paths the path guard refuses."""
+    f.config.project.protected_paths = ["tests/smoke/run.py"]
+    from ontofactory.lifecycle.model import Item
+
+    item = Item(id="LFS-9", type="feature", title="t", issue_url="https://github.com/o/r/issues/9")
+    note = f.runner()._protected_note(item)
+    for path in ("tests/smoke/run.py", ".github/", ".ontofactory/", "specs/"):
+        assert f"`{path}`" in note
+    assert "a person" in note

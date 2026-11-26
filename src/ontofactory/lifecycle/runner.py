@@ -626,13 +626,22 @@ class Runner:
         _, brief, impact = self._view(item)
         item.metrics["brief_tokens"] = math.ceil(len(brief) / 4)  # the brief.py estimate: chars / 4
         conventions = self.repo / CONVENTIONS_FILE
+        rules = conventions.read_text(encoding="utf-8") if conventions.is_file() else NO_CONVENTIONS
         return {
             "item_id": item.id,
             "issue_title": _quoted(item.title),
             "ontology_brief": brief,
             "impact": impact if (item.route or {}).get("load_graph") else NO_IMPACT,
-            "repo_conventions": conventions.read_text(encoding="utf-8") if conventions.is_file() else NO_CONVENTIONS,
+            "repo_conventions": rules.rstrip() + "\n\n" + self._protected_note(item),
         }
+
+    def _protected_note(self, item: Item) -> str:
+        """The paths the path guard refuses for code stages, stated up front so a plan does not schedule
+        work there (2026-11-26: the LFS-3 plan scheduled an edit to the protected smoke harness)."""
+        paths = ", ".join(f"`{p}`" for p in self._code_rules(item)["forbidden"])
+        return (f"Paths agents may not change in implement or fix (the runner restores them and fails the "
+                f"stage): {paths}. If the work needs a change there, do not plan or make it: say that a person "
+                f"must change that path, and why.")
 
     def _fix_values(self, item: Item, proof: Proof) -> dict:
         untested = [f"{x} (untested: no mutant changed the target's behaviour)" for x in proof.untested]
