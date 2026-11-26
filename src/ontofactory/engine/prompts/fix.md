@@ -37,7 +37,7 @@ Failing tests. Find the cause in the implementation or the glue and fix it there
 - Do not edit contracts.py, intent.md or build-plan.md under specs/{item_id}/, and change nothing under .ontofactory/, .claude/, .github/ or another item's specs/. The only file under specs/ you may change is decision-cards.md, and only by appending a card as described below.
 - Do not skip, xfail, delete or loosen any test or assertion.
 - Keep the pure function free of framework imports, and keep the glue thin.
-- After the fix, run the tests that failed and the fast checks from the repository conventions, and report the results.
+- After the fix, run the tests that failed and the fast checks from the repository conventions, and report the results. Some tests need the live sandbox, a Frappe test site, or a command you are not allowed to run: name each one you could not run and say why, and do not stop as blocked for that reason. The runner reruns the repository tests after you finish. `RESULT: blocked` is only for a contract or requirement problem, recorded as a decision card as described below.
 - Do not commit, push, open pull requests or deploy.
 
 # When the contract is wrong
