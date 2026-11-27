@@ -79,7 +79,7 @@ class TrustedResult:
     guards: str
     assumes: str
     test: str
-    status: str  # passed | failed | missing | not run
+    status: str  # passed | failed | missing | not run | listed (exists, run elsewhere)
     detail: str = ""
 
 
@@ -472,6 +472,27 @@ def run_trusted_tests(
             status, detail = "not run", f"{shadow} at the repository root would replace pytest"
         else:
             status, detail = _run_test(command_argv(template, t.test), cwd, timeout, pytest=not command)
+        out.append(TrustedResult(t.id, t.guards, t.assumes, t.test, status, detail))
+    return out
+
+
+def list_trusted_tests(spec: Spec, cwd: str | Path) -> list[TrustedResult]:
+    """Check that the named test of every trusted boundary exists, without running it: for CI where
+    another job runs the repository's tests (ontofactory prove --no-trusted-run). A boundary is
+    "listed" when its file parses and defines a function or method with the id's last ::part as its
+    name, else "missing". Ids written with backslashes resolve on any OS."""
+    out = []
+    for t in spec.trusted_entries:
+        path, _, rest = t.test.replace("\\", "/").partition("::")
+        name = rest.rsplit("::", 1)[-1]
+        try:
+            tree = ast.parse((Path(cwd) / path).read_text(encoding="utf-8"))
+        except (OSError, SyntaxError, ValueError) as e:
+            out.append(TrustedResult(t.id, t.guards, t.assumes, t.test, "missing", f"{path}: {_err(e)}"))
+            continue
+        found = any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name for n in ast.walk(tree))
+        status, detail = (("listed", "exists; not run here: the repository's test job runs it") if found
+                          else ("missing", f"no test {name} in {path}"))
         out.append(TrustedResult(t.id, t.guards, t.assumes, t.test, status, detail))
     return out
 

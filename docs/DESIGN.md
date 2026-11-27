@@ -46,7 +46,7 @@ and gates and swaps the prover per language:
 | LLM verifier for uncovered requirements | `prove` lists requirements with neither a proved clause nor a passing test |
 | Mutation check per `ensures` clause | AST mutants of the target; every clause must kill at least one mutant |
 | PR as receipt | PR body section `## Receipt` with proved / checked / trusted labels |
-| CI runs the check | larkspur-erp `factory-verify` workflow runs `ontofactory prove --ci` |
+| CI runs the check | larkspur-erp `factory-verify` workflow runs `ontofactory prove --ci --no-trusted-run`; the `Server` job runs the trusted-boundary tests on a real site |
 
 Labels mean exactly this: **proved** = every input in a declared finite domain checked (or Verus
 proof); **checked** = property-based or symbolic search found no counterexample (not a proof);

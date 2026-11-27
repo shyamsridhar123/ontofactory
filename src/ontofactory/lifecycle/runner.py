@@ -1081,16 +1081,18 @@ def _approver_ok(value: str, names: Sequence[str]) -> bool:
 
 
 def prove_spec(spec_dir: str | Path, repo: str | Path, notes: Sequence[str] = (), method: str = "auto",
-               crosshair: str | None = None, trusted_command: Sequence[str] | None = None) -> Proof:
+               crosshair: str | None = None, trusted_command: Sequence[str] | None = None,
+               run_trusted: bool = True) -> Proof:
     """Verification, mutation check, trusted-boundary tests and receipt for one specs/<id>.
     method and crosshair go to pdd.verify (ontofactory prove --method); trusted_command is the
-    [tests] trusted_command argv template (default: this interpreter's pytest)."""
+    [tests] trusted_command argv template (default: this interpreter's pytest). run_trusted=False
+    only checks that each trusted test exists, for CI where another job runs the tests."""
     from ontofactory.pdd.intent import parse_intent, unread_requirements
     from ontofactory.pdd.landscape import build_landscape
     from ontofactory.pdd.mutate import mutation_check
     from ontofactory.pdd.receipt import render_receipt
     from ontofactory.pdd.spec import load_spec
-    from ontofactory.pdd.verify import run_trusted_tests, verify
+    from ontofactory.pdd.verify import list_trusted_tests, run_trusted_tests, verify
 
     spec_dir = Path(spec_dir)
     text = (spec_dir / "intent.md").read_text(encoding="utf-8")
@@ -1098,7 +1100,8 @@ def prove_spec(spec_dir: str | Path, repo: str | Path, notes: Sequence[str] = ()
     spec = load_spec(spec_dir / "contracts.py", root=repo)
     result = verify(spec, method, crosshair=crosshair)
     mutation = mutation_check(spec, method)
-    trusted = run_trusted_tests(spec, repo, command=trusted_command)
+    trusted = (run_trusted_tests(spec, repo, command=trusted_command) if run_trusted
+               else list_trusted_tests(spec, repo))
     markdown, counts = render_receipt(result, mutation, trusted, intent, notes=list(notes))
     rows = build_landscape(intent, result, trusted)
     unread = [f"a requirement line the parser cannot read (write it as '- R<n>: <text>'): {line}"
@@ -1113,7 +1116,7 @@ def prove_spec(spec_dir: str | Path, repo: str | Path, notes: Sequence[str] = ()
         uncovered=[row.requirement for row in rows if row.status == "uncovered" and row.requirement in intent.requirements],
         vacuous=list(mutation.vacuous_clauses),
         untested=list(mutation.untested_clauses),
-        failed_tests=[f"{t.id} {t.test}: {t.status} {t.detail}".strip() for t in trusted if t.status != "passed"],
+        failed_tests=[f"{t.id} {t.test}: {t.status} {t.detail}".strip() for t in trusted if t.status not in ("passed", "listed")],
         survivors=[f"{m.id} {m.description}\n{m.diff}" for m in mutation.survivors],
         mutation_score=mutation.score,
         spec_problems=unread + unstated,

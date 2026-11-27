@@ -354,3 +354,24 @@ def test_custom_command_outcomes(output, code, status):
     assert outcome(output, code, pytest=False) == status
 
 
+
+
+def test_list_trusted_tests_checks_each_test_exists_without_running_it(monkeypatch, tmp_path):
+    from ontofactory.pdd.verify import list_trusted_tests
+
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_b.py").write_text(
+        "def test_ok():\n    pass\n\n"
+        "class TestX:\n    def test_in_class(self):\n        pass\n", encoding="utf-8")
+    (tmp_path / "tests" / "test_broken.py").write_text("def test_ok(:\n", encoding="utf-8")
+    spec = Spec("toy_policy:required_approval")
+    for i, test in enumerate(["tests/test_b.py::test_ok", "tests\\test_b.py::TestX::test_in_class",
+                              "tests/test_b.py::test_absent", "tests/nope.py::test_ok",
+                              "tests/test_broken.py::test_ok"], start=1):
+        spec.trusted(f"T{i}", guards="g", assumes="a", test=test)
+    monkeypatch.setattr(V.subprocess, "run", lambda *a, **k: pytest.fail("a listed test must not run"))
+    results = list_trusted_tests(spec, cwd=tmp_path)
+    assert [r.status for r in results] == ["listed", "listed", "missing", "missing", "missing"]
+    assert "not run here" in results[0].detail
+    assert "test_absent" in results[2].detail and "nope.py" in results[3].detail
+    assert "SyntaxError" in results[4].detail

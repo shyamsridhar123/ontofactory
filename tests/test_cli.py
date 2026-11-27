@@ -5,6 +5,7 @@ engine on a toy spec. plan and run use a real Runner and a real git repository w
 GitHub, router and ontology swapped for fakes, so no agent, gh or network call happens.
 """
 
+import importlib
 import json
 import shutil
 import subprocess
@@ -456,3 +457,27 @@ def test_run_stops_a_human_lane_item_after_route_and_metrics_count_it(factory, c
 def test_run_needs_an_item_or_an_incident(tmp_path, capsys):
     code, _, err = cli(capsys, "run", "--repo", tmp_path)
     assert code == 2 and "--incident" in err
+
+
+def test_prove_ci_can_list_trusted_tests_for_another_job_to_run(tmp_path, capsys, monkeypatch):
+    repo = toy_repo(tmp_path, ">")
+    spec = repo / "specs" / "T-1"
+    (spec / "contracts.py").write_text(
+        (spec / "contracts.py").read_text() + '\nspec.trusted("T1", guards="frappe.get_roles", assumes="returns '
+        'the real roles", test="tests\\\\test_toy.py::TestToy::test_roles")\n')
+    (spec / "intent.md").write_text("## Requirements\n- R1: a discount above 10% needs approval\n"
+                                    "- R2: roles come from the framework\n\n## Intent map\n- R1 -> C1\n- R2 -> T1\n")
+    (repo / "tests").mkdir()
+    test_file = repo / "tests" / "test_toy.py"
+    test_file.write_text("class TestToy:\n    def test_roles(self):\n        pass\n")
+    approve(repo)
+    verify_module = importlib.import_module("ontofactory.pdd.verify")  # ontofactory.pdd.verify is also a function
+    monkeypatch.setattr(verify_module, "_run_test", lambda *a, **k: pytest.fail("must not run"))
+    code, out, _ = cli(capsys, "prove", "--ci", "--no-trusted-run", "--repo", repo)
+    assert code == 0 and "problem" not in out
+    assert out.splitlines()[0] == ("T-1: clauses 1 proved, 0 checked, 1 trusted, 0 uncovered; requirements 1 proved, "
+                                   "0 checked, 1 trusted, 0 uncovered, 0 refuted; mutation score 1.00")
+
+    test_file.write_text("class TestToy:\n    def test_renamed(self):\n        pass\n")
+    code, out, _ = cli(capsys, "prove", "--ci", "--no-trusted-run", "--repo", repo)
+    assert code == 1 and "problem: failing test T1 tests\\test_toy.py::TestToy::test_roles: missing" in out

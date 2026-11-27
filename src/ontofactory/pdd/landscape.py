@@ -18,7 +18,7 @@ STATUSES = ("proved", "checked", "trusted", "uncovered", "refuted")
 ITEM_STATUSES = STATUSES[:4]  # per clause and trusted entry (lifecycle.json "receipt")
 _RANK = {"refuted": 0, "uncovered": 1, "trusted": 2, "checked": 3, "proved": 4}
 _CLAUSE_STATUS = {"proved": "proved", "checked": "checked", "refuted": "refuted", "error": "refuted"}
-_TRUSTED_STATUS = {"passed": "trusted", "failed": "refuted"}
+_TRUSTED_STATUS = {"passed": "trusted", "listed": "trusted", "failed": "refuted"}
 
 
 @dataclass

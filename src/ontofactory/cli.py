@@ -86,6 +86,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--method", choices=VERIFY_METHODS, default="auto")
     p.add_argument("--ci", action="store_true", help="with no item, prove every spec under [pdd] specs_dir; also "
                                                      "fail on open decision cards and on a spec changed after decide")
+    p.add_argument("--no-trusted-run", action="store_true",
+                   help="check that each trusted-boundary test exists instead of running it (CI where "
+                        "another job runs the repository's tests)")
 
     p = command("receipt", cmd_receipt, "prove an item, write specs/<item>/receipt.md and print it")
     p.add_argument("item")
@@ -293,13 +296,13 @@ def _spec_dir(repo: Path, config, item: str) -> Path:
     return spec_dir
 
 
-def _prove(repo: Path, config, item: str, method: str):
+def _prove(repo: Path, config, item: str, method: str, run_trusted: bool = True):
     from .lifecycle.runner import prove_spec, command_argv
 
     approver = config.approval.approver
     notes = [f"Approvals in this sandbox are simulated: {approver}."] if approver else []
     return prove_spec(_spec_dir(repo, config, item), repo, notes, method=method, crosshair=_crosshair(config),
-                      trusted_command=command_argv(config.tests.trusted_command) or None)
+                      trusted_command=command_argv(config.tests.trusted_command) or None, run_trusted=run_trusted)
 
 
 def _crosshair(config) -> str | None:
@@ -347,7 +350,7 @@ def cmd_prove(args, repo: Path, config) -> int:
     failed = 0
     for item in items:
         try:
-            proof = _prove(repo, config, item, args.method)
+            proof = _prove(repo, config, item, args.method, run_trusted=not args.no_trusted_run)
         except Exception as exc:  # one broken spec must not hide the results of the others
             print(f"{item}: could not prove: {type(exc).__name__}: {exc}")
             failed += 1
