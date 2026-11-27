@@ -430,6 +430,29 @@ def test_human_lane_item_stops_after_route_with_a_comment(f):
     assert f.runner().pending(item) == []
 
 
+def test_a_person_assigns_a_lane_after_the_router_hands_an_item_to_a_person(f):
+    """Regression (2026-11-27, Larkspur INC-9): the router abstained on an incident and sent it to the
+    human lane, and a person had no recorded way to send it on to a code lane."""
+    f.route = {"lane": "human", "work_type": "bug", "load_graph": False, "abstained": True}
+    item = f.runner().run("LFS-1", issue=1)
+    assert statuses(item) == [("intake", "passed"), ("route", "passed")]
+    item = f.runner().assign_lane("LFS-1", "test", by=APPROVER)
+    assert item.route["lane"] == "test" and item.route["routed_by"] == APPROVER
+    assert item.route["abstained"] is True and item.route["router_lane"] == "human"  # the router's own answer stays
+    assert f"{APPROVER} assigned the test lane" in item.stage("route").evidence
+    (_, _, comment) = f.github.named("issue_comment")[-1]
+    assert APPROVER in comment and "test lane" in comment
+    assert f.github.named("issue_add_labels")[-1][2] == ["lane:test"]
+    assert len(f.routed) == 1  # the router is not asked again
+
+    item = f.runner().run("LFS-1", stop_after="plan")
+    assert item.stage("plan").status == "passed" and "test lane" in item.stage("plan").evidence
+    with pytest.raises(ValueError, match="human lane"):
+        f.runner().assign_lane("LFS-1", "proof", by=APPROVER)  # only an item the router handed to a person
+    with pytest.raises(ValueError, match="proof or test"):
+        f.runner().assign_lane("LFS-1", "human", by=APPROVER)
+
+
 def test_test_lane_item_gets_no_cards_and_no_proof_and_its_receipt_says_so(f):
     f.route = {"lane": "test", "work_type": "chore", "load_graph": False, "abstained": False}
     item = f.runner().run("LFS-1", issue=1)

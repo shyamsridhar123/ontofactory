@@ -188,6 +188,25 @@ class Runner:
         self._save(item)
         return item
 
+    def assign_lane(self, item_id: str, lane: str, by: str) -> Item:
+        """A person sends an item the router handed to the human lane on to the proof or test lane.
+        The route record keeps the router's answer and its abstention and names who decided; the
+        router is not asked again. run(item_id) then goes on from plan."""
+        if lane not in ("proof", "test"):
+            raise ValueError(f"a person assigns the proof or test lane, not {lane!r}")
+        item = load(self.record_path).item(item_id)
+        if item is None or not item.done("route") or (item.route or {}).get("lane") != "human":
+            raise ValueError(f"{item_id} is not an item the router sent to the human lane")
+        item.route.update(lane=lane, routed_by=by, router_lane="human")
+        stage = item.stage("route")
+        stage.evidence = _clip(f"{stage.evidence}; {by} assigned the {lane} lane", 2000)
+        self.github.issue_comment(item.issue_url, f"{by} assigned {item.id} to the {lane} lane after the "
+                                                  "router handed it to a person.")
+        self.github.issue_add_labels(item.issue_url, [f"lane:{lane}"])
+        self._log_gh(item, "route")
+        self._save(item)
+        return item
+
     # ------------------------------------------------------------ stage machine
     def _run_stage(self, item: Item, name: str) -> bool:
         stage = item.stage(name)

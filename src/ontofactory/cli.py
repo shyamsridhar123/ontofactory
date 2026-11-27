@@ -105,6 +105,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--incident", metavar="TITLE", help="open an incident issue, then run it")
     p.add_argument("--body", default="", help="incident description")
     p.add_argument("--suspects", metavar="PR_URL", help="the pull request the incident points to")
+    p.add_argument("--lane", choices=("proof", "test"),
+                   help="a person sends an item the router handed to the human lane on to this lane")
+    p.add_argument("--by", help="who decided the --lane (default: [approval] approver)")
 
     p = command("metrics", cmd_metrics, "summarize factory-runs/lifecycle.json")
     p.add_argument("--router", action="store_true", help="also evaluate the local router on the held-out set")
@@ -234,6 +237,11 @@ def cmd_run(args, repo: Path, config) -> int:
     if bool(args.item) == bool(args.incident):
         raise CliError("give either an item id or --incident TITLE")
     runner = _runner(repo, config)
+    if args.lane:
+        by = args.by or config.approval.approver
+        if not (args.item and by):
+            raise CliError("--lane needs an item id and a person: --by NAME or [approval] approver")
+        runner.assign_lane(args.item, args.lane, by=by)
     if args.incident:
         item = runner.run(runner.observe_incident(args.incident, args.body, args.suspects).id)
     else:
