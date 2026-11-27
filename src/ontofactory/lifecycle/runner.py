@@ -322,20 +322,27 @@ class Runner:
             proof = self.prover.prove(spec_dir)
             item.receipt, item.metrics["mutation_score"] = dict(proof.receipt), proof.mutation_score
             item.metrics["fix_attempts"] = attempts
-            problems = proof.problems()
+            # The proof covers the target and the trusted tests; the rest of the repository's tests
+            # run here too, so a regression outside them reaches the fix agent and not only CI.
+            suite_ok, summary, shown, detail = self._repo_tests()
+            problems = proof.problems() + ([] if suite_ok else [f"`{shown}` failed: {summary}"])
             if not problems:
                 break
             if attempts >= self.config.pdd.max_fix_attempts:
                 raise StageError(f"still failing after {attempts} fix attempt(s): " + "; ".join(problems))
             attempts += 1
-            self._fix(item, self._fix_values(item, proof), problems, attempts)
+            values = self._fix_values(item, proof)
+            if not suite_ok:
+                suite = f"`{shown}`:" + chr(10) + (detail or summary)
+                values["failing_tests"] = chr(10).join(filter(None, [values["failing_tests"], suite]))
+            self._fix(item, values, problems, attempts)
         (spec_dir / RECEIPT_FILE).write_text(proof.receipt_md, encoding="utf-8", newline="\n")
         (spec_dir / RECEIPT_JSON).write_text(json.dumps(proof.evidence, indent=2) + "\n", encoding="utf-8",
                                              newline="\n")
         sha = self._commit(f"{item.id}: receipt")
         item.metrics["verified_sha"] = self._git("rev-parse", "HEAD")
         counts = ", ".join(f"{v} {k}" for k, v in proof.receipt.items() if k != "requirements")
-        return "passed", (f"{counts}; mutation score {proof.mutation_score}; "
+        return "passed", (f"{counts}; mutation score {proof.mutation_score}; `{shown}` passed ({summary}); "
                           f"{attempts} fix attempt(s); receipt commit {sha}")
 
     def _check_test_integrity(self, item: Item) -> None:

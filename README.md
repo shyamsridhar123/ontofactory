@@ -4,7 +4,7 @@ ontofactory takes a GitHub issue through twelve stages (intake, route, plan, dec
 
 Three parts decide what an item gets. An AST code graph of the repository (graphify 0.9.91 or later when it is installed, Python's `ast` module otherwise) supplies callers and imports. A lifecycle ontology joins Frappe DocType metadata, hooks, code symbols, requirements and contracts; every agent prompt gets a short brief from it. A decision router asks four questions once per item and picks a lane: proof (money, approvals, pricing or permissions logic), test, or human.
 
-Proof-lane items follow Proof-Driven Development as GitHub Next and Microsoft Research describe it for PDD Kit: a person answers decision cards before any code is written, the spec is executable, every ensures clause must kill a mutant, and the pull request carries the receipt. Test-lane items (ordinary changes) get a short plan and no decision cards; decide is skipped, verify runs the repository tests, and the receipt says that no proof was attempted.
+Proof-lane items follow Proof-Driven Development as GitHub Next and Microsoft Research describe it for PDD Kit: a person answers decision cards before any code is written, the spec is executable, every ensures clause must kill a mutant, and the pull request carries the receipt. Test-lane items (ordinary changes) get a short plan and no decision cards; decide is skipped, verify runs the repository tests, and the receipt says that no proof was attempted. Proof-lane verify runs the repository tests as well as the proof, so the fix agent sees a regression outside the trusted tests.
 
 The test bed is [larkspur-erp](https://github.com/shyamsridhar123/larkspur-erp), an ERPNext v16.61.0 sandbox for the fictitious Larkspur Field Supply Co. [docs/DESIGN.md](docs/DESIGN.md) has the design and the measurements behind it.
 
@@ -58,7 +58,7 @@ Three more keys decide where tests run and who may approve. In the Larkspur sand
 
 ```toml
 [tests]
-command = "bash sandbox/test-app.sh"                                   # repository tests, for test-lane verify
+command = "bash sandbox/test-app.sh"                                   # repository tests, run by verify in both lanes
 trusted_command = "bash sandbox/test-app.sh --module {module} --test {name}"  # one trusted-boundary test
 
 [approval]

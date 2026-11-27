@@ -396,7 +396,7 @@ def test_resume_after_a_failed_stage_reruns_only_that_stage(f):
     assert statuses(item) == [(name, "passed") for name in STAGES]
     assert [s.name for s in item.stages].count("ci") == 1  # one record per stage, updated in place
     assert item.stage("ci").started_at == first_start
-    assert len(f.engine.calls) == calls == 4  # nothing before ci ran again
+    assert len(f.engine.calls) == calls == 5  # nothing before ci ran again (implement left the suite red: one fix)
     assert len(f.github.named("pr_create")) == 1
 
 
@@ -506,7 +506,21 @@ def test_spec_changed_outside_the_agents_is_refused_and_needs_a_new_approval(f):
     cards.write_text(cards.read_text().replace("Approved by: sandbox-operator", "Approved by: sandbox-operator, again"))
     item = f.runner().run("LFS-1")  # a person re-approved: the new contract is frozen and proved
     assert statuses(item) == [(name, "passed") for name in STAGES]
-    assert f.prover.proved == 1
+    assert f.prover.proved == 2  # proved, the red suite got one fix, then proved again
+
+
+def test_proof_lane_verify_runs_the_repository_tests_and_fixes_their_failures(f):
+    """Regression (2026-11-27, Larkspur LFS-1): proof-lane verify ran only the proof and the trusted
+    tests, so repository tests a review added failed only in CI and the fix agent never saw them."""
+    item = f.through_decide()  # implement leaves app/discount.py with >=, which the suite rejects
+    verify = item.stage("verify")
+    assert verify.status == "passed", verify.evidence
+    assert "1 fix attempt(s)" in verify.evidence and "suite.py" in verify.evidence
+    assert "4 passed in 0.12s" in verify.evidence
+    (fix,) = prompts(f, "fix")
+    assert "1 failed, 3 passed in 0.12s" in fix.prompt
+    assert ">" in (f.repo / "app" / "discount.py").read_text()
+    assert ">=" not in (f.repo / "app" / "discount.py").read_text()
 
 
 def test_fix_loop_stops_after_max_fix_attempts(f):
