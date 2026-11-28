@@ -4,6 +4,8 @@ where the runner writes them."""
 
 import json
 
+import pytest
+
 from ontofactory.cli import main
 from ontofactory.lifecycle import attempts
 
@@ -68,9 +70,50 @@ def test_a_missing_or_changed_record_and_mixed_modes_are_refused(tmp_path, capsy
 
 
 def test_a_line_naming_a_commit_that_is_not_a_sha_is_refused(tmp_path):
-    """The commit goes to git as an argument: an option in its place must never reach a command line."""
+    """The commit goes to git as an argument: an option in its place must never reach a command line. The runner
+    never writes such a line (attempts.append refuses it), so the forged log is written by hand."""
     graph = tmp_path / "graph.json"
     graph.write_text(json.dumps(EMPTY_GRAPH), encoding="utf-8")
-    log = write(tmp_path / "attempts.jsonl", check("B1", head="--output=x", base="--output=x"))
+    line = {"seq": 1, "prev": attempts.GENESIS, "ts": "2026-11-28T09:00:00+00:00", "item": "T-1", "sha": BASE,
+            "ontofactory_commit": AT, **check("B1", head="--output=x", base="--output=x")}
+    log = tmp_path / "attempts.jsonl"
+    log.write_bytes(json.dumps(line, separators=(",", ":")).encode() + b"\n")
     assert replay(tmp_path, log, "--graph", str(graph)) == 2
     assert not (tmp_path / "x").exists()
+
+
+def test_a_line_replay_cannot_recompute_is_an_error_under_graph_or_ontology(tmp_path, capsys):
+    """An ablated replay that decides nothing must not read as a changed verdict, which would earn a layer credit."""
+    graph = tmp_path / "graph.json"
+    graph.write_text(json.dumps(EMPTY_GRAPH), encoding="utf-8")
+    log = write(tmp_path / "attempts.jsonl", check("R-COPY", head=HEAD))  # a real diff, and no `ontofactory check`
+    for mode in ("--graph", "--ontology"):
+        assert replay(tmp_path, log, mode, str(graph)) == 1
+        assert capsys.readouterr().out.startswith("1 ERROR R-COPY: ")
+
+
+@pytest.mark.filterwarnings("ignore::DeprecationWarning")  # extractall with no filter, as those versions do
+def test_checkout_without_tar_filters_refuses_members_outside_the_tree(tmp_path, monkeypatch):
+    """CPython 3.11.0 to 3.11.3 have no tar extraction filters: replay then checks each member itself."""
+    import io
+    import tarfile
+
+    from ontofactory.lifecycle import replay as replay_mod
+
+    def archive(*names):
+        data = io.BytesIO()
+        with tarfile.open(fileobj=data, mode="w") as tar:
+            for name in names:
+                info = tarfile.TarInfo(name)
+                info.size = 2
+                tar.addfile(info, io.BytesIO(b"ok"))
+        data.seek(0)
+        return tarfile.open(fileobj=data)
+
+    monkeypatch.delattr(tarfile, "data_filter", raising=False)
+    replay_mod.extract(archive("a/b.txt", "c.txt"), tmp_path / "tree")
+    assert (tmp_path / "tree" / "a" / "b.txt").read_bytes() == b"ok"
+    for bad in ("../escape.txt", "/abs.txt", "a/../../escape.txt"):
+        with pytest.raises(tarfile.TarError):
+            replay_mod.extract(archive(bad), tmp_path / "other")
+    assert not (tmp_path / "escape.txt").exists()

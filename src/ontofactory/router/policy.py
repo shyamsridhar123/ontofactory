@@ -174,16 +174,32 @@ def get_local_model(model_path: str | os.PathLike | None = None,
         return _MODELS[key]
     model = _load_matching(path, digest)
     if model is None:
-        model = local.train(load_examples(train_path), LABEL_SETS)
-        model.meta.update(train_digest=digest, train_path=str(train_path))
-        # the weights as the cache keeps them, so the process that trained the model routes exactly as
-        # every later one that loads it, replay included (it compares probabilities to 4 decimals)
-        model.models = {name: local.Softmax.from_json(m.to_json()) for name, m in model.models.items()}
+        model = _train(train_path, digest)
         try:
             model.save(path)
         except OSError as e:
             log.warning("could not cache router model at %s: %s", path, e)
     _MODELS[key] = model
+    return model
+
+
+def fresh_model(train_path: str | os.PathLike = TRAIN_PATH) -> LocalModel:
+    """The local model trained in this process from train_path, never read from a cache file. Route lines
+    in the factory log and their replay use it, so no file outside the ontofactory checkout (the user-level
+    cache any agent running python can rewrite) decides a logged lane. Kept for the life of the process."""
+    digest = training_digest(train_path)
+    key = f"fresh|{digest}"
+    if key not in _MODELS:
+        _MODELS[key] = _train(train_path, digest)
+    return _MODELS[key]
+
+
+def _train(train_path: str | os.PathLike, digest: str) -> LocalModel:
+    model = local.train(load_examples(train_path), LABEL_SETS)
+    model.meta.update(train_digest=digest, train_path=str(train_path))
+    # the weights as the cache keeps them, so the process that trained the model routes exactly as every
+    # later one that loads it or trains it again, replay included (it compares probabilities to 4 decimals)
+    model.models = {name: local.Softmax.from_json(m.to_json()) for name, m in model.models.items()}
     return model
 
 

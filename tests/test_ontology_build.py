@@ -1,6 +1,7 @@
 """build_ontology on the fixture app, specs and three real ERPNext DocTypes: confirm-or-drop rule."""
 
 import os
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -216,6 +217,20 @@ def test_real_code_graph_links_the_handler_to_the_policy_it_calls():
     assert edge(onto, H + "check_discount", "handles", "DocEvent:Field Order.validate")["status"] == "confirmed"
     assert {e["src"] for e in onto.inn(POLICY, "constrains")} == {
         "Contract:FO-1.C1", "Contract:FO-1.C2", "Contract:FO-1.C9", "Contract:FO-1.P1"}
+
+
+def test_code_graph_refs_do_not_name_the_checkout_so_one_commit_builds_the_same_bytes_anywhere(tmp_path):
+    """Replay rebuilds an ontology in a temporary checkout, and route lines record its sha256: a ref that named
+    the checkout's own path would differ in every copy."""
+    saved = []
+    for where in ("one", "two"):
+        app = shutil.copytree(APP, tmp_path / where / "frappe_app")
+        graph = build_code_graph([app], "pyast")
+        onto = build_ontology(doctype_sources=[app], specs_dir=app / "specs", code_graph=graph)
+        assert onto.get("Module:frappe_app.handlers")["prov"]["ref"] == "frappe_app/handlers.py:1"
+        onto.save(tmp_path / f"{where}.json")
+        saved.append((tmp_path / f"{where}.json").read_bytes())
+    assert saved[0] == saved[1] and tmp_path.as_posix().encode() not in saved[0]
 
 
 def test_inferred_code_graph_edges_are_confirmed_against_source_or_dropped():

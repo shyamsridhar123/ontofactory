@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from time import monotonic, sleep
 
 ISSUE_FIELDS = "number,title,body,labels,state,url,createdAt"
-PR_FIELDS = "state,mergedAt,statusCheckRollup,body,url,number"
+PR_FIELDS = "state,mergedAt,statusCheckRollup,body,url,number,headRefOid"
 PASSED = {"SUCCESS", "NEUTRAL", "SKIPPED"}
 PENDING = {"", "PENDING", "EXPECTED"}  # CheckRun with no conclusion yet, or StatusContext still waiting
 # commit statuses the factory and the mission gate post as records (the factory log, check verdicts,
@@ -55,21 +55,26 @@ class GitHub:
     def pr_view(self, ref: str | int) -> dict:
         return json.loads(self._gh("pr", "view", str(ref), "--json", PR_FIELDS))
 
-    def pr_checks_wait(self, ref: str | int, timeout_s: float = 1800, poll_s: float = 30) -> tuple[bool, list]:
-        """Poll pr_view until an Actions check run exists and every check has a conclusion, or until
-        timeout_s passes. Returns (passed, the checks without RECORD_CONTEXTS statuses).
+    def pr_checks_wait(self, ref: str | int, timeout_s: float = 1800, poll_s: float = 30,
+                       head: str | None = None) -> tuple[bool | None, list]:
+        """Poll pr_view until an Actions check run exists and every check has a conclusion, on the PR head
+        `head` when one is given, or until timeout_s passes. Returns (passed, the checks without
+        RECORD_CONTEXTS statuses), with passed None when the wait timed out: no verdict, not a failed round.
 
-        A PR with no check run yet keeps polling and times out as not passed: CI that has not
-        registered must never read as green, and neither may a status the factory posted itself.
+        A PR with no check run yet keeps polling: CI that has not registered must never read as green, and
+        neither may a status the factory posted itself, or the finished checks of the head before a push.
         """
         deadline = monotonic() + timeout_s
         while True:
-            checks = [c for c in self.pr_view(ref).get("statusCheckRollup") or []
+            view = self.pr_view(ref)
+            checks = [c for c in view.get("statusCheckRollup") or []
                       if not str(c.get("context") or "").startswith(RECORD_CONTEXTS)]
             ran = any(c.get("__typename") == "CheckRun" for c in checks)
             done = ran and not any(_outcome(c) in PENDING for c in checks)
-            if done or monotonic() >= deadline:
-                return done and all(_outcome(c) in PASSED for c in checks), checks
+            if done and head in (None, view.get("headRefOid")):
+                return all(_outcome(c) in PASSED for c in checks), checks
+            if monotonic() >= deadline:
+                return None, checks
             sleep(poll_s)
 
     def status(self, sha: str, context: str, description: str, state: str = "success") -> None:

@@ -111,16 +111,20 @@ def from_code_graph(graph: object) -> Ontology:
     graphify labels map EXTRACTED -> confirmed, INFERRED -> proposed, AMBIGUOUS -> ambiguous. External
     symbols (referenced, not indexed) are proposed. class -> method becomes `Module defines Symbol`
     for the class's module; edges with no allowed triple (inherits, module imports symbol) are left out.
+    A node's ref names its file relative to the folder that holds the graph root it lies under, as metadata
+    refs do, so one commit's ontology saves to the same bytes in any checkout (replay builds it in a
+    temporary one).
     """
     onto = Ontology()
     source = "code_graph." + str(getattr(graph, "backend", "") or "unknown")
+    roots = [Path(p) for p in getattr(graph, "paths", None) or []]
     ids: dict[str, str] = {}
     for n in graph.nodes:
         cls = CODE_CLASSES.get(n.get("kind"))
         if cls is None:
             continue
         ids[n["id"]] = f"{cls}:{n['id']}"
-        where = f"{n['file']}:{n.get('line') or 1}" if n.get("file") else ""
+        where = f"{_graph_ref(n['file'], roots)}:{n.get('line') or 1}" if n.get("file") else ""
         onto.add_node(ids[n["id"]], label=n["id"], props={"kind": n["kind"]}, prov={"source": source, "ref": where},
                       status="proposed" if n["kind"] == "external" else "confirmed")
     module_of = {e["dst"]: e["src"] for e in graph.edges if e["rel"] == "contains"}
@@ -646,3 +650,10 @@ def _rel(path: Path, base: Path) -> str:
         return path.relative_to(base).as_posix()
     except ValueError:
         return path.as_posix()
+
+
+def _graph_ref(file: str, roots: list[Path]) -> str:
+    """A code-graph file relative to the parent of the graph root it lies under (as written when none)."""
+    path = Path(file)
+    root = next((r for r in roots if path.is_relative_to(r)), None)
+    return _rel(path, root.parent) if root is not None else path.as_posix()

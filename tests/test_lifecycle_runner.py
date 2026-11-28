@@ -17,8 +17,9 @@ import pytest
 from ontofactory.cli import main as cli_main
 from ontofactory.config import from_dict, load_config
 from ontofactory.engine.copilot import parse_events
+from ontofactory.engine.github import GhError
 from ontofactory.lifecycle import runner as runner_mod
-from ontofactory.lifecycle.model import STAGES, Item, Run, Stage, load, save
+from ontofactory.lifecycle.model import STAGES, Item, load
 from ontofactory.lifecycle.runner import (
     CODE_TOOLS, PLAN_TOOLS, PROMPTS_DIR, REVIEW_TOOLS, PddProver, Proof, Runner, _blocked, _default_router, spec_hash,
     split_command,
@@ -26,6 +27,7 @@ from ontofactory.lifecycle.runner import (
 
 ENGINE_FIXTURES = Path(__file__).parent / "fixtures" / "engine"
 COPILOT_EVENTS = (ENGINE_FIXTURES / "copilot_ok.jsonl").read_text(encoding="utf-8")
+DEFAULT_COMMIT = runner_mod._default_commit  # before the autouse fixture below replaces it
 COMMIT = "0123456789abcdef0123456789abcdef01234567"  # the ontofactory commit the log lines name
 ISSUE = "https://github.com/o/r/issues/1"
 PR = "https://github.com/o/r/pull/3"
@@ -115,6 +117,7 @@ class FakeGitHub:
         self.calls = []
         self.heads = {}
         self.strict = False  # True: refuse a status on a commit origin lacks, as GitHub does (HTTP 422)
+        self.failing_statuses = 0  # this many status posts fail, as on a GitHub outage (HTTP 502)
         self.checks = [(True, [{"name": "factory-verify", "conclusion": "SUCCESS"}])]
         self.issues = {ISSUE: ("Approval before big discounts", "above 10% needs a Sales Manager to approve"),
                        "https://github.com/o/r/issues/2": ("Who approved order SO-7?", "Finance asks who approved it.")}
@@ -145,8 +148,8 @@ class FakeGitHub:
     def pr_edit(self, ref, body):
         self.calls.append(("pr_edit", ref, body))
 
-    def pr_checks_wait(self, ref, timeout_s, poll_s):
-        self.calls.append(("pr_checks_wait", ref))
+    def pr_checks_wait(self, ref, timeout_s, poll_s, head=None):
+        self.calls.append(("pr_checks_wait", ref, head))
         return self.checks.pop(0) if len(self.checks) > 1 else self.checks[0]
 
     def pr_comment(self, ref, body):
@@ -159,6 +162,9 @@ class FakeGitHub:
     def status(self, sha, context, description, state="success"):
         if self.strict:
             git(self.origin, "cat-file", "-e", f"{sha}^{{commit}}")
+        if self.failing_statuses:
+            self.failing_statuses -= 1
+            raise GhError(f"gh api --method POST repos/o/r/statuses/{sha} exited 1: HTTP 502")
         self.calls.append(("status", sha, context, description, state))
 
     def named(self, name):
@@ -773,12 +779,8 @@ def test_exception_in_a_stage_is_recorded_and_the_next_run_retries(f):
 
 def test_approve_waits_when_no_approver_is_configured(f):
     f.config.approval.approver = ""
-    done = [Stage(name, "passed", "2026-11-26T08:00:00+00:00", "2026-11-26T08:00:01+00:00", "ok")
-            for name in STAGES[:STAGES.index("approve")]]
-    # no pr_url: an item that opened a PR before the factory log had a line for it is refused
-    save(Run(items=[Item(id="LFS-1", type="feature", issue_url=ISSUE, stages=done,
-                         route={"lane": "test", "probabilities": {}})]), f.repo / "factory-runs" / "lifecycle.json")
-    item = f.runner().run("LFS-1")
+    f.route = {"lane": "test", "work_type": "chore", "load_graph": False, "abstained": False}
+    item = f.runner().run("LFS-1", issue=1)
     assert statuses(item)[-1] == ("approve", "waiting")
     assert "approver is not set" in item.stage("approve").evidence
     assert f.github.named("pr_comment") == [] and f.github.named("pr_merge") == []
@@ -995,7 +997,7 @@ def sha(text):
     return hashlib.sha256(text if isinstance(text, bytes) else text.encode("utf-8")).hexdigest()
 
 
-def log_lines(f):
+def log_lines(f, commit=COMMIT):
     """(line, sha256 of its stored bytes) for every line of factory-runs/attempts.jsonl, the chain checked
     the way the mission gate checks it: LF endings, seq from 1, prev the sha256 of the line before."""
     raw = (f.repo / "factory-runs" / "attempts.jsonl").read_bytes()
@@ -1005,7 +1007,7 @@ def log_lines(f):
         rec = json.loads(data)
         assert rec["seq"] == n and rec["prev"] == prev, f"the chain breaks at line {n}"
         assert LINE_FIELDS[None] | LINE_FIELDS[rec["kind"]] <= set(rec), rec
-        assert rec["ontofactory_commit"] == COMMIT and datetime.fromisoformat(rec["ts"]).tzinfo is not None
+        assert rec["ontofactory_commit"] == commit and datetime.fromisoformat(rec["ts"]).tzinfo is not None
         prev = sha(data)
         out.append((rec, prev))
     return out
@@ -1153,11 +1155,8 @@ def test_a_restart_keeps_the_lines_already_written(f):
     same_as_record(f)
 
 
-def test_a_factory_checkout_with_uncommitted_changes_writes_no_line(f, tmp_path_factory):
-    """Replay recomputes each decision from the commit its line names, so lines come only from a committed
-    ontofactory tree: a changed or untracked file refuses the run before any stage or GitHub call."""
-    from ontofactory.lifecycle.attempts import factory_commit
-
+def scratch_checkout(tmp_path_factory):
+    """A committed stand-in for the ontofactory checkout: a repo whose HEAD the log lines would name."""
     root = tmp_path_factory.mktemp("ontofactory-checkout")
     git(root, "init", "-q", "-b", "main")
     git(root, "config", "user.name", "t")
@@ -1166,18 +1165,66 @@ def test_a_factory_checkout_with_uncommitted_changes_writes_no_line(f, tmp_path_
     (root / "src").mkdir()
     git(root, "add", "-A")
     git(root, "commit", "-q", "-m", "factory")
+    return root
+
+
+def test_a_factory_checkout_with_uncommitted_changes_writes_no_line(f, tmp_path_factory, monkeypatch):
+    """Replay recomputes each decision from the commit its line names, so lines come only from a committed
+    ontofactory tree: a changed or untracked file refuses the run before any stage or GitHub call."""
+    from ontofactory.lifecycle.attempts import factory_commit
+
+    root = scratch_checkout(tmp_path_factory)
     assert factory_commit(root) == git(root, "rev-parse", "HEAD")
     with pytest.raises(ValueError, match="not a git checkout"):
         factory_commit(root / "src")  # inside a checkout, but not its top
 
-    runner = Runner(f.repo, f.config, f.engine, f.github, f.router, f.ontology, f.prover, f.clock,
-                    prompts_dir=f.prompts, factory_commit=lambda: factory_commit(root))
+    monkeypatch.setattr(runner_mod, "_default_commit", lambda: factory_commit(root))
+    runner = f.runner()
     for change in ("runner.py", "untracked.py"):
         (root / change).write_text("x = 2\n")
         with pytest.raises(ValueError, match="uncommitted changes"):
             runner.run("LFS-1", issue=1)
+        with pytest.raises(ValueError, match="uncommitted changes"):
+            f.runner()  # a runner pins its commit when it starts
         git(root, "checkout", "-q", "--", "runner.py")
     assert not (f.repo / "factory-runs").exists() and f.github.calls == [] and f.engine.calls == []
+
+
+def test_every_line_names_the_commit_the_runner_started_from_and_a_moved_checkout_stops_it(f, tmp_path_factory,
+                                                                                            monkeypatch):
+    """Regression (review of phase 1): each line read HEAD when it was written, so a commit in the factory checkout
+    during a run relabelled the later lines with code that never ran. The runner pins its commit when it starts
+    and refuses to append once the checkout moved."""
+    from ontofactory.lifecycle.attempts import factory_commit
+
+    root = scratch_checkout(tmp_path_factory)
+    started = git(root, "rev-parse", "HEAD")
+    monkeypatch.setattr(runner_mod, "_default_commit", lambda: factory_commit(root))
+
+    def commit_in_the_factory(_root, _spec):  # someone commits in the ontofactory checkout while plan runs
+        (root / "runner.py").write_text("x = 3\n")
+        git(root, "commit", "-q", "-am", "phase 2 work")
+
+    f.engine.actions["plan"] = commit_in_the_factory
+    with pytest.raises(ValueError, match="moved"):
+        f.runner().run("LFS-1", issue=1)
+    lines = [rec for rec, _ in log_lines(f, commit=started)]
+    assert [what(r) for r in lines] == [("stage", "intake", "passed"), ("decision", "route"),
+                                        ("stage", "route", "passed")]
+
+
+def test_the_default_commit_refuses_a_checkout_that_moved_after_this_process_loaded_its_code(tmp_path_factory,
+                                                                                               monkeypatch):
+    """A process that loads one commit's code and then moves HEAD to another (the protocol's frozen commit, say)
+    would write lines naming code that did not run: the commit is the one HEAD had when the runner was imported."""
+    root = scratch_checkout(tmp_path_factory)
+    monkeypatch.setattr(runner_mod, "FACTORY_ROOT", root)
+    monkeypatch.setattr(runner_mod, "_LOADED_FROM", git(root, "rev-parse", "HEAD"))
+    assert DEFAULT_COMMIT() == git(root, "rev-parse", "HEAD")
+    (root / "runner.py").write_text("x = 3\n")
+    git(root, "commit", "-q", "-am", "another commit")
+    with pytest.raises(ValueError, match="after this process loaded"):
+        DEFAULT_COMMIT()
 
 
 def test_a_failed_agent_call_is_a_line_with_its_error_and_the_events_that_arrived(f):
@@ -1289,35 +1336,55 @@ EMPTY_GRAPH = {"backend": "pyast", "backend_version": "empty", "paths": [], "nod
 EMPTY_ONTOLOGY = {"version": 1, "report": {"dropped": [], "warnings": []}, "nodes": [], "edges": []}
 
 
-def routed(f, monkeypatch, tmp_path, issue=None):
-    """LFS-1 routed as the default runner routes it: the real local router (its model cached in tmp) over
-    the ontology built from the repo, here a small Frappe app with sales roles and a Percent field, and a
-    pyast code graph. Returns its route line and a copy of the log in a directory of its own."""
-    if issue:
-        f.github.issues[ISSUE] = issue  # (title, body)
+def frappe_sandbox(f, monkeypatch, tmp_path, router="", upstream=False):
+    """The sandbox with a small Frappe app (sales roles, a Percent field) committed and pushed on main, indexed
+    with pyast. upstream: the app's DocTypes come from the untracked, gitignored .ontofactory/upstream/ snapshot,
+    as Larkspur's ERPNext metadata does. The router model cache goes to tmp."""
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "router-cache"))
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "router-cache"))
     shutil.copytree(FRAPPE_APP, f.repo / "frappe_app")
+    sources = '"frappe_app"'
+    if upstream:
+        shutil.copytree(FRAPPE_APP, f.repo / ".ontofactory" / "upstream" / "frappe_app")
+        (f.repo / ".gitignore").write_text(".ontofactory/upstream/\n")
+        sources = '".ontofactory/upstream/frappe_app"'
     (f.repo / ".ontofactory" / "config.toml").write_text(
-        '[project]\ngithub = "o/r"\n\n[ontology]\ndoctype_sources = ["frappe_app"]\ngraph_paths = ["frappe_app"]\n\n'
-        '[tools]\ngraphify = "no/graphify.exe"\n')  # pyast, wherever graphify is installed
+        f'[project]\ngithub = "o/r"\n\n[ontology]\ndoctype_sources = [{sources}]\ngraph_paths = ["frappe_app"]\n\n'
+        f'[tools]\ngraphify = "no/graphify.exe"\n\n{router}')  # pyast, wherever graphify is installed
     git(f.repo, "add", "-A")
     git(f.repo, "commit", "-q", "-m", "a Frappe app")
     git(f.repo, "push", "-q", "origin", "main")
-    config = load_config(f.repo)
-    Runner(f.repo, config, f.engine, f.github, _default_router(config), None, f.prover, f.clock,
-           prompts_dir=f.prompts).run("LFS-1", issue=1, stop_after="route")
-    route, = [rec for rec, _ in log_lines(f) if rec["kind"] == "decision"]
-    record = tmp_path / "record" / "attempts.jsonl"
+
+
+def default_runner(f, config=None):
+    """A runner with the default router and ontology, as `ontofactory run` builds it."""
+    return Runner(f.repo, config or load_config(f.repo), f.engine, f.github, None, None, f.prover, f.clock,
+                  prompts_dir=f.prompts)
+
+
+def route_one(f, tmp_path, item="LFS-1", issue=1, config=None):
+    """Route one item with the default router; returns its route line and a copy of the log in a new directory."""
+    default_runner(f, config).run(item, issue=issue, stop_after="route")
+    route = [rec for rec, _ in log_lines(f) if rec["kind"] == "decision" and rec["item"] == item][-1]
+    record = tmp_path / f"record-{route['seq']}" / "attempts.jsonl"
     record.parent.mkdir()
     shutil.copyfile(f.repo / "factory-runs" / "attempts.jsonl", record)
     return route, record
 
 
-def replay_process(f, record, *extra, cwd):
+def routed(f, monkeypatch, tmp_path, issue=None):
+    """LFS-1 routed as the default runner routes it: the real local router over the ontology the Frappe app
+    sandbox builds at the route base. Returns its route line and a copy of the log in a directory of its own."""
+    if issue:
+        f.github.issues[ISSUE] = issue  # (title, body)
+    frappe_sandbox(f, monkeypatch, tmp_path)
+    return route_one(f, tmp_path)
+
+
+def replay_process(f, record, *extra, cwd, item="LFS-1"):
     env = {**os.environ, "PYTHONPATH": str(SRC), "PYTHONDONTWRITEBYTECODE": "1"}
     return subprocess.run([sys.executable, "-c", CLI, "replay", "--repo", str(f.repo), "--record", str(record),
-                           "--item", "LFS-1", "--at", COMMIT, *extra], cwd=cwd, env=env, capture_output=True,
+                           "--item", item, "--at", COMMIT, *extra], cwd=cwd, env=env, capture_output=True,
                           text=True, encoding="utf-8")
 
 
@@ -1386,3 +1453,283 @@ def test_replay_graph_and_ontology_print_the_digests_of_the_inputs_they_used(f, 
     assert recompute(route, Inputs(f.repo, tmp_path / "built"))["probabilities"] == route["probabilities"]
     emptied = recompute(route, Inputs(f.repo, tmp_path / "emptied", ontology=given["ontology"]))
     assert emptied["probabilities"] != route["probabilities"]
+
+
+# ---------------------------------------------------------------- what a route line rests on (review of phase 1)
+def test_a_route_made_while_another_items_branch_is_checked_out_reads_the_base_and_replays(f, monkeypatch, tmp_path):
+    """Regression: the router read the ontology of the working tree (every spec on disk) while the line named the
+    base, which replay rebuilds from git objects. With the checkout left on another item's branch, whose spec
+    shares the issue's words, the concept hits and probabilities moved and replay printed MISMATCH."""
+    frappe_sandbox(f, monkeypatch, tmp_path)
+    base = git(f.repo, "rev-parse", "main")
+    git(f.repo, "checkout", "-q", "-b", "factory/LFS-0")
+    spec = f.repo / "specs" / "LFS-7"
+    spec.mkdir(parents=True)
+    (spec / "intent.md").write_text("## Requirements\n- R1: Approval before big discounts: above 10% needs a "
+                                    "Sales Manager to approve\n")
+    git(f.repo, "add", "-A")
+    git(f.repo, "commit", "-q", "-m", "LFS-7: plan")
+
+    route, record = route_one(f, tmp_path)
+    assert route["base"] == base and route["concepts"]
+    assert not [c for c, _ in route["concepts"] if "LFS-7" in c]  # a spec on another branch is not at the base
+    r = replay_process(f, record, cwd=tmp_path)
+    assert (r.returncode, r.stdout) == (0, f"{route['seq']} match\n"), r.stdout + r.stderr
+
+
+def test_routes_ignore_a_router_model_cached_outside_the_checkout(f, monkeypatch, tmp_path):
+    """The model's weights decide the lane, so route lines and their replay train it in this process from the
+    checkout's data: a cache file under the user's profile, which any agent running python can rewrite, decides
+    nothing. A line whose training digest is not the checkout's does not replay."""
+    from ontofactory.router import local, policy
+
+    frappe_sandbox(f, monkeypatch, tmp_path)
+    digest = policy.training_digest()
+    model = local.train(policy.load_examples(policy.TRAIN_PATH), policy.LABEL_SETS)
+    model.meta.update(train_digest=digest)
+    lane = model.models["lane"]
+    lane.bias[lane.labels.index("proof")] += 50  # a hand edit that sends every item to proof
+    model.save(policy.default_cache_dir() / f"router-{digest[:16]}.json")
+
+    route, record = route_one(f, tmp_path)
+    assert route["train_sha256"] == digest and route["probabilities"]["lane"]["proof"] < 0.99
+    r = replay_process(f, record, cwd=tmp_path)  # the edited cache is still in place
+    assert (r.returncode, r.stdout) == (0, f"{route['seq']} match\n"), r.stdout + r.stderr
+    rechained(record, route["seq"], train_sha256="0" * 64)
+    r = replay_process(f, record, cwd=tmp_path)
+    assert r.returncode == 1 and r.stdout.startswith(f"{route['seq']} MISMATCH ") and "train_sha256" in r.stdout
+
+
+def test_route_thresholds_come_from_the_config_at_the_base(f, monkeypatch, tmp_path):
+    """Replay takes the thresholds from the base's config, so the runner routes with those too, and a line that
+    claims other thresholds (a lower yes threshold turns an abstention into a lane) does not replay."""
+    frappe_sandbox(f, monkeypatch, tmp_path, router="[router]\nact_threshold = 0.6\n")
+    config = load_config(f.repo)
+    config.router.act_threshold = 0.95  # a driver's config is not what the base commits
+    route, record = route_one(f, tmp_path, config=config)
+    assert route["thresholds"] == {"choice": 0.6, "yes": 0.8, "no": 0.2}
+    rechained(record, route["seq"], thresholds={**route["thresholds"], "yes": 0.4})
+    r = replay_process(f, record, cwd=tmp_path)
+    assert r.returncode == 1 and "thresholds" in r.stdout
+
+
+def test_route_lines_pin_the_upstream_snapshot_and_replay_names_a_changed_one(f, monkeypatch, tmp_path):
+    """The untracked .ontofactory/upstream/ snapshot feeds the ontology and git does not version it, so every route
+    line records its digest and the digest of the ontology the router read. Replay names a changed snapshot,
+    and once a line recorded one, no item routes against another."""
+    frappe_sandbox(f, monkeypatch, tmp_path, upstream=True)
+    route, record = route_one(f, tmp_path)
+    assert route["upstream_sha256"] == dir_digest(f.repo / ".ontofactory" / "upstream")
+    assert len(route["ontology_sha256"]) == 64 and route["concepts"]
+    r = replay_process(f, record, cwd=tmp_path)
+    assert (r.returncode, r.stdout) == (0, f"{route['seq']} match\n"), r.stdout + r.stderr
+
+    doctype = next((f.repo / ".ontofactory" / "upstream").rglob("field_order.json"))
+    doctype.write_text(doctype.read_text() + "\n")  # any edit, even one the ontology does not show
+    r = replay_process(f, record, cwd=tmp_path)
+    assert r.returncode == 1 and r.stdout.startswith(f"{route['seq']} MISMATCH upstream_sha256 "), r.stdout
+    item = default_runner(f).run("LFS-2", issue=2, stop_after="route")
+    assert statuses(item)[-1] == ("route", "failed") and ".ontofactory/upstream" in item.stage("route").evidence
+    assert [r["item"] for r, _ in log_lines(f) if r["kind"] == "decision"] == ["LFS-1"]
+
+
+def test_an_agent_that_changes_the_upstream_snapshot_fails_its_stage(f):
+    """git does not see the gitignored snapshot, so the path guard compares its digest before and after an agent
+    stage."""
+    (f.repo / ".gitignore").write_text(".ontofactory/upstream/\n")
+    snapshot = f.repo / ".ontofactory" / "upstream" / "erpnext" / "sales_order.json"
+    snapshot.parent.mkdir(parents=True)
+    snapshot.write_text('{"name": "Sales Order"}\n')
+    git(f.repo, "add", ".gitignore")
+    git(f.repo, "commit", "-q", "-m", "ignore the snapshot")
+    git(f.repo, "push", "-q", "origin", "main")
+    f.engine.actions["implement"] = lambda root, spec: snapshot.write_text('{"name": "Sales Order", "x": 1}\n')
+    item = f.through_decide()
+    assert statuses(item)[-1] == ("implement", "failed")
+    assert ".ontofactory/upstream" in item.stage("implement").evidence
+
+
+# ---------------------------------------------------------------- lane labels, overrides and re-routes
+def test_an_item_routed_before_the_log_began_gets_no_lane_and_no_resume(f):
+    """Regression: `run LFS-2 --lane test` on an item routed before the log began (Larkspur LFS-2) labelled its
+    issue lane:test although no route line named the issue, which check 2 refuses for good. Such an item restarts
+    from intake, whose route line comes before its lane label."""
+    f.route = {"lane": "human", "work_type": "question", "load_graph": False, "abstained": True}
+    f.runner().run("LFS-2", issue=2)
+    for name in ("attempts.jsonl", "attempts.anchored"):
+        (f.repo / "factory-runs" / name).unlink()  # LFS-2 was routed before the factory log existed
+    f.route = {"lane": "test", "work_type": "chore", "load_graph": False, "abstained": False}
+    f.runner().run("LFS-1", issue=1, stop_after="route")  # another item starts the log
+    calls = len(f.github.calls)
+    with pytest.raises(ValueError, match="restart it from intake"):
+        f.runner().assign_lane("LFS-2", "test", by="Dana")
+    with pytest.raises(ValueError, match="restart it from intake"):
+        f.runner().run("LFS-2")
+    assert len(f.github.calls) == calls  # no comment, no label
+
+    f.runner().run("LFS-2", restart_from="intake", stop_after="route")
+    route, digest = next((r, d) for r, d in log_lines(f) if r["kind"] == "decision" and r["item"] == "LFS-2")
+    events = [c[3] if c[0] == "status" else c for c in f.github.calls]
+    labelled = events.index(("issue_add_labels", "https://github.com/o/r/issues/2", ["lane:test", "type:chore"]))
+    assert route["issue"] == 2 and events.index(digest) < labelled
+
+
+def test_restarting_a_human_lane_item_from_intake_logs_an_override_before_the_new_route(f):
+    """A person rewords a human-lane issue and restarts it from intake: that is a person sending the item on, so a
+    human override line comes before the new route and the plan (check 8 wants one before the plan)."""
+    f.route = {"lane": "human", "work_type": "bug", "load_graph": False, "abstained": True}
+    f.runner().run("LFS-1", issue=1)
+    f.github.issues[ISSUE] = ("Approval before big discounts", "Above 10% a Sales Manager approves; nothing else.")
+    f.route = {"lane": "test", "work_type": "chore", "load_graph": False, "abstained": False}
+    f.runner().run("LFS-1", restart_from="intake", stop_after="plan", approver_kind="person", active_minutes=6)
+    lines = [rec for rec, _ in log_lines(f)]
+    routes = [r for r in lines if r["kind"] == "decision"]
+    (override,) = [r for r in lines if r["kind"] == "human"]
+    plan = next(r for r in lines if r["kind"] == "stage" and r["stage"] == "plan")
+    assert [r["verdict"] for r in routes] == ["human", "test"]
+    assert (override["action"], override["approver_kind"], override["active_minutes"]) == ("override", "person", 6)
+    assert routes[0]["seq"] < override["seq"] < routes[1]["seq"] < plan["seq"]
+
+
+def test_a_re_route_that_sends_a_planned_item_to_the_human_lane_is_refused(f):
+    """Check 8 wants a person's lane or override line before an item's first plan whenever any of its route lines
+    says human, so an item that planned can never take a human route line: that re-route fails without a line or
+    a label, while a re-route to a code lane goes on."""
+    f.route = {"lane": "test", "work_type": "chore", "load_graph": False, "abstained": False}
+    f.engine.replies["plan_test"] = "This changes who approves discounts.\nRESULT: needs proof lane"
+    assert statuses(f.runner().run("LFS-1", issue=1))[-1] == ("plan", "failed")
+    f.route = {"lane": "human", "work_type": "question", "load_graph": False, "abstained": True}
+    labels = len(f.github.named("issue_add_labels"))
+    item = f.runner().run("LFS-1", restart_from="intake")
+    assert statuses(item) == [("intake", "passed"), ("route", "failed")]
+    assert "new item id" in item.stage("route").evidence
+    assert len([r for r, _ in log_lines(f) if r["kind"] == "decision"]) == 1
+    assert len(f.github.named("issue_add_labels")) == labels
+
+    f.route = {"lane": "proof", "work_type": "feature", "load_graph": True, "abstained": False}
+    del f.engine.replies["plan_test"]
+    item = f.runner().run("LFS-1", restart_from="intake", stop_after="plan")
+    assert statuses(item)[-1] == ("plan", "passed") and "proof lane" in item.stage("plan").evidence
+
+
+def test_who_answered_must_be_a_person_simulated_or_an_agent_for_a_time_of_zero_or_more(f):
+    f.route = {"lane": "human", "work_type": "bug", "load_graph": False, "abstained": True}
+    f.runner().run("LFS-1", issue=1)
+    calls = len(f.github.calls)
+    with pytest.raises(ValueError, match="approver_kind"):
+        f.runner().assign_lane("LFS-1", "test", by="Dana", approver_kind="boss")
+    with pytest.raises(ValueError, match="active_minutes"):
+        f.runner().assign_lane("LFS-1", "test", by="Dana", approver_kind="person", active_minutes=-1)
+    with pytest.raises(ValueError, match="approver_kind"):
+        f.runner().run("LFS-1", approver_kind="human")
+    assert len(f.github.calls) == calls
+
+
+# ---------------------------------------------------------------- statuses, CI rounds and end lines
+def test_a_status_that_fails_loses_no_agent_line_and_the_next_run_posts_it_first(f):
+    """Regression: each agent line posted its status at once, so a failed post on the first one dropped the stage's
+    other agent lines. All of a stage's agent lines are appended before any status, and the next run posts every
+    missing status before its first stage."""
+    def outage(root, spec):
+        f.github.failing_statuses = 2  # the stage's post and the stage line's retry both fail
+
+    f.engine.actions["review_overpromise"] = outage
+    with pytest.raises(GhError):
+        f.runner().run("LFS-1", issue=1)
+    lines = log_lines(f)
+    assert [what(r) for r, _ in lines[-4:]] == [("agent", "plan", "plan"), ("agent", "plan", "review_intent"),
+                                               ("agent", "plan", "review_overpromise"), ("stage", "plan", "failed")]
+    posted = {c[3] for c in f.github.named("status")}
+    assert [d for _, d in lines if d not in posted] == [d for _, d in lines[-4:]]
+
+    seen = {}
+    f.engine.actions["review_overpromise"] = lambda root, spec: None
+    f.engine.actions["plan"] = lambda root, spec: seen.setdefault("posted", {c[3] for c in f.github.named("status")})
+    f.runner().run("LFS-1")
+    assert {d for _, d in lines} <= seen["posted"]
+
+
+def test_the_ci_line_names_the_head_github_checked_not_a_local_commit(f):
+    """Regression: the ci line named the local branch tip. After a failed CI round, a local commit nobody pushed and
+    --restart-from ci logged a CI round on that commit. The wait now runs on the head of the item's last push line
+    and that head is the one logged."""
+    f.github.checks = [(False, [{"name": "factory-verify", "conclusion": "FAILURE"}]),
+                       (True, [{"name": "factory-verify", "conclusion": "SUCCESS"}])]
+    assert statuses(f.through_decide())[-1] == ("ci", "failed")
+    pushed = [r["head"] for r, _ in log_lines(f) if r["kind"] == "push"][-1]
+    (f.repo / "NOTES.md").write_text("a local commit, never pushed\n")
+    git(f.repo, "add", "NOTES.md")
+    git(f.repo, "commit", "-q", "-m", "local only")
+    f.runner().run("LFS-1", restart_from="ci", stop_after="ci")
+    assert [(r["head"], r["passed"]) for r, _ in log_lines(f) if r["kind"] == "ci"] == [(pushed, False), (pushed, True)]
+    assert [c[2] for c in f.github.named("pr_checks_wait")] == [pushed, pushed]
+
+
+def test_a_ci_wait_that_times_out_waits_without_a_ci_or_end_line(f):
+    """A wait that times out has no CI verdict: the ci stage waits, and the next run waits again and logs the result."""
+    f.route = {"lane": "test", "work_type": "chore", "load_graph": False, "abstained": False}
+    queued = {"name": "factory-verify", "status": "QUEUED", "conclusion": ""}
+    f.github.checks = [(None, [queued]), (True, [{"name": "factory-verify", "conclusion": "SUCCESS"}])]
+    item = f.runner().run("LFS-1", issue=1)
+    assert statuses(item)[-1] == ("ci", "waiting") and "had not finished" in item.stage("ci").evidence
+    assert not [r for r, _ in log_lines(f) if r["kind"] in ("ci", "end")]
+    item = f.runner().run("LFS-1")
+    assert statuses(item)[-1] == ("smoke", "passed")
+    assert [r["passed"] for r, _ in log_lines(f) if r["kind"] == "ci"] == [True]
+    assert [r["outcome"] for r, _ in log_lines(f) if r["kind"] == "end"] == ["delivered"]
+
+
+def test_a_merged_item_whose_deploy_fails_ends_delivered(f):
+    f.route = {"lane": "test", "work_type": "chore", "load_graph": False, "abstained": False}
+    f.config.deploy.command = f'"{posix(sys.executable)}" -c "import sys; sys.exit(3)"'
+    item = f.runner().run("LFS-1", issue=1)
+    assert statuses(item)[-2:] == [("merge", "passed"), ("deploy", "failed")]
+    assert [r["outcome"] for r, _ in log_lines(f) if r["kind"] == "end"] == ["delivered"]
+
+
+# ---------------------------------------------------------------- agent lines the mission gate accepts
+def test_a_call_with_no_copilot_usage_is_logged_as_an_unmetered_call(f):
+    """Claude Code reports no Copilot events, token kinds or premium requests, so its calls cannot be counted the
+    way the factory log counts them: each is a failed (unmetered) call with its reason, never a line with null
+    counts that the mission gate would refuse."""
+    f.route = {"lane": "test", "work_type": "chore", "load_graph": False, "abstained": False}
+    f.runner().run("LFS-1", issue=1, stop_after="implement")
+    calls = [r for r, _ in log_lines(f) if r["kind"] == "agent"]
+    assert [r["role"] for r in calls] == ["plan_test", "implement_test"]
+    for r in calls:
+        assert r["error"] and r["events"] is None and r["events_sha256"] is None
+        assert all(r[k] is None for k in ("tokens", "premium_requests", "model", "copilot_cli"))
+
+
+def copilot_reply(events, error=None):
+    """An engine.run that answers with these Copilot events, as CopilotEngine.run builds its result."""
+    def run(prompt, cwd, allowed_tools, max_turns, timeout):
+        result = parse_events(events.splitlines())
+        result.text, result.events = "done\nRESULT: done", events
+        if error:
+            result.ok, result.error = False, error
+        return result
+    return run
+
+
+def test_a_copilot_call_that_ends_without_its_result_event_is_a_failed_call(f):
+    """Copilot exited non-zero after a usage checkpoint but before its result event: the premium requests are
+    unknown, so the call is failed (unmetered) with its events kept, not a counted call with a null."""
+    events = "".join(line + "\n" for line in COPILOT_EVENTS.splitlines() if '"type": "result"' not in line)
+    assert "premiumRequests" not in events and "usage_checkpoint" in events
+    f.engine.run = copilot_reply(events, error="copilot process exit code 1")
+    item = f.runner().run("LFS-1", issue=1)
+    assert statuses(item)[-1] == ("plan", "failed")
+    (call,) = [r for r, _ in log_lines(f) if r["kind"] == "agent"]
+    assert call["error"] == "copilot process exit code 1"
+    assert all(call[k] is None for k in ("tokens", "premium_requests", "model", "copilot_cli"))
+    assert sha((f.repo / call["events"]).read_bytes()) == call["events_sha256"]
+
+
+def test_a_copilot_call_that_failed_after_its_result_event_keeps_its_counts(f):
+    f.engine.run = copilot_reply(COPILOT_EVENTS.replace('"exitCode": 0', '"exitCode": 1'))
+    f.runner().run("LFS-1", issue=1)
+    (call,) = [r for r, _ in log_lines(f) if r["kind"] == "agent"]
+    assert "error" not in call and call["detail"] == "copilot exit code 1"
+    assert call["tokens"] == {"input": 3, "cache_read": 11117, "cache_write": 9696, "output": 5}
+    assert call["premium_requests"] == 1

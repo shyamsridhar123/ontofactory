@@ -121,8 +121,21 @@ def test_pr_create_and_pr_view(fake_gh):
     assert fake.calls[1] == ["gh", "pr", "view", url, "--json", github.PR_FIELDS, "--repo", REPO]
 
 
-def rollup(*checks):
-    return ok(json.dumps({"statusCheckRollup": list(checks)}))
+def rollup(*checks, head=None):
+    return ok(json.dumps({"statusCheckRollup": list(checks), **({"headRefOid": head} if head else {})}))
+
+
+def test_pr_checks_wait_waits_until_the_pr_head_is_the_pushed_head(fake_gh, monkeypatch):
+    """Right after a push GitHub can still show the previous head with its finished checks: those are not the new
+    head's CI, so the wait goes on until the PR's head is the one the factory pushed."""
+    old, new = "a" * 40, "b" * 40
+    passed = {"__typename": "CheckRun", "name": "Server", "status": "COMPLETED", "conclusion": "SUCCESS"}
+    failed = {"__typename": "CheckRun", "name": "Server", "status": "COMPLETED", "conclusion": "FAILURE"}
+    fake_gh(rollup(passed, head=old), rollup(failed, head=new))
+    sleeps = []
+    monkeypatch.setattr(github, "sleep", sleeps.append)
+    assert GitHub(REPO).pr_checks_wait("3", timeout_s=600, poll_s=15, head=new) == (False, [failed])
+    assert sleeps == [15] and "headRefOid" in github.PR_FIELDS.split(",")
 
 
 def test_pr_checks_wait_polls_until_every_check_has_a_conclusion(fake_gh, monkeypatch):
@@ -152,15 +165,15 @@ def test_pr_checks_wait_reports_a_failed_check_once_all_have_concluded(fake_gh, 
 
 def test_pr_checks_wait_never_reads_factory_statuses_as_green_ci(fake_gh, monkeypatch):
     """The factory's own statuses (ontofactory/log/<item>, ontofactory/check) and the mission gate's anchor
-    (mission-gate/red) are records, not CI: alone they keep the wait going until it times out as not
-    passed, and a failing one fails nothing."""
+    (mission-gate/red) are records, not CI: alone they keep the wait going until it times out with no verdict,
+    and a failing one fails nothing."""
     log = {"__typename": "StatusContext", "context": "ontofactory/log/LFS-1", "state": "SUCCESS"}
     red = {"__typename": "StatusContext", "context": "mission-gate/red", "state": "SUCCESS"}
     fake_gh(rollup(log, red), rollup(log, red))
     clock = iter([0, 10, 700])
     monkeypatch.setattr(github, "monotonic", lambda: next(clock))
     monkeypatch.setattr(github, "sleep", lambda s: None)
-    assert GitHub(REPO).pr_checks_wait("3", timeout_s=600, poll_s=15) == (False, [])
+    assert GitHub(REPO).pr_checks_wait("3", timeout_s=600, poll_s=15) == (None, [])
 
     check = {"__typename": "StatusContext", "context": "ontofactory/check", "state": "FAILURE"}
     server = {"__typename": "CheckRun", "name": "Server", "status": "COMPLETED", "conclusion": "SUCCESS"}
@@ -188,20 +201,21 @@ def test_status_posts_a_commit_status_through_the_rest_api(fake_gh):
                            "-f", "context=ontofactory/log/LFS-1", "-f", f"description={digest}"]]
 
 
-def test_pr_checks_wait_times_out_on_pending_checks(fake_gh, monkeypatch):
+def test_pr_checks_wait_times_out_on_pending_checks_with_no_verdict(fake_gh, monkeypatch):
+    """A wait that ran out of time says nothing about CI: None, not a failed round."""
     running = {"name": "Server", "status": "QUEUED", "conclusion": ""}
     fake_gh(rollup(running), rollup(running))
     clock = iter([0, 10, 700])
     monkeypatch.setattr(github, "monotonic", lambda: next(clock))
     monkeypatch.setattr(github, "sleep", lambda s: None)
-    assert GitHub(REPO).pr_checks_wait("3", timeout_s=600, poll_s=15) == (False, [running])
+    assert GitHub(REPO).pr_checks_wait("3", timeout_s=600, poll_s=15) == (None, [running])
 
 
 def test_pr_checks_wait_never_reads_a_pr_without_checks_as_green(fake_gh, monkeypatch):
     fake_gh(rollup())
     clock = iter([0, 700])
     monkeypatch.setattr(github, "monotonic", lambda: next(clock))
-    assert GitHub(REPO).pr_checks_wait("3", timeout_s=600, poll_s=15) == (False, [])
+    assert GitHub(REPO).pr_checks_wait("3", timeout_s=600, poll_s=15) == (None, [])
 
 
 def test_pr_merge_flags(fake_gh):

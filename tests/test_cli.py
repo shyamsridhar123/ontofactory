@@ -472,6 +472,22 @@ def test_run_stops_a_human_lane_item_after_route_and_metrics_count_it(factory, c
     assert report["experiments"] == {"brief_vs_random_concepts_control": "not run"}
 
 
+def test_run_lane_logs_who_sent_the_item_on_and_for_how_long(factory, capsys):
+    """A real person's lane decision is logged as person-kind with their minutes, not as the simulated approver."""
+    repo, _, github, state = factory
+    state["lane"] = "human"
+    assert cli(capsys, "run", "LFS-1", "--issue", ISSUE, "--repo", repo)[0] == 0
+    code, out, err = cli(capsys, "run", "LFS-1", "--lane", "test", "--by", "Dana", "--approver-kind", "person",
+                         "--active-minutes", "7.5", "--repo", repo)
+    assert code in (0, 1), out + err  # the item goes on from plan; the fake implement agent changes nothing
+    lines = [json.loads(x) for x in (repo / "factory-runs" / "attempts.jsonl").read_text(encoding="utf-8").splitlines()]
+    (lane,) = [r for r in lines if r["kind"] == "human"]
+    assert (lane["action"], lane["approver_kind"], lane["active_minutes"], lane["by"]) == ("lane", "person", 7.5, "Dana")
+    with pytest.raises(SystemExit) as exit_:
+        main(["run", "LFS-1", "--approver-kind", "boss", "--repo", str(repo)])
+    assert exit_.value.code == 2 and "invalid choice" in capsys.readouterr().err
+
+
 def test_run_needs_an_item_or_an_incident(tmp_path, capsys):
     code, _, err = cli(capsys, "run", "--repo", tmp_path)
     assert code == 2 and "--incident" in err

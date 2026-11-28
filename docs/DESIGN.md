@@ -14,8 +14,9 @@ These come from the user's own measurements (TokenMaster, ATV-FDE) and the resea
    (Express: grep 15/15, graphify arm +78.8% cost; Django multi-hop: -72% input tokens, confounded
    with a prompt nudge). So the router decides per work item whether to load graph context.
 2. A compact brief built from the code graph reached the prompt and cut tokens 15.3%
-   (pre-registered, 96 sessions). So the ontology feeds a short brief into the plan, implement and
-   review prompts (the fix prompt has no slot for it yet).
+   (pre-registered, 96 sessions). So the ontology feeds a short brief into the plan, implement,
+   review and fix prompts (fix.md has no slot for it, so the runner appends it to the fix prompt as
+   a section of its own; the fix prompt gets no impact list).
 3. Stateless per-turn routing made unneeded mid-session changes and failed certification.
    So routing runs once per work item at stage boundaries and the decision is stored.
 4. ATV-FDE v1: 776 green tests while the ontology never reached the prompt and actions never ran.
@@ -233,41 +234,64 @@ Stage names, in order: `intake, route, plan, decide, implement, verify, pr, ci, 
 
 lifecycle.json keeps one record per stage, and a restart drops the later records. The factory log
 keeps every attempt: one JSON line per stage attempt, route decision, agent call, human action
-(card answers, lane assignment, approval), push, CI round and end of an item, in the format
+(card answers, lane assignment, override, approval), push, CI round and end of an item, in the format
 `gates/MISSION.md` fixes under "Factory log". Each line carries `seq`, the sha256 of the line
 before it (`prev`), the ontofactory commit that wrote it and the commit its status goes on (the
 route base until the item pushes, then the pushed head). The runner writes a line wherever it
-changes lifecycle.json, refuses to run from an ontofactory checkout with uncommitted changes, and
-refuses to append to a log whose chain is broken. It also refuses an item that pushed to
-`factory/<item>` before it had a line, because GitHub keeps those pushes and the log cannot.
+changes lifecycle.json, and `attempts.append` refuses, before writing, any line the mission gate's
+log reader would refuse. A runner pins the ontofactory commit it starts from: it refuses to start
+from a checkout with uncommitted changes or one whose HEAD moved after the process imported the
+runner, and it stops appending once the checkout moves. It refuses to append to a log whose chain is
+broken, and it refuses an item that pushed to `factory/<item>` before it had a line, because GitHub
+keeps those pushes and the log cannot. An item routed before the log began has no route line naming
+its issue, so it gets no lane label and no resume until it restarts from intake. Restarting a
+human-lane item from intake or route is a person sending it on, so an `override` human line comes
+before the new route; a re-route that would put a planned item in the human lane fails, because the
+log could never show a person's lane before that item's first plan.
 Before the next stage starts it posts each line's sha256 as an `ontofactory/log/<item>` commit
-status; a commit GitHub lacks goes to `refs/ontofactory/<item>/<sha>` first. Route lines carry
-the issue text as the router read it, the probabilities and the router's provenance (training
-digest, feature and rule versions, thresholds, a digest of the question wording, labels and
-concept hits). Agent lines carry Copilot's token counts, premium requests, model and CLI version,
-the raw events kept under `factory-runs/events/` with their sha256, and digests of the prompt
-templates and of the brief the agent got. The log, its anchor mark (`attempts.anchored`) and the
-events stay out of commits. `pr_checks_wait` ignores `ontofactory/` and `mission-gate/` statuses
-and waits for an Actions check run, so the factory's own statuses never read as green CI.
+status; a commit GitHub lacks goes to `refs/ontofactory/<item>/<sha>` first. A stage appends all of
+its agent lines before it posts their statuses, so a status GitHub refuses costs no line; the next
+run posts every missing status before its first stage. Route lines carry the issue text as the
+router read it, the probabilities and the router's provenance (training digest, feature and rule
+versions, thresholds, a digest of the question wording, labels and concept hits), the sha256 of the
+ontology the router read and the directory digest of the untracked `.ontofactory/upstream/` snapshot
+(`upstream_sha256`). The runner routes exactly as replay recomputes the line (`replay.route_at`): at
+the base the line names, over the ontology and the `[router]` config of the base's tree, never the
+working tree, with the local model trained in the process (`policy.fresh_model`), never the
+user-level model cache. Once a route line recorded a snapshot digest, no item routes against another
+snapshot, and an agent stage that changes the snapshot fails. Agent lines carry Copilot's token
+counts, premium requests, model and CLI version, the raw events kept under `factory-runs/events/`
+with their sha256, and digests of the prompt templates and of the brief the agent got. A call whose
+engine reported less than all of that (a timeout, a start failure, a Copilot call that ended before
+its result event, any Claude Code call) is a failed, unmetered call with its error. The log, its
+anchor mark (`attempts.anchored`) and the events stay out of commits. `pr_checks_wait` ignores
+`ontofactory/` and `mission-gate/` statuses, waits for an Actions check run and for the PR head to
+be the head of the item's last push line, which is the head the ci line names; a wait that times out
+leaves the ci stage waiting with no ci line. An item that merged ends `delivered` even when deploy
+or smoke fails after the merge.
 
 `ontofactory replay --repo R --record LOG --item ID --at COMMIT`, run from a checkout of COMMIT,
 recomputes the item's decision lines that COMMIT wrote and prints `<seq> match` or `<seq> MISMATCH
 <detail>` per line; it exits 0 only when every line matches. Its inputs are the line itself (the issue
-text, labels and thresholds the router read, the base and head), git objects in R, read with
-`git archive` into a temporary directory, and R's untracked `.ontofactory/upstream/` snapshot, read in
-place. It never consults GitHub, leaves R's working tree as it was, and reads the config of the line's
-commit, never the working tree's. A route line is rebuilt the way the runner's default router builds
-it (ontology at the base, `concepts_for_text`, the local model) and matches when the lane, its
-`lane_source` and the probabilities to 4 decimals agree; a check line matches when the verdict and
-`rule_version` agree. This commit has no `ontofactory check`, so it recomputes only an empty diff,
-where B1, B2, B3, R-COPY, R-MONEY and R-ACCESS pass, and reports every other check line, a line from
-the `md` backend and any other rule as MISMATCH. `--lean` prints `<seq> <verdict>` of the lean
-factory instead: `policy.keyword_lane` for a route line, `pass` for a check line and `none` for any
-other rule. `--graph FILE` and `--ontology FILE` recompute with those files in place of the code graph
-or the ontology replay builds and print `<seq> <verdict> graph=<sha256> ontology=<sha256>`, the
-digests of the files used (`none` when there is no code graph). The process that trains the local
-model routes with the weights its cache keeps, so a later process that loads the cache, replay
-included, gets the same probabilities.
+text and labels the router read, the base and head), git objects in R, read with `git archive` into a
+temporary directory, and R's untracked `.ontofactory/upstream/` snapshot, read in place. It never
+consults GitHub, leaves R's working tree as it was, and reads the config of the line's commit, never
+the working tree's. A route line is recomputed with `route_at`, as the runner decided it, under the
+thresholds of the base's config, and matches when the lane, its `lane_source` and the probabilities to
+4 decimals agree and so do the snapshot digest (compared first, so a changed snapshot is named as the
+cause), the thresholds, the training digest, FEATURE_VERSION, the question wording's digest and the
+rule version. The ontology digest is recorded, not compared, so a byte difference that changes no
+concept hit (a build warning that names the checkout's path, say) cannot fail a matching decision. A
+check line matches when the verdict and `rule_version` agree. This
+commit has no `ontofactory check`, so it recomputes only an empty diff, where B1, B2, B3, R-COPY,
+R-MONEY and R-ACCESS pass, and reports every other check line, a line from the `md` backend and any
+other rule as MISMATCH. `--lean` prints `<seq> <verdict>` of the lean factory instead:
+`policy.keyword_lane` for a route line, `pass` for a check line and `none` for any other rule.
+`--graph FILE` and `--ontology FILE` recompute with those files in place of the code graph or the
+ontology replay builds and print `<seq> <verdict> graph=<sha256> ontology=<sha256>`, the digests of the
+files used (`none` when there is no code graph), or `<seq> ERROR <reason>` with exit 1 for a line they
+cannot recompute. Replay builds the code graph with pyast, never graphify, and writes code-graph refs
+relative to the graph root, so one commit's ontology saves to the same bytes in any checkout.
 
 ## Sandbox contract (larkspur-erp)
 

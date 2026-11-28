@@ -62,6 +62,13 @@ def parser() -> argparse.ArgumentParser:
         p.set_defaults(func=func)
         return p
 
+    def person(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--approver-kind", choices=("person", "simulated", "agent"),
+                       help="who acted in this run, as the factory log records it (default: simulated when "
+                            "[approval] approver is set, else person)")
+        p.add_argument("--active-minutes", type=float, default=0.0, metavar="MIN",
+                       help="that person's minutes on it, for the log (default 0)")
+
     p = command("index", cmd_index, "build the code graph of [ontology] graph_paths (graphify, else pyast)")
     p.add_argument("--backend", choices=("auto", "graphify", "pyast"), default="auto")
 
@@ -81,6 +88,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("item", help="work item id, e.g. LFS-1")
     p.add_argument("--issue", help="GitHub issue number or URL (needed the first time)")
     p.add_argument("--replan", action="store_true", help="run the plan stage again, e.g. after cards were answered")
+    person(p)
 
     p = command("prove", cmd_prove, "check specs/<item>: verification, mutation check, trusted-boundary tests")
     p.add_argument("items", nargs="*", metavar="item")
@@ -109,6 +117,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--lane", choices=("proof", "test"),
                    help="a person sends an item the router handed to the human lane on to this lane")
     p.add_argument("--by", help="who decided the --lane (default: [approval] approver)")
+    person(p)
 
     p = command("metrics", cmd_metrics, "summarize factory-runs/lifecycle.json")
     p.add_argument("--router", action="store_true", help="also evaluate the local router on the held-out set")
@@ -233,7 +242,8 @@ def _runner(repo: Path, config):
 
 def cmd_plan(args, repo: Path, config) -> int:
     runner = _runner(repo, config)
-    item = runner.run(args.item, issue=args.issue, restart_from="plan" if args.replan else None, stop_after="plan")
+    item = runner.run(args.item, issue=args.issue, restart_from="plan" if args.replan else None, stop_after="plan",
+                      **_who(args))
     _print_item(item)
     spec_dir = repo / config.pdd.specs_dir / args.item
     if (spec_dir / "intent.md").is_file():
@@ -247,15 +257,17 @@ def cmd_run(args, repo: Path, config) -> int:
     if bool(args.item) == bool(args.incident):
         raise CliError("give either an item id or --incident TITLE")
     runner = _runner(repo, config)
+    who = _who(args)
     if args.lane:
         by = args.by or config.approval.approver
         if not (args.item and by):
             raise CliError("--lane needs an item id and a person: --by NAME or [approval] approver")
-        runner.assign_lane(args.item, args.lane, by=by)
+        runner.assign_lane(args.item, args.lane, by=by, **who)
+        who = {}  # the person's minutes went on the lane line; the run that follows adds none
     if args.incident:
-        item = runner.run(runner.observe_incident(args.incident, args.body, args.suspects).id)
+        item = runner.run(runner.observe_incident(args.incident, args.body, args.suspects).id, **who)
     else:
-        item = runner.run(args.item, issue=args.issue, restart_from=args.restart_from)
+        item = runner.run(args.item, issue=args.issue, restart_from=args.restart_from, **who)
     _print_item(item)
     todo = runner.pending(item)
     if todo:
@@ -267,6 +279,11 @@ def cmd_run(args, repo: Path, config) -> int:
     else:
         print("next: nothing; every stage passed")
     return _status(item)
+
+
+def _who(args) -> dict:
+    """approver_kind and active_minutes for the runner, as --approver-kind and --active-minutes give them."""
+    return {"approver_kind": args.approver_kind, "active_minutes": args.active_minutes}
 
 
 def _print_item(item) -> None:
