@@ -1,4 +1,4 @@
-"""Read Frappe metadata: DocType JSON, custom_field fixtures, hooks.py doc_events, controller naming.
+"""Read Frappe metadata: DocType JSON, custom fields, hooks.py doc_events, controller naming.
 
 Readers return plain dicts and never import app code. build.py turns them into ontology nodes.
 """
@@ -15,6 +15,10 @@ DISPLAY_FIELDTYPES = frozenset({
     "Section Break", "Column Break", "Tab Break", "HTML", "Button", "Image", "Fold", "Heading",
 })
 TABLE_FIELDTYPES = frozenset({"Table", "Table MultiSelect"})
+# Field properties that decide copy (Duplicate, Amend), edit after submit, field-level access and derived values.
+# A field keeps each one its definition states, an explicit 0 included, and no other.
+FIELD_FLAGS = ("no_copy", "allow_on_submit", "reqd", "read_only", "permlevel", "set_only_once", "fetch_from",
+               "default", "unique")
 
 
 def scrub(name: str) -> str:
@@ -48,6 +52,7 @@ def _field(raw: dict, doctype: str) -> dict:
         "label": raw.get("label") or "",
         "fieldtype": raw.get("fieldtype") or "",
         "options": raw.get("options") or "",
+        **{k: raw[k] for k in FIELD_FLAGS if k in raw and (raw[k] is None or isinstance(raw[k], (str, int, float)))},
     }
 
 
@@ -94,6 +99,47 @@ def custom_field_files(source: Path) -> list[Path]:
     if source.is_file():
         return []
     return sorted(p for p in source.rglob("fixtures/custom_field.json") if "__pycache__" not in p.parts)
+
+
+def read_custom_field_calls(path: Path) -> dict:
+    """{"fields": [...], "warnings": [...]} from the create_custom_fields({...}) calls in a .py file, read with ast.
+
+    The first argument (or custom_fields=) must be a dict literal whose keys are a DocType or a tuple of them and
+    whose values are a field dict or a list of them, all literals; an entry or a call that is not is skipped with a
+    warning. Each field dict carries `line`, the line of its call, and the fieldtype create_custom_field defaults to
+    (Data). Raises SyntaxError or ValueError when the file does not parse.
+    """
+    data = Path(path).read_bytes()
+    if b"create_custom_fields" not in data:
+        return {"fields": [], "warnings": []}
+    calls = sorted((n for n in ast.walk(ast.parse(data)) if isinstance(n, ast.Call)
+                    and getattr(n.func, "id", getattr(n.func, "attr", None)) == "create_custom_fields"),
+                   key=lambda n: (n.lineno, n.col_offset))
+    fields: list[dict] = []
+    warnings: list[str] = []
+    for call in calls:
+        arg = call.args[0] if call.args else next((k.value for k in call.keywords if k.arg == "custom_fields"), None)
+        if not isinstance(arg, ast.Dict):
+            warnings.append(f"line {call.lineno}: create_custom_fields argument is not a dict literal; skipped")
+            continue
+        for key, value in zip(arg.keys, arg.values):
+            doctypes = _strings(_literal(key)) if key else []
+            rows = _literal(value)
+            rows = [rows] if isinstance(rows, dict) else rows if isinstance(rows, (list, tuple)) else None
+            if not doctypes or rows is None:
+                shown = ast.unparse(key) if key else f"**{ast.unparse(value)}"
+                warnings.append(f"line {(key or value).lineno}: create_custom_fields entry {shown} is not a literal; "
+                                "skipped")
+                continue
+            fields += [_field({**row, "fieldtype": row.get("fieldtype") or "Data"}, doctype) | {"line": call.lineno}
+                       for doctype in doctypes for row in rows if _usable(row)]
+    return {"fields": fields, "warnings": warnings}
+
+
+def _usable(row: object) -> bool:
+    """A value field whose name, label, type and options are text, as DocType JSON gives them."""
+    return isinstance(row, dict) and _is_value_field(row) and all(
+        isinstance(row.get(k), (str, type(None))) for k in ("fieldname", "label", "fieldtype", "options"))
 
 
 def read_hooks(path: Path) -> dict:

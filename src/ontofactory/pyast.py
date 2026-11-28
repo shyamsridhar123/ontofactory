@@ -6,12 +6,18 @@ function-level imports, self/cls methods (inherited ones too, across the facts g
 and super(). Calls on computed callees such as x[0]() or f()() are not recorded. Nested defs are
 not symbols of their own: a nested function's calls and field access count toward the function
 that encloses it, and classes nested in a class body are skipped.
+
+Field access is tracked on parameters and on child-row loop variables: `for row in doc.items` (or a
+comprehension over doc.get("items"), either with `or <default>`) makes row a row of doc's items table.
+Each call records which of those names it passes as an argument, so a caller that knows doc's DocType can
+follow it into the helper.
 """
 
 from __future__ import annotations
 
 import ast
 import os
+from collections import Counter
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -30,6 +36,7 @@ class Call:
     line: int
     target: str | None = None  # best-effort dotted name of the callee
     inferred: bool = False  # callee assumed to live on a base class outside the indexed facts
+    passes: dict[int | str, str] = field(default_factory=dict)  # argument position or keyword -> name passed
 
 
 @dataclass
@@ -50,8 +57,10 @@ class FunctionFacts:
     end_lineno: int
     self_param: str | None = None  # first parameter of a method that is not a staticmethod
     calls: list[Call] = field(default_factory=list)
-    reads: dict[str, set[str]] = field(default_factory=dict)  # parameter -> attributes read
-    writes: dict[str, set[str]] = field(default_factory=dict)  # parameter -> attributes written
+    reads: dict[str, set[str]] = field(default_factory=dict)  # parameter or row variable -> attributes read
+    writes: dict[str, set[str]] = field(default_factory=dict)  # parameter or row variable -> attributes written
+    positional: int = 0  # how many of params take positional arguments
+    rows: dict[str, tuple[str, str]] = field(default_factory=dict)  # row variable -> (name it iterates, table)
 
     @property
     def name(self) -> str:
@@ -130,14 +139,14 @@ def index_package(root_dir: str | Path, package: str) -> list[ModuleFacts]:
 
 
 def field_access(function_facts: FunctionFacts, param_name: str) -> tuple[set[str], set[str]]:
-    """(reads, writes): attribute names read and written on one parameter.
+    """(reads, writes): attribute names read and written on one parameter or child-row variable.
 
     Covers param.x loads, stores, deletes and augmented assignments, plus the Frappe accessors
     param.get("x") (read) and param.set/db_set/append("x", ...) (write). Method calls such as
-    param.save() are not field access. Raises ValueError when param_name is not a parameter.
+    param.save() are not field access. Raises ValueError when param_name is neither.
     """
     if param_name not in function_facts.reads:
-        raise ValueError(f"{param_name!r} is not a parameter of {function_facts.qualname}")
+        raise ValueError(f"{param_name!r} is not a parameter or row variable of {function_facts.qualname}")
     return set(function_facts.reads[param_name]), set(function_facts.writes[param_name])
 
 
@@ -256,12 +265,14 @@ def _function(
                 facts.imports.append(imp)
                 if imp.alias:
                     local[imp.alias] = bound
+    rows = _rows(body, params)
+    tracked = {*params, *rows}
     calls = [
-        Call(expr, n.lineno, _resolve(expr, local))
+        Call(expr, n.lineno, _resolve(expr, local), passes=_passes(n, tracked))
         for n in body
         if isinstance(n, ast.Call) and (expr := _dotted(n.func))
     ]
-    reads, writes = _param_access(body, params)
+    reads, writes = _param_access(body, [*params, *rows])
     return FunctionFacts(
         qualname=f"{cls or facts.name}.{node.name}",
         module=facts.name,
@@ -273,6 +284,8 @@ def _function(
         calls=calls,
         reads=reads,
         writes=writes,
+        positional=len(args.posonlyargs) + len(args.args),
+        rows=rows,
     )
 
 
@@ -322,6 +335,51 @@ def _lookup(
         else:
             stack.extend(reversed(entry[0]))
     return (f"{outside}.{name}", True) if outside else None
+
+
+def _rows(body: list[ast.AST], params: list[str]) -> dict[str, tuple[str, str]]:
+    """{loop variable: (name, table)} for loops and comprehensions over name.table or name.get("table"), either
+    with `or <default>`, where name is a parameter or another row variable. A name that is a parameter, is bound any
+    other way or iterates two tables is left out, so its access never lands on the wrong DocType."""
+    loops = [(n.target.id, _table(n.iter)) for n in body
+             if isinstance(n, (ast.For, ast.AsyncFor, ast.comprehension)) and isinstance(n.target, ast.Name)]
+    bound = Counter(n.id for n in body if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load))
+    looped = Counter(name for name, _ in loops)
+    tables: dict[str, set] = {}
+    for name, table in loops:
+        tables.setdefault(name, set()).add(table)
+    found = {name: next(iter(t)) for name, t in tables.items()
+             if len(t) == 1 and None not in t and name not in params and bound[name] == looped[name]}
+    rows: dict[str, tuple[str, str]] = {}
+    while grown := {n: t for n, t in found.items() if n not in rows and (t[0] in params or t[0] in rows)}:
+        rows |= grown
+    return rows
+
+
+def _table(node: ast.AST) -> tuple[str, str] | None:
+    """(name, table) when node is name.table or name.get("table", ...), optionally followed by `or <default>`."""
+    if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or):
+        node = node.values[0]
+    if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+        return node.value.id, node.attr
+    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in _READ_CALLS
+            and isinstance(node.func.value, ast.Name) and node.args and isinstance(node.args[0], ast.Constant)
+            and isinstance(node.args[0].value, str)):
+        return node.func.value.id, node.args[0].value
+    return None
+
+
+def _passes(call: ast.Call, tracked: set[str]) -> dict[int | str, str]:
+    """{argument position or keyword: name} for each argument that is a tracked name as is. Positions after a
+    *starred argument are unknown, so they are left out."""
+    found: dict[int | str, str] = {}
+    for i, arg in enumerate(call.args):
+        if isinstance(arg, ast.Starred):
+            break
+        if isinstance(arg, ast.Name) and arg.id in tracked:
+            found[i] = arg.id
+    return found | {kw.arg: kw.value.id for kw in call.keywords
+                    if kw.arg and isinstance(kw.value, ast.Name) and kw.value.id in tracked}
 
 
 def _param_access(body: list[ast.AST], params: list[str]) -> tuple[dict[str, set[str]], dict[str, set[str]]]:

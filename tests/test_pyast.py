@@ -91,6 +91,63 @@ def test_field_access_edge_cases(tmp_path):
     assert field_access(handler, "row") == (set(), {"qty"})
 
 
+def test_child_row_loops_bind_their_variable_to_the_table_they_iterate(tmp_path):
+    """`for row in doc.items` makes row a row of doc's items table, so the build can map row.qty to the child
+    DocType's field (gates/MISSION.md, phase 2). A name bound any other way stays untyped."""
+    write(
+        tmp_path,
+        "h.py",
+        """
+        def handler(doc, method=None):
+            for row in doc.items:
+                row.amount = row.qty * row.rate
+            total = sum(line.amount for line in doc.get("items") or ())
+            for tax in doc.taxes or []:
+                for split in tax.splits:
+                    split.share = tax.get("rate")
+            for item in doc.items:
+                item.qty
+            for item in doc.packed_items:
+                item.qty
+            for method in doc.items:
+                method.rate
+            for number in range(3):
+                number.real
+            seen = [row for row in doc.items]
+            row = None
+        """,
+    )
+    handler = parse_file(tmp_path / "h.py", "h").functions[0]
+    assert handler.rows == {"line": ("doc", "items"), "split": ("tax", "splits"), "tax": ("doc", "taxes")}
+    assert field_access(handler, "line") == ({"amount"}, set())
+    assert field_access(handler, "tax") == ({"rate", "splits"}, set())
+    assert field_access(handler, "split") == (set(), {"share"})
+    assert field_access(handler, "doc")[0] == {"items", "packed_items", "taxes"}
+    assert field_access(handler, "method") == ({"rate"}, set())  # a parameter keeps its own access only
+
+
+def test_calls_record_the_parameter_or_row_each_argument_passes(tmp_path):
+    write(
+        tmp_path,
+        "h.py",
+        """
+        def handler(doc, method=None):
+            helper(doc)
+            for row in doc.items:
+                price(doc, line=row, rate=row.rate)
+            audit(doc.name, *method, doc)
+            other(method, **doc)
+
+        def helper(order, /, extra=None, *rest, row=None, **options):
+            pass
+        """,
+    )
+    handler, helper = parse_file(tmp_path / "h.py", "h").functions
+    assert {c.expr: c.passes for c in handler.calls} == {
+        "helper": {0: "doc"}, "price": {0: "doc", "line": "row"}, "audit": {}, "other": {0: "method"}}
+    assert (helper.params, helper.positional) == (["order", "extra", "rest", "row", "options"], 2)
+
+
 def test_index_package_names_modules_classes_and_methods(facts):
     assert [m.name for m in facts] == [
         "lfs",

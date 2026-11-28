@@ -137,6 +137,14 @@ Incident opens WorkItem         Incident suspects PullRequest
 Id scheme: `cls:key`, e.g. `DocType:Sales Order`, `Field:Sales Order.additional_discount_percentage`,
 `Symbol:larkspur.policy.discount.required_approval`, `Requirement:LFS-1.R2`, `Contract:LFS-1.C3`.
 
+Field props: `doctype`, `fieldname`, `fieldtype`, `options` when set, `custom` for a custom field, and each of
+`no_copy`, `allow_on_submit`, `reqd`, `read_only`, `permlevel`, `set_only_once`, `fetch_from`, `default` and
+`unique` that the definition states, an explicit 0 included, so a rule can tell a stated 0 from a default.
+Custom fields come from `fixtures/custom_field.json` and from literal `create_custom_fields` calls under
+`code_paths`. `readsField` and `writesField` come from attribute access (and `get`, `set`, `db_set`,
+`append` with a literal name) on a hook handler's doc, on the child rows it loops over (`for row in doc.items`
+reads the child DocType through the Table field's options) and in the module functions either is passed to.
+
 Status rule (the NVIDIA Auto Ontology rule): an edge proposed by an LLM or by name matching starts
 `proposed`; `build.py` promotes it to `confirmed` only when a deterministic check passes (the field
 exists in DocType metadata, the handler resolves to a symbol in the AST, the test exists and ran);

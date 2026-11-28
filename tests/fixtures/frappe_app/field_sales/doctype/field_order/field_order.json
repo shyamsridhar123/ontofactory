@@ -5,16 +5,19 @@
  "is_submittable": 1,
  "fields": [
   {"fieldname": "customer", "fieldtype": "Link", "label": "Customer", "options": "Customer", "reqd": 1},
-  {"fieldname": "order_date", "fieldtype": "Date", "label": "Order Date"},
+  {"fieldname": "order_date", "fieldtype": "Date", "label": "Order Date", "default": "Today"},
   {"fieldname": "items_section", "fieldtype": "Section Break", "label": "Items"},
   {"fieldname": "items", "fieldtype": "Table", "label": "Items", "options": "Field Order Item"},
   {"fieldname": "column_break_1", "fieldtype": "Column Break"},
   {"fieldname": "discount_percent", "fieldtype": "Percent", "label": "Discount Percent"},
-  {"fieldname": "approved_by", "fieldtype": "Link", "label": "Approved By", "options": "User"},
-  {"fieldname": "grand_total", "fieldtype": "Currency", "label": "Grand Total", "options": "currency"},
+  {"fieldname": "approved_by", "fieldtype": "Link", "label": "Approved By", "options": "User", "permlevel": 1,
+   "read_only": 1, "no_copy": 1, "allow_on_submit": 1},
+  {"fieldname": "grand_total", "fieldtype": "Currency", "label": "Grand Total", "options": "currency", "read_only": 1,
+   "no_copy": 0},
   {"fieldname": "party_type", "fieldtype": "Link", "label": "Party Type", "options": "DocType"},
   {"fieldname": "party", "fieldtype": "Dynamic Link", "label": "Party", "options": "party_type"},
-  {"fieldname": "amended_from", "fieldtype": "Link", "label": "Amended From", "options": "Field Order", "read_only": 1}
+  {"fieldname": "amended_from", "fieldtype": "Link", "label": "Amended From", "options": "Field Order", "read_only": 1,
+   "no_copy": 1}
  ],
  "permissions": [
   {"role": "Field Sales User", "read": 1, "write": 1, "create": 1},

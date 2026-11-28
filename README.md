@@ -41,7 +41,7 @@ default_branch = "main"
 [ontology]
 doctype_sources = ["larkspur", ".ontofactory/upstream/erpnext", ".ontofactory/upstream/frappe-core"]
 modules = ["Selling", "Stock", "Setup", "Accounts", "Core", "Larkspur"]
-code_paths = ["larkspur"]   # read with pyast for handlers, controllers and spec targets
+code_paths = ["larkspur"]   # read with pyast for handlers, controllers, custom fields and spec targets
 graph_paths = ["larkspur"]  # indexed into the code graph
 
 [deploy]
@@ -98,7 +98,7 @@ Every command takes `--repo` (default: the current directory). Exit codes: 0 don
 ontofactory index --repo ../larkspur-erp
 ```
 
-`ontology build` builds the ontology (metadata, hooks, source, specs and the code graph) and saves `.ontofactory/ontology.json`; `ontology stats` and `ontology validate` read the saved file. On larkspur-erp the build has 6,741 nodes, 9,250 edges, no validation problems and 21 dropped edges, in 42 s with a cold disk cache.
+`ontology build` builds the ontology (metadata, hooks, source, specs and the code graph) and saves `.ontofactory/ontology.json`; `ontology stats` and `ontology validate` read the saved file. A Field node keeps each of `no_copy`, `allow_on_submit`, `reqd`, `read_only`, `permlevel`, `set_only_once`, `fetch_from`, `default` and `unique` that the field's definition states, an explicit 0 included. Custom fields come from `fixtures/custom_field.json` and from the literal `create_custom_fields` calls in the `.py` files under `code_paths`; a call whose fields are computed in code is skipped with a warning, as Larkspur's four discount approval fields are. Field access is read on a hook handler's doc, on the rows it loops over (`for row in doc.items` puts `row.qty` on the child DocType) and in each module-level function it passes doc or a row to, and an access is kept only when the DocType has the field. At larkspur-erp's seed commit the build has 7,022 nodes, 9,843 edges, no validation problems and 48 dropped edges, against 23 before: the two edges it dropped for `Sales Order.custom_order_source` are kept, and 27 accesses that helpers make to fields the loaded metadata lacks are new drops, 26 in ERPNext's Italian e-invoicing and Contact or Lead code and one read of `Sales Order Item.batch_no` in Larkspur (`../experiments/ontology-fields-1/ontology-fields-1.json`).
 
 ```bash
 ontofactory ontology build --repo ../larkspur-erp

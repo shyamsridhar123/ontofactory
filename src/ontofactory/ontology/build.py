@@ -1,12 +1,14 @@
 """Build the lifecycle ontology from Frappe metadata, hooks.py, Python source, the code graph and specs.
 
-Status rule (NVIDIA Auto Ontology, docs/DESIGN.md): facts read from DocType metadata are confirmed.
+Status rule (NVIDIA Auto Ontology, docs/DESIGN.md): facts read from DocType metadata are confirmed, and
+so are custom fields read from fixtures and from literal create_custom_fields calls in source.
 Edges that come from name matching (hooks.py dotted paths, the controller naming convention,
-attribute access on a handler's doc) or that the code graph only inferred (graphify INFERRED and
-AMBIGUOUS) start proposed; a deterministic check against the source promotes them to confirmed or
-drops them, and each drop lands in onto.report["dropped"] with its reason. Spec edges (refinedBy,
-constrains, guards, verifies) stay proposed until verification evidence exists: the receipt.json
-that verify writes next to a spec, when it was made for the spec as it is now.
+attribute access on a handler's doc, on the rows it loops over and in the helpers it passes them to)
+or that the code graph only inferred (graphify INFERRED and AMBIGUOUS) start proposed; a deterministic
+check against the source promotes them to confirmed or drops them, and each drop lands in
+onto.report["dropped"] with its reason. Spec edges (refinedBy, constrains, guards, verifies) stay
+proposed until verification evidence exists: the receipt.json that verify writes next to a spec,
+when it was made for the spec as it is now.
 Source is read with ontofactory.pyast and never imported.
 """
 
@@ -77,7 +79,8 @@ def build_ontology(config: object = None, *, root: str | Path | None = None,
 
     A directory source is scanned for <module>/doctype/<name>/<name>.json and
     fixtures/custom_field.json, its hooks.py doc_events are read, and it resolves handler paths for
-    its package, like every code path. A .json source loads that DocType only. `code_graph` is an
+    its package, like every code path. The .py files under each code path add the custom fields of
+    their literal create_custom_fields calls. A .json source loads that DocType only. `code_graph` is an
     ast_index.CodeGraph or an Ontology, merged first; a handler whose Symbol it confirms resolves
     even without source.
     """
@@ -85,8 +88,8 @@ def build_ontology(config: object = None, *, root: str | Path | None = None,
     sources = [_source(e, base) for e in _pick(doctype_sources, config, "doctype_sources")]
     modules = modules if modules is not None else _setting(config, "modules")
     specs = specs_dir if specs_dir is not None else _setting(config, "specs_dir")
-    code_roots = [(s.package, s.root) for s in sources if s.path.is_dir()]
-    code_roots += [(s.package, s.root) for s in (_source(p, base) for p in _pick(code_paths, config, "code_paths"))]
+    code = [_source(p, base) for p in _pick(code_paths, config, "code_paths")]
+    code_roots = [(s.package, s.root) for s in sources if s.path.is_dir()] + [(s.package, s.root) for s in code]
 
     onto = Ontology()
     if code_graph is not None:
@@ -94,7 +97,7 @@ def build_ontology(config: object = None, *, root: str | Path | None = None,
     build = _Build(onto, _Code(code_roots))
     build.code_edges()
     metas = build.doctypes(sources, modules)
-    build.custom_fields(sources)
+    build.custom_fields(sources, code)
     build.controllers(metas)
     build.hooks(sources)
     if specs:
@@ -200,6 +203,7 @@ def _settle(records: Iterable[dict], ok: bool) -> None:
 class _Build:
     def __init__(self, onto: Ontology, code: _Code) -> None:
         self.onto, self.code = onto, code
+        self.flowed: set[tuple] = set()  # (function, its typed names) whose field access doc_flow recorded
 
     def drop(self, src: str, rel: str, dst: str, reason: str, prov: dict) -> None:
         self.onto.report["dropped"].append({"src": src, "rel": rel, "dst": dst, "reason": reason, **prov})
@@ -274,7 +278,9 @@ class _Build:
                                        prov={**prov, "ref": f"{meta['ref']}#permissions"})
         return list(metas.values())
 
-    def custom_fields(self, sources: list[Source]) -> None:
+    def custom_fields(self, sources: list[Source], code: list[Source]) -> None:
+        """Custom fields from each source's fixtures/custom_field.json and from the literal create_custom_fields
+        calls in the .py files under each code path (an app's after_install and patches make them in code)."""
         for src in sources:
             for path in frappe.custom_field_files(src.path):
                 prov = {"source": "frappe.custom_field", "ref": src.ref(path)}
@@ -284,6 +290,19 @@ class _Build:
                     self.warn(f"{src.ref(path)}: unreadable custom_field fixture ({exc})")
                     continue
                 for field in fields:
+                    self.doctype(field["doctype"], prov)
+                    self.field(field, prov, custom=True)
+        for src in code:
+            for path in [src.path] if src.path.is_file() else pyast.python_files(src.path):
+                try:
+                    found = frappe.read_custom_field_calls(path)
+                except (SyntaxError, ValueError, RecursionError) as exc:
+                    self.warn(f"{src.ref(path)}: cannot parse ({exc})")
+                    continue
+                for warning in found["warnings"]:
+                    self.warn(f"{src.ref(path)}: {warning}")
+                for field in found["fields"]:
+                    prov = {"source": "frappe.create_custom_fields", "ref": f"{src.ref(path)}:{field['line']}"}
                     self.doctype(field["doctype"], prov)
                     self.field(field, prov, custom=True)
 
@@ -300,6 +319,7 @@ class _Build:
         props = {k: field[k] for k in ("doctype", "fieldname", "fieldtype")}
         props |= {"options": field["options"]} if field["options"] else {}
         props |= {"custom": True} if custom else {}
+        props |= {k: field[k] for k in frappe.FIELD_FLAGS if k in field}
         self.onto.add_node(fid, label=field["label"] or field["fieldname"], props=props, prov=here)
         self.onto.add_edge(f"DocType:{field['doctype']}", "hasField", fid, prov=here)
         target = field["options"].strip()
@@ -365,17 +385,52 @@ class _Build:
         self.symbol(sym, "function", module, f"{ref}:{fn.lineno}")
         self.onto.add_edge(sym, "handles", ev, prov=prov)
         if doctype != "*" and fn.params:
-            reads, writes = pyast.field_access(fn, fn.params[0])
-            self.field_access(sym, reads - DOCUMENT_ATTRS, writes - DOCUMENT_ATTRS, doctype,
-                              {"source": "ast", "ref": f"{ref}:{fn.lineno}"})
+            self.doc_flow(fn, ref, {fn.params[0]: doctype})
+
+    def doc_flow(self, fn: pyast.FunctionFacts, ref: str, doctypes: dict[str, str]) -> None:
+        """readsField / writesField for fn's access on the names whose DocType is known (doctypes: parameter ->
+        DocType; a handler's doc first), on the rows it loops over (the child DocType of the Table field), and in
+        each module-level function with source under the sources or code paths that it passes one of them to,
+        followed the same way. Each function and typing is followed once per build."""
+        key = (fn.qualname, tuple(sorted(doctypes.items())))
+        if key in self.flowed:
+            return
+        self.flowed.add(key)
+        typed = dict(doctypes)
+        for var, (owner, table) in fn.rows.items():  # a row variable comes after the name it iterates
+            child = self.child_doctype(typed[owner], table) if owner in typed else None
+            if child:
+                typed[var] = child
+        prov = {"source": "ast", "ref": f"{ref}:{fn.lineno}"}
+        for name, doctype in sorted(typed.items()):
+            reads, writes = pyast.field_access(fn, name)
+            self.field_access(f"Symbol:{fn.qualname}", reads - DOCUMENT_ATTRS, writes - DOCUMENT_ATTRS, doctype, prov)
+        for call in fn.calls:
+            passed = {k: typed[v] for k, v in call.passes.items() if v in typed}
+            callee = self.code.function(call.target) if passed and call.target else None
+            if callee is None or callee.cls is not None:
+                continue
+            params = {k if isinstance(k, str) else callee.params[k]: dt for k, dt in passed.items()
+                      if (isinstance(k, str) and k in callee.params) or (isinstance(k, int) and k < callee.positional)}
+            if params:
+                where = self.code.facts(callee.module)[1]
+                self.symbol(f"Symbol:{callee.qualname}", "function", callee.module, f"{where}:{callee.lineno}")
+                self.doc_flow(callee, where, params)
+
+    def child_doctype(self, doctype: str, table: str) -> str | None:
+        """The DocType of the rows in doctype's Table field `table`, when the metadata has that field."""
+        node = self.onto.nodes.get(f"Field:{doctype}.{table}")
+        props = node["props"] if node else {}
+        target = props.get("options", "").strip() if props.get("fieldtype") in frappe.TABLE_FIELDTYPES else ""
+        return target or None
 
     def in_code_graph(self, sym: str) -> bool:
         node = self.onto.nodes.get(sym)
         return node is not None and node["status"] in GOOD and not node["prov"].get("source", "").startswith("spec")
 
     def field_access(self, sym: str, reads: set[str], writes: set[str], doctype: str, prov: dict) -> None:
-        """readsField / writesField proposed from attribute access on the handler's doc parameter; kept
-        only when the field exists on the DocType the event targets (metadata or custom field)."""
+        """readsField / writesField proposed from attribute access on a name of DocType doctype (doc_flow); kept
+        only when the field exists on that DocType (metadata or custom field)."""
         stub = self.onto.nodes[f"DocType:{doctype}"]["props"].get("stub")
         for rel, names in (("readsField", reads), ("writesField", writes)):
             for name in sorted(names):

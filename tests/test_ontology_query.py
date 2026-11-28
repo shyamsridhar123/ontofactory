@@ -73,7 +73,7 @@ def test_concepts_for_empty_or_stopword_text(onto):
 def test_impact_of_the_policy_function_reaches_callers_doctypes_and_specs(onto):
     result = impact(onto, POLICY)
     assert result["callers"] == [H + "check_discount"]
-    assert result["doctypes"] == ["DocType:Field Order"]
+    assert result["doctypes"] == ["DocType:Field Order", "DocType:Field Order Item"]  # the caller loops over items
     assert "Field:Field Order.discount_percent" in result["fields"]
     assert result["contracts"] == ["Contract:FO-1.C1", "Contract:FO-1.C2", "Contract:FO-1.C9", "Contract:FO-1.P1"]
     assert result["requirements"] == ["Requirement:FO-1.R1", "Requirement:FO-1.R2"]
@@ -108,9 +108,9 @@ def test_impact_lists_the_nearest_first_by_hop_count_not_by_name():
 
 def test_impact_of_a_doctype_and_a_field(onto):
     result = impact(onto, "DocType:Field Order")
-    assert result["symbols"] == [
+    assert result["symbols"] == [  # the controller, the handlers and the helpers record_submit passes doc to
         "Symbol:frappe_app.field_sales.doctype.field_order.field_order.FieldOrder",
-        H + "check_discount", H + "record_submit"]
+        H + "check_discount", H + "line_amount", H + "record_submit", H + "total_rows"]
     assert result["contracts"] == []  # the handlers themselves carry no contract
     assert impact(onto, "Field:Field Order.approval_status")["symbols"] == [H + "check_discount", H + "record_submit"]
     with pytest.raises(KeyError):
@@ -168,6 +168,8 @@ def test_summary_is_json_ready_and_counts_the_drop_report(onto):
     s = summary(onto)
     assert json.loads(json.dumps(s)) == s
     assert s["problems"] == 0 and s["problem_examples"] == []
-    assert s["dropped_by_relation"] == {"handles": 2, "implements": 1, "on": 1, "readsField": 1, "refinedBy": 1}
-    assert s["dropped"] == 6 and s["warnings"] == 1
+    # record_submit sets a custom field made in install.py, which this build (no code paths) cannot see
+    assert s["dropped_by_relation"] == {"handles": 2, "implements": 1, "on": 1, "readsField": 2, "refinedBy": 1,
+                                        "writesField": 1}
+    assert s["dropped"] == 8 and s["warnings"] == 1
     assert s["classes"]["Requirement"] == 3 and s["relations"]["calls"] == 1

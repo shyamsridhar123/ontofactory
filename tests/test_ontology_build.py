@@ -2,16 +2,19 @@
 
 import os
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from ontofactory.ast_index import build_code_graph
-from ontofactory.ontology import Ontology, build_ontology, concepts_for_text, record_evidence
+from ontofactory.ontology import Ontology, build_ontology, concepts_for_text, impact, record_evidence
 from ontofactory.ontology.build import from_code_graph
 
 APP = Path(__file__).parent / "fixtures" / "frappe_app"
+SRC = Path(__file__).resolve().parents[1] / "src"
 # ERPNext v16.61.0 source (GPL, never vendored here): the sibling larkspur-erp extract, or the
 # sparse checkout CI makes (.github/workflows/ci.yml sets ONTOFACTORY_ERPNEXT_SRC).
 ERPNEXT = Path(os.environ.get("ONTOFACTORY_ERPNEXT_SRC")
@@ -81,15 +84,74 @@ def test_handlers_resolve_in_source_or_are_dropped_with_reasons(onto):
 
 def test_field_access_is_kept_only_for_fields_the_doctype_has(onto):
     def names(sym: str, rel: str) -> list[str]:
-        return [e["dst"].split(".", 1)[1] for e in onto.out(sym, rel)]
+        return [e["dst"].split(":", 1)[1] for e in onto.out(sym, rel)]
 
-    assert names(H + "check_discount", "readsField") == ["approved_by", "discount_percent", "items"]
-    assert names(H + "check_discount", "writesField") == ["approval_status"]  # a custom field counts
-    assert names(H + "record_submit", "writesField") == ["approval_status"]  # doc.set("approval_status", ...)
-    assert names(H + "check_item", "readsField") == ["qty"]
+    assert names(H + "check_discount", "readsField") == [
+        "Field Order Item.qty", "Field Order Item.rate",  # the rows of doc.items it loops over
+        "Field Order.approved_by", "Field Order.discount_percent", "Field Order.items"]
+    assert names(H + "check_discount", "writesField") == ["Field Order Item.amount", "Field Order.approval_status"]
+    assert names(H + "record_submit", "writesField") == ["Field Order.approval_status"]  # doc.set(...); a custom field
+    assert names(H + "check_item", "readsField") == ["Field Order Item.qty"]
     assert dropped(onto)[(H + "check_discount", "readsField", "Field:Field Order.legacy_discount_flag")] == \
         "'Field Order' has no field 'legacy_discount_flag'"
     assert not any(d["dst"].endswith((".flags", ".name", ".save")) for d in onto.report["dropped"])
+
+
+def test_field_nodes_keep_the_flags_their_metadata_states(onto):
+    """R-COPY, R-MONEY and R-ACCESS read copy, submit-edit and field-level access semantics from Field nodes
+    (gates/MISSION.md, phase 2)."""
+    assert onto.get("Field:Field Order.approved_by")["props"] == {
+        "doctype": "Field Order", "fieldname": "approved_by", "fieldtype": "Link", "options": "User", "permlevel": 1,
+        "read_only": 1, "no_copy": 1, "allow_on_submit": 1}
+    assert onto.get("Field:Field Order.grand_total")["props"]["no_copy"] == 0  # stated, so kept
+    assert onto.get("Field:Field Order.order_date")["props"]["default"] == "Today"
+    assert "no_copy" not in onto.get("Field:Field Order.discount_percent")["props"]
+
+
+def test_custom_fields_made_in_code_end_the_false_drops_on_the_fields_a_handler_uses():
+    """Larkspur makes Sales Order.custom_order_source in after_install code, so the build dropped both true edges
+    of the handler that sets it (gates/MISSION.md, phase 2). Custom fields now also come from literal
+    create_custom_fields calls under the code paths."""
+    gone = dropped(build_ontology(doctype_sources=[APP]))
+    for rel in ("readsField", "writesField"):
+        assert gone[(H + "record_submit", rel, "Field:Field Order.order_source")] == \
+            "'Field Order' has no field 'order_source'"
+    onto = build_ontology(doctype_sources=[APP], code_paths=[APP])
+    assert onto.validate() == []
+    source = onto.get("Field:Field Order.order_source")
+    assert source["props"] == {"doctype": "Field Order", "fieldname": "order_source", "fieldtype": "Select",
+                               "options": "\nPhone\nEmail", "custom": True, "no_copy": 1, "allow_on_submit": 0,
+                               "reqd": 0, "default": None}
+    assert (source["status"], source["prov"]) == (
+        "confirmed", {"source": "frappe.create_custom_fields", "ref": "frappe_app/install.py:7#order_source"})
+    for rel in ("readsField", "writesField"):
+        assert edge(onto, H + "record_submit", rel, "Field:Field Order.order_source")["status"] == "confirmed"
+    assert not any(d["dst"] == "Field:Field Order.order_source" for d in onto.report["dropped"])
+    assert onto.get("Field:Field Order.source_section") is None  # layout only
+    assert ("DocType:Customer", "hasField", "Field:Customer.region") in onto.edges  # a tuple of DocTypes
+    assert onto.get("Field:Field Order.region")["props"]["fieldtype"] == "Data"
+    assert "frappe_app/install.py: line 32: create_custom_fields entry 'Field Order' is not a literal; skipped" \
+        in onto.report["warnings"]
+
+
+def test_field_access_follows_doc_into_helpers_and_child_row_loops():
+    """Larkspur's discount handler passes doc to helpers and loops over its rows, so impact() of a Sales Order
+    Item field reached no symbol (gates/MISSION.md, phase 2)."""
+    onto = build_ontology(doctype_sources=[APP], code_graph=build_code_graph([APP], backend="pyast"))
+    assert onto.validate() == []
+
+    def fields(sym: str, rel: str) -> list[str]:
+        return [e["dst"] for e in onto.out(H + sym, rel)]
+
+    assert fields("total_rows", "writesField") == ["Field:Field Order.grand_total"]  # doc passed to a helper
+    assert fields("line_amount", "readsField") == [  # a row of doc.items passed on with doc
+        "Field:Field Order Item.qty", "Field:Field Order Item.rate", "Field:Field Order.discount_percent"]
+    assert edge(onto, H + "line_amount", "readsField", "Field:Field Order Item.rate")["prov"] == {
+        "source": "ast", "ref": "frappe_app/handlers.py:48"}
+    assert onto.get(H + "line_amount")["prov"] == {"source": "ast", "ref": "frappe_app/handlers.py:48"}
+    assert impact(onto, "Field:Field Order Item.rate")["symbols"] == [
+        H + "check_discount", H + "line_amount", H + "total_rows", H + "record_submit"]
+    assert fields("required_approval", "readsField") == []  # it gets doc.discount_percent, not doc
 
 
 def test_controller_convention_confirms_or_drops(onto):
@@ -220,17 +282,23 @@ def test_real_code_graph_links_the_handler_to_the_policy_it_calls():
 
 
 def test_code_graph_refs_do_not_name_the_checkout_so_one_commit_builds_the_same_bytes_anywhere(tmp_path):
-    """Replay rebuilds an ontology in a temporary checkout, and route lines record its sha256: a ref that named
-    the checkout's own path would differ in every copy."""
+    """Replay rebuilds an ontology in a temporary checkout and in its own process, and route lines record its
+    sha256: a ref that named the checkout's own path, or an order that followed the process's string hash seed,
+    would differ in every copy."""
+    build = ("import sys; from pathlib import Path; from ontofactory.ast_index import build_code_graph; "
+             "from ontofactory.ontology import build_ontology; app = Path(sys.argv[1]); "
+             "build_ontology(doctype_sources=[app], code_paths=[app], specs_dir=app / 'specs', "
+             "code_graph=build_code_graph([app], 'pyast')).save(sys.argv[2])")
     saved = []
-    for where in ("one", "two"):
+    for where, seed in (("one", "1"), ("two", "2")):
         app = shutil.copytree(APP, tmp_path / where / "frappe_app")
-        graph = build_code_graph([app], "pyast")
-        onto = build_ontology(doctype_sources=[app], specs_dir=app / "specs", code_graph=graph)
-        assert onto.get("Module:frappe_app.handlers")["prov"]["ref"] == "frappe_app/handlers.py:1"
-        onto.save(tmp_path / f"{where}.json")
+        subprocess.run([sys.executable, "-c", build, str(app), str(tmp_path / f"{where}.json")], check=True,
+                       env={**os.environ, "PYTHONHASHSEED": seed, "PYTHONPATH": str(SRC)})
         saved.append((tmp_path / f"{where}.json").read_bytes())
     assert saved[0] == saved[1] and tmp_path.as_posix().encode() not in saved[0]
+    onto = Ontology.load(tmp_path / "one.json")
+    assert onto.get("Module:frappe_app.handlers")["prov"]["ref"] == "frappe_app/handlers.py:1"
+    assert onto.get("Field:Field Order.order_source") and onto.out(H + "line_amount", "readsField")
 
 
 def test_inferred_code_graph_edges_are_confirmed_against_source_or_dropped():
