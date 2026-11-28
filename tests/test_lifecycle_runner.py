@@ -14,7 +14,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from ontofactory.config import from_dict
+from ontofactory.cli import main as cli_main
+from ontofactory.config import from_dict, load_config
 from ontofactory.engine.copilot import parse_events
 from ontofactory.lifecycle import runner as runner_mod
 from ontofactory.lifecycle.model import STAGES, Item, Run, Stage, load, save
@@ -1278,3 +1279,110 @@ def test_an_item_that_pushed_before_the_log_began_is_refused(f):
     f.route = {"lane": "human", "work_type": "question", "load_graph": False, "abstained": False}
     f.runner().run("LFS-2", issue=2)  # an item with no earlier push is logged as usual
     assert {rec["item"] for rec, _ in log_lines(f)} == {"LFS-2"}
+
+
+# ---------------------------------------------------------------- replay (gates/MISSION.md, "Commands")
+CLI = "import sys; from ontofactory.cli import main; sys.exit(main(sys.argv[1:]))"  # as the mission gate runs it
+SRC = Path(__file__).resolve().parents[1] / "src"
+FRAPPE_APP = Path(__file__).parent / "fixtures" / "frappe_app"
+EMPTY_GRAPH = {"backend": "pyast", "backend_version": "empty", "paths": [], "nodes": [], "edges": [], "notes": []}
+EMPTY_ONTOLOGY = {"version": 1, "report": {"dropped": [], "warnings": []}, "nodes": [], "edges": []}
+
+
+def routed(f, monkeypatch, tmp_path, issue=None):
+    """LFS-1 routed as the default runner routes it: the real local router (its model cached in tmp) over
+    the ontology built from the repo, here a small Frappe app with sales roles and a Percent field, and a
+    pyast code graph. Returns its route line and a copy of the log in a directory of its own."""
+    if issue:
+        f.github.issues[ISSUE] = issue  # (title, body)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "router-cache"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "router-cache"))
+    shutil.copytree(FRAPPE_APP, f.repo / "frappe_app")
+    (f.repo / ".ontofactory" / "config.toml").write_text(
+        '[project]\ngithub = "o/r"\n\n[ontology]\ndoctype_sources = ["frappe_app"]\ngraph_paths = ["frappe_app"]\n\n'
+        '[tools]\ngraphify = "no/graphify.exe"\n')  # pyast, wherever graphify is installed
+    git(f.repo, "add", "-A")
+    git(f.repo, "commit", "-q", "-m", "a Frappe app")
+    git(f.repo, "push", "-q", "origin", "main")
+    config = load_config(f.repo)
+    Runner(f.repo, config, f.engine, f.github, _default_router(config), None, f.prover, f.clock,
+           prompts_dir=f.prompts).run("LFS-1", issue=1, stop_after="route")
+    route, = [rec for rec, _ in log_lines(f) if rec["kind"] == "decision"]
+    record = tmp_path / "record" / "attempts.jsonl"
+    record.parent.mkdir()
+    shutil.copyfile(f.repo / "factory-runs" / "attempts.jsonl", record)
+    return route, record
+
+
+def replay_process(f, record, *extra, cwd):
+    env = {**os.environ, "PYTHONPATH": str(SRC), "PYTHONDONTWRITEBYTECODE": "1"}
+    return subprocess.run([sys.executable, "-c", CLI, "replay", "--repo", str(f.repo), "--record", str(record),
+                           "--item", "LFS-1", "--at", COMMIT, *extra], cwd=cwd, env=env, capture_output=True,
+                          text=True, encoding="utf-8")
+
+
+def rechained(record, seq, **changes):
+    """The log with one line changed and the chain recomputed, as the mission gate's controls make it."""
+    out, prev = [], "0" * 64
+    for data in record.read_bytes().splitlines():
+        rec = json.loads(data)
+        rec = dict(rec, prev=prev, **(changes if rec["seq"] == seq else {}))
+        out.append(json.dumps(rec, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        prev = sha(out[-1])
+    record.write_bytes(b"\n".join(out) + b"\n")
+
+
+def test_a_route_line_replays_to_match_in_a_fresh_process_and_leaves_the_repo_as_it_was(f, monkeypatch, tmp_path):
+    route, record = routed(f, monkeypatch, tmp_path)
+    assert route["backend"] == "local" and route["concepts"]  # the ontology reached the router
+    tree = ("status", "--porcelain=v1", "--ignored", "--untracked-files=all")
+    before = git(f.repo, *tree), git(f.repo, "rev-parse", "HEAD")
+    r = replay_process(f, record, cwd=tmp_path)
+    assert (r.returncode, r.stdout) == (0, f"{route['seq']} match\n"), r.stderr
+    assert (git(f.repo, *tree), git(f.repo, "rev-parse", "HEAD")) == before
+
+
+@pytest.mark.parametrize("field", ["probabilities", "verdict", "lane_source"])
+def test_a_forged_probability_verdict_or_lane_source_gives_mismatch(f, monkeypatch, tmp_path, capsys, field):
+    route, record = routed(f, monkeypatch, tmp_path)
+    lane = route["probabilities"]["lane"]
+    forged = {"probabilities": {**route["probabilities"], "lane": {**lane, "proof": round(lane["proof"] + 0.0001, 4)}},
+              "verdict": {"proof": "test", "test": "human", "human": "proof"}[route["verdict"]],
+              "lane_source": "keyword"}[field]
+    rechained(record, route["seq"], **{field: forged})
+    capsys.readouterr()
+    code = cli_main(["replay", "--repo", str(f.repo), "--record", str(record), "--item", "LFS-1", "--at", COMMIT])
+    out = capsys.readouterr().out
+    assert code == 1 and out.startswith(f"{route['seq']} MISMATCH ") and out.count("\n") == 1, out
+    assert ("lane.proof" if field == "probabilities" else field) in out
+
+
+def test_replay_lean_gives_the_keyword_lane(f, monkeypatch, tmp_path):
+    """A price typo names a money word, so the keyword rule says proof where the router says test."""
+    route, record = routed(f, monkeypatch, tmp_path, ("Typo in the Price label", "The order form says Pirce."))
+    assert route["verdict"] == "test"
+    r = replay_process(f, record, "--lean", cwd=tmp_path)
+    assert (r.returncode, r.stdout) == (0, f"{route['seq']} proof\n"), r.stderr
+
+
+def test_replay_graph_and_ontology_print_the_digests_of_the_inputs_they_used(f, monkeypatch, tmp_path):
+    route, record = routed(f, monkeypatch, tmp_path)
+    given = {"graph": tmp_path / "graph.json", "ontology": tmp_path / "ontology.json"}
+    given["graph"].write_text(json.dumps(EMPTY_GRAPH), encoding="utf-8")  # as the mission gate writes them
+    given["ontology"].write_text(json.dumps(EMPTY_ONTOLOGY), encoding="utf-8")
+    for name, path in given.items():
+        r = replay_process(f, record, f"--{name}", str(path), cwd=tmp_path)
+        assert r.returncode == 0, r.stderr
+        (line,) = r.stdout.splitlines()
+        seq, verdict, *digests = line.split()
+        assert seq == str(route["seq"]) and verdict in ("proof", "test", "human")
+        found = dict(d.split("=", 1) for d in digests)
+        assert set(found) == {"graph", "ontology"} and found[name] == sha(path.read_bytes())
+        other = found["ontology" if name == "graph" else "graph"]
+        assert len(other) == 64 and other not in {sha(p.read_bytes()) for p in given.values()}  # one it built
+
+    from ontofactory.lifecycle.replay import Inputs, recompute  # the empty ontology takes the concepts away
+
+    assert recompute(route, Inputs(f.repo, tmp_path / "built"))["probabilities"] == route["probabilities"]
+    emptied = recompute(route, Inputs(f.repo, tmp_path / "emptied", ontology=given["ontology"]))
+    assert emptied["probabilities"] != route["probabilities"]

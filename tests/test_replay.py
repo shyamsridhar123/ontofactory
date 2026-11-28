@@ -1,0 +1,76 @@
+"""ontofactory replay on hand-written logs (gates/MISSION.md, "Commands"): which lines it answers, check
+lines before `ontofactory check` exists, and records it refuses. Route lines replay in the runner's tests,
+where the runner writes them."""
+
+import json
+
+from ontofactory.cli import main
+from ontofactory.lifecycle import attempts
+
+AT = "1" * 40  # the ontofactory commit that wrote the lines
+BASE, HEAD = "b" * 40, "c" * 40
+EMPTY_DIFF_RULES = ("B1", "B2", "B3", "R-COPY", "R-MONEY", "R-ACCESS")  # an empty diff never fires these
+EMPTY_GRAPH = {"backend": "pyast", "backend_version": "empty", "paths": [], "nodes": [], "edges": [], "notes": []}
+
+
+def write(log, *lines):
+    for fields in lines:
+        attempts.append(log, {"ts": "2026-11-28T09:00:00+00:00", "item": "T-1", "sha": BASE, "ontofactory_commit": AT,
+                              **fields})
+    return log
+
+
+def check(rule, verdict="pass", head=BASE, rule_version=1, **extra):
+    return {"kind": "decision", "rule": rule, "verdict": verdict, "acted": False, "rule_version": rule_version,
+            "base": BASE, "head": head, **extra}
+
+
+def replay(tmp_path, log, *extra):
+    return main(["replay", "--repo", str(tmp_path), "--record", str(log), "--item", "T-1", "--at", AT, *extra])
+
+
+def test_check_lines_on_an_empty_diff_pass_and_lines_it_cannot_recompute_are_mismatch(tmp_path, capsys):
+    """No `ontofactory check` exists at this commit, so the only check verdict replay can recompute is
+    pass for a rule over changed code when there is no change (head equal to base)."""
+    log = write(tmp_path / "attempts.jsonl", *(check(rule) for rule in EMPTY_DIFF_RULES),
+                check("B1", verdict="fail"),  # a forged verdict
+                check("B2", rule_version=2),  # a rule version this commit does not have
+                check("R-COPY", head=HEAD),  # a real diff
+                check("R-GUARD"),  # fires on an empty input, so an empty diff says nothing
+                check("router-downgrade", verdict="test"))
+    assert replay(tmp_path, log) == 1
+    out = capsys.readouterr().out.splitlines()
+    assert out[:6] == [f"{n} match" for n in range(1, 7)]
+    assert [line.split()[:2] for line in out[6:]] == [[str(n), "MISMATCH"] for n in range(7, 12)]
+    assert "verdict pass (recorded fail)" in out[6] and "rule_version 1 (recorded 2)" in out[7]
+
+    assert replay(tmp_path, log, "--lean") == 0  # LEAN runs no checks: pass, and none for any other rule
+    assert capsys.readouterr().out.split() == [*(x for n in range(1, 11) for x in (str(n), "pass")), "11", "none"]
+
+
+def test_replay_answers_only_the_items_decision_lines_that_commit_wrote(tmp_path, capsys):
+    log = write(tmp_path / "attempts.jsonl", {"kind": "stage", "stage": "route", "status": "passed"},
+                check("B1"), {**check("B2"), "item": "T-2"}, {**check("B3"), "ontofactory_commit": "2" * 40},
+                check("R-MONEY"))
+    assert replay(tmp_path, log) == 0
+    assert capsys.readouterr().out.splitlines() == ["2 match", "5 match"]
+
+
+def test_a_missing_or_changed_record_and_mixed_modes_are_refused(tmp_path, capsys):
+    log = write(tmp_path / "attempts.jsonl", check("B1"), check("B2"))
+    assert replay(tmp_path, tmp_path / "nothing.jsonl") == 2
+    assert replay(tmp_path, log, "--lean", "--graph", str(log)) == 2
+    lines = log.read_bytes().split(b"\n")
+    lines[0] = json.dumps({**json.loads(lines[0]), "verdict": "fail"}, separators=(",", ":")).encode()
+    log.write_bytes(b"\n".join(lines))  # line 2's prev no longer matches
+    assert replay(tmp_path, log) == 2
+    assert capsys.readouterr().out == ""
+
+
+def test_a_line_naming_a_commit_that_is_not_a_sha_is_refused(tmp_path):
+    """The commit goes to git as an argument: an option in its place must never reach a command line."""
+    graph = tmp_path / "graph.json"
+    graph.write_text(json.dumps(EMPTY_GRAPH), encoding="utf-8")
+    log = write(tmp_path / "attempts.jsonl", check("B1", head="--output=x", base="--output=x"))
+    assert replay(tmp_path, log, "--graph", str(graph)) == 2
+    assert not (tmp_path / "x").exists()

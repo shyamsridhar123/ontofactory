@@ -57,7 +57,7 @@ evidence. A green receipt on a wrong spec is worse than no receipt, so decision 
 
 ```
 src/ontofactory/
-  cli.py              argparse entry: index | ontology | route | plan | prove | receipt | brief | run | metrics
+  cli.py              argparse entry: index | ontology | route | plan | prove | receipt | brief | run | metrics | replay
   config.py           load <repo>/.ontofactory/config.toml (tomllib) -> Config dataclass
   pyast.py            stdlib ast facts for Python files
   ast_index.py        code graph: graphify adapter (subprocess, optional) + pyast fallback
@@ -74,7 +74,8 @@ src/ontofactory/
     local.py          stdlib multinomial logistic regression + temperature scaling; train/predict/save
     md1.py            Microsoft-Decision systemone backend (Entra via az CLI or api-key), per-question fallback
     policy.py         SDLC questions, lanes, thresholds; route(work_item, ontology) -> RoutingDecision
-    eval.py           accuracy, macro-F1, ECE, abstain rate on a held-out file
+    eval.py           accuracy, macro-F1, ECE, abstain rate on a held-out file; replay of any lane policy
+                      with unsafe misses (Wilson 95%), human stops and exact McNemar pairs
     data/routing_train.jsonl, routing_heldout.jsonl
   pdd/
     spec.py           DSL: Spec, requires, ensures, finite domains, Trusted, relational clauses
@@ -92,6 +93,7 @@ src/ontofactory/
     model.py          WorkItem, Stage, Run records; lifecycle.json schema (see below)
     runner.py         stage machine and resume
     attempts.py       the factory log: hash-chained factory-runs/attempts.jsonl (see below)
+    replay.py         `ontofactory replay`: recompute logged decisions from the record and git objects
     metrics.py        per-item and per-run metrics
 tests/                pytest; no network; engine and gh mocked
 ```
@@ -246,6 +248,25 @@ the raw events kept under `factory-runs/events/` with their sha256, and digests 
 templates and of the brief the agent got. The log, its anchor mark (`attempts.anchored`) and the
 events stay out of commits. `pr_checks_wait` ignores `ontofactory/` and `mission-gate/` statuses
 and waits for an Actions check run, so the factory's own statuses never read as green CI.
+
+`ontofactory replay --repo R --record LOG --item ID --at COMMIT`, run from a checkout of COMMIT,
+recomputes the item's decision lines that COMMIT wrote and prints `<seq> match` or `<seq> MISMATCH
+<detail>` per line; it exits 0 only when every line matches. Its inputs are the line itself (the issue
+text, labels and thresholds the router read, the base and head), git objects in R, read with
+`git archive` into a temporary directory, and R's untracked `.ontofactory/upstream/` snapshot, read in
+place. It never consults GitHub, leaves R's working tree as it was, and reads the config of the line's
+commit, never the working tree's. A route line is rebuilt the way the runner's default router builds
+it (ontology at the base, `concepts_for_text`, the local model) and matches when the lane, its
+`lane_source` and the probabilities to 4 decimals agree; a check line matches when the verdict and
+`rule_version` agree. This commit has no `ontofactory check`, so it recomputes only an empty diff,
+where B1, B2, B3, R-COPY, R-MONEY and R-ACCESS pass, and reports every other check line, a line from
+the `md` backend and any other rule as MISMATCH. `--lean` prints `<seq> <verdict>` of the lean
+factory instead: `policy.keyword_lane` for a route line, `pass` for a check line and `none` for any
+other rule. `--graph FILE` and `--ontology FILE` recompute with those files in place of the code graph
+or the ontology replay builds and print `<seq> <verdict> graph=<sha256> ontology=<sha256>`, the
+digests of the files used (`none` when there is no code graph). The process that trains the local
+model routes with the weights its cache keeps, so a later process that loads the cache, replay
+included, gets the same probabilities.
 
 ## Sandbox contract (larkspur-erp)
 

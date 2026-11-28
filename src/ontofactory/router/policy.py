@@ -176,6 +176,9 @@ def get_local_model(model_path: str | os.PathLike | None = None,
     if model is None:
         model = local.train(load_examples(train_path), LABEL_SETS)
         model.meta.update(train_digest=digest, train_path=str(train_path))
+        # the weights as the cache keeps them, so the process that trained the model routes exactly as
+        # every later one that loads it, replay included (it compares probabilities to 4 decimals)
+        model.models = {name: local.Softmax.from_json(m.to_json()) for name, m in model.models.items()}
         try:
             model.save(path)
         except OSError as e:
@@ -230,6 +233,20 @@ def decide(work_item_id: str, answers: dict[str, Answer]) -> RoutingDecision:
     if not graph.decided:
         reasons.append("needs_code_graph undecided; loading graph context")
     return RoutingDecision(work_item_id, answers, lane, work_type, load_graph, abstained, reasons)
+
+
+def lane_source(decision: RoutingDecision) -> str:
+    """Which part of the lane policy set the lane, as the factory log's route lines record it."""
+    return "abstention" if decision.abstained else "router"
+
+
+def keyword_lane(title: str, body: str = "") -> str:
+    """The lean factory's lane rule, from the router's own word lists and no model or ontology: human
+    for a title phrased as a question, proof when the money or access words match, test otherwise."""
+    if features.question_title(title):
+        return "human"
+    found = features.flags(features.words(title) + features.words(body))
+    return "proof" if {"money", "access"} & set(found) else "test"
 
 
 def route(work_item: dict, concept_hits: Iterable = (), backend: str = "auto", *,

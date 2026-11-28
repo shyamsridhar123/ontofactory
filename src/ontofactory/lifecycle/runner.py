@@ -775,12 +775,14 @@ class Runner:
     def _route_line(self, item: Item, wi: WorkItem, decision: object) -> None:
         """The route decision with what replay needs: the issue text as the router read it (CRLF as LF,
         factory labels left out), the base, the probabilities and the router's provenance."""
+        from ontofactory.router.policy import lane_source
+
         r, prov = item.route, dict(getattr(decision, "provenance", None) or {})
         text = f"{wi.title}\n\n{wi.body}".replace("\r\n", "\n")
         backend = getattr(decision.answers.get("lane"), "backend", r["backend"])
         self._log(item, "decision", rule="route", verdict=r["lane"], acted=True,
                   rule_version=prov.pop("rule_version", None), issue=_number(wi.issue_url), base=self._base(item),
-                  backend={"md1": "md"}.get(backend, backend), lane_source="abstention" if r["abstained"] else "router",
+                  backend={"md1": "md"}.get(backend, backend), lane_source=lane_source(decision),
                   issue_text=text, issue_sha256=attempts.sha256(text), work_type=r["work_type"],
                   load_graph=r["load_graph"], abstained=r["abstained"], probabilities=r["probabilities"],
                   reasons=list(getattr(decision, "reasons", [])), **prov)
@@ -1235,12 +1237,13 @@ def _default_ontology(repo: Path, config: Config):
     return ontology_fn
 
 
-def repo_ontology(repo: Path, config: Config) -> tuple:
+def repo_ontology(repo: Path, config: Config, graph=None) -> tuple:
     """(ontology, code graph or None) of a configured repo: DocType metadata, hooks, source,
-    every spec under [pdd] specs_dir, and the code graph of [ontology] graph_paths."""
+    every spec under [pdd] specs_dir, and the code graph of [ontology] graph_paths, or `graph` in
+    its place (replay --graph)."""
     from ontofactory.ontology import build_ontology
 
-    graph = repo_code_graph(repo, config)
+    graph = graph if graph is not None else repo_code_graph(repo, config)
     return build_ontology(config, root=repo, specs_dir=repo / config.pdd.specs_dir, code_graph=graph), graph
 
 

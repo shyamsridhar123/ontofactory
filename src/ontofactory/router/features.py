@@ -90,6 +90,12 @@ def flags(ws: Iterable[str], concepts: Iterable[str] = ()) -> list[str]:
     return out
 
 
+def question_title(title: str) -> bool:
+    """A title phrased as a question: it has a question mark or starts with a question word."""
+    tw = words(title)
+    return "?" in title or bool(tw and tw[0] in QUESTION_OPENERS)
+
+
 def feature_names(title: str, body: str = "", labels: Iterable[str] = (),
                   concepts: Iterable[str] = ()) -> list[str]:
     concepts = list(concepts)
@@ -104,7 +110,7 @@ def feature_names(title: str, body: str = "", labels: Iterable[str] = (),
     hits = len(set(concepts))
     names.add(f"concepts:{hits if hits < 3 else '3+'}")
     names.update(f"flag:{f}" for f in flags(tw + bw, concepts))
-    if "?" in title or (tw and tw[0] in QUESTION_OPENERS):
+    if question_title(title):
         names.add("flag:question")
     return sorted(names)
 

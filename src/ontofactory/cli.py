@@ -1,6 +1,6 @@
 """ontofactory command line: one subcommand per factory step (docs/DESIGN.md).
 
-Every command takes --repo (default: the current directory) and reads
+Every command takes --repo (default: the current directory) and, except replay, reads
 <repo>/.ontofactory/config.toml through ontofactory.config. Component modules are imported
 inside the command that needs them, so --help never loads the router model or the pdd engine.
 Exit codes: 0 done, 1 the check failed (prove problems, validation problems, a failed stage),
@@ -38,7 +38,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     repo = Path(args.repo).resolve()
     try:
-        return args.func(args, repo, load_config(repo)) or 0
+        # replay reads the config of each line's own commit, never the working tree's
+        return args.func(args, repo, None if args.command == "replay" else load_config(repo)) or 0
     except (CliError, ConfigError, ValueError, FileNotFoundError) as exc:
         print(f"ontofactory {args.command}: {exc}", file=sys.stderr)
         return 2
@@ -111,6 +112,15 @@ def parser() -> argparse.ArgumentParser:
 
     p = command("metrics", cmd_metrics, "summarize factory-runs/lifecycle.json")
     p.add_argument("--router", action="store_true", help="also evaluate the local router on the held-out set")
+
+    p = command("replay", cmd_replay, "recompute an item's decision lines in the factory log from the recorded "
+                                      "inputs and git objects; prints <seq> match or <seq> MISMATCH per line")
+    p.add_argument("--record", required=True, help="the factory log: factory-runs/attempts.jsonl or a copy")
+    p.add_argument("--item", required=True, help="work item id")
+    p.add_argument("--at", required=True, metavar="COMMIT", help="replay the lines this ontofactory commit wrote")
+    p.add_argument("--lean", action="store_true", help="print the lean factory's verdict for each line instead")
+    p.add_argument("--graph", metavar="FILE", help="a saved code graph to use in place of the one replay builds")
+    p.add_argument("--ontology", metavar="FILE", help="a saved ontology to use in place of the one replay builds")
     return top
 
 
@@ -412,6 +422,18 @@ def cmd_metrics(args, repo: Path, config) -> int:
         out["router_heldout"] = evaluate(get_local_model(), HELDOUT_PATH, thresholds)
     print(json.dumps(out, indent=2))
     return 0
+
+
+def cmd_replay(args, repo: Path, config) -> int:
+    from .lifecycle.replay import replay
+
+    if args.lean and (args.graph or args.ontology):
+        raise CliError("--lean prints the lean factory's verdicts and takes no --graph or --ontology")
+    out, code = replay(repo, args.record, args.item, args.at, lean=args.lean, graph=args.graph,
+                       ontology=args.ontology)
+    for line in out:
+        print(line)
+    return code
 
 
 def _tally(values) -> str:

@@ -310,3 +310,25 @@ def test_route_trains_the_shipped_model_on_first_use_into_the_user_cache(tmp_pat
     cached = list((tmp_path / "ontofactory").glob("router-*.json"))
     assert len(cached) == 1 and d.backend == "local"
     assert local.LocalModel.load(cached[0]).meta["train_digest"] == policy.training_digest()
+
+
+def test_the_first_use_of_the_local_model_routes_exactly_as_its_cache_does(tmp_path, monkeypatch):
+    """replay compares probabilities to 4 decimals in a later process, which loads the cached model, so
+    the process that trained the model must already route with the weights the cache keeps."""
+    train_path = write_jsonl(tmp_path / "train.jsonl", tiny_rows())
+    model_path = tmp_path / "router.json"
+    first = policy.get_local_model(model_path, train_path).predict_proba(ITEM, ["DocType:Sales Invoice"])
+    monkeypatch.setattr(policy, "_MODELS", {})
+    assert policy.get_local_model(model_path, train_path).predict_proba(ITEM, ["DocType:Sales Invoice"]) == first
+
+
+@pytest.mark.parametrize("title, body, lane", [
+    ("Why can warehouse staff cancel paid invoices?", "", "human"),  # a question first, money words or not
+    ("How does the export work", "", "human"),
+    ("Approval before big discounts", "", "proof"),
+    ("Admins lose their session", "", "proof"),
+    ("Update the footer link", "The refund page link is broken.", "proof"),  # body words count too
+    ("Typo in the footer", "It says Copyrigth.", "test"),
+])
+def test_keyword_lane_is_human_for_a_question_proof_for_money_or_access_words_else_test(title, body, lane):
+    assert policy.keyword_lane(title, body) == lane

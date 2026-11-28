@@ -78,3 +78,32 @@ def test_main_prints_a_json_report(heldout, monkeypatch, capsys):
     monkeypatch.setattr(router_eval, "get_local_model", lambda: TableModel())
     assert router_eval.main([str(heldout)]) == 0
     assert json.loads(capsys.readouterr().out)["abstain_rate"] == 0.5
+
+
+def test_wilson_and_exact_mcnemar_known_values():
+    assert router_eval.wilson(0, 10) == [0.0, 0.2775] and router_eval.wilson(5, 10) == [0.2366, 0.7634]
+    assert router_eval.wilson(1, 1) == [0.2065, 1.0] and router_eval.wilson(0, 0) is None
+    assert router_eval.mcnemar(5, 0) == 0.0625 and router_eval.mcnemar(1, 9) == 0.0215
+    assert router_eval.mcnemar(3, 3) == 1.0 and router_eval.mcnemar(0, 0) == 1.0
+
+
+def test_replay_scores_any_lane_policy_on_the_same_examples(heldout):
+    """Two policies over CASES (labelled lanes proof, test, human, test): the table model's top lane, with
+    its probabilities, and a rule that always says test. Hand-computed expectations."""
+    def table(ex):
+        lanes = CASES[ex["title"]][1]["lane"]
+        return max(lanes, key=lanes.get), lanes
+
+    r = router_eval.replay({"table": table, "always-test": lambda ex: ("test", None)},
+                           router_eval.load_examples(heldout))
+    t, a = r["policies"]["table"], r["policies"]["always-test"]
+    assert r["n"] == 4 and t["lanes"] == {"e1": "proof", "e2": "test", "e3": "test", "e4": "test"}
+    assert (t["lane_accuracy"], a["lane_accuracy"]) == (0.75, 0.5)
+    assert t["unsafe_misses"] == {"count": 0, "of": 1, "rate": 0.0, "wilson95": [0.0, 0.7935]}
+    assert a["unsafe_misses"] == {"count": 1, "of": 1, "rate": 1.0, "wilson95": [0.2065, 1.0]}
+    assert (t["human_stops"], t["human_stop_rate"]) == (0, 0.0)
+    assert (t["macro_f1"], a["macro_f1"]) == (0.6, 0.2222)  # (1 + 0.8 + 0) / 3 and (0 + 2/3 + 0) / 3
+    # lane confidences 0.8, 0.9, 0.6, 0.95 with e3 wrong: (|1 - 0.8| + |2 - 1.85| + |0 - 0.6|) / 4
+    assert t["ece"] == 0.2375 and a["ece"] is None
+    assert t["confusion"]["human"] == {"proof": 0, "test": 1, "human": 0}
+    assert r["mcnemar"] == [{"a": "table", "b": "always-test", "only_a_right": 1, "only_b_right": 0, "p_exact": 1.0}]
