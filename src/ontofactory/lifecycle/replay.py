@@ -15,7 +15,12 @@ its live lane, the downgrade's verdict, and the same rule version. An agent-esca
 it records is a test-lane agent's NEEDS_PROOF, which moves the item to proof. A check line is recomputed with
 `ontofactory check` (lifecycle/check.py) on the base and head it names, in the lane the item's lines before it set
 (lane_of), and matches when the verdict and rule_version are the same; on an empty diff (head equal to base) only
-R-GUARD can fire. Every other line it cannot recompute is a MISMATCH, and under --graph or --ontology an ERROR.
+R-GUARD can fire. A fail-to-pass line matches when the tests it ran are the first of the tests base..commit adds or
+changes (read from git objects), it stopped at the first that failed on the base and passed on the branch or ran
+them all, and its verdict and the test it names follow from the outcomes it records; replay runs no test. A
+frozen-check line matches when the manifest, the check and its frozen version at the commit, read from git objects,
+give its digests and assertion floor, and its verdict follows from the floor and the reviewer reply it records.
+Every other line it cannot recompute is a MISMATCH, and under --graph or --ontology an ERROR.
 """
 
 from __future__ import annotations
@@ -84,11 +89,15 @@ def recompute(rec: dict, inputs: Inputs, route: dict | None = None, lane: str | 
     route line before rec, which a router-downgrade line is recomputed from; lane: the item's lane before rec, which a
     check line is recomputed in."""
     from .check import CHECK_RULE_VERSION, run
-    from .runner import DOWNGRADE, ESCALATION, ESCALATION_VERSION, NEEDS_PROOF
+    from .runner import DOWNGRADE, ESCALATION, ESCALATION_VERSION, FAIL_TO_PASS, FROZEN_CHECK, NEEDS_PROOF
 
     rule = rec.get("rule")
     if rule == "route":
         return _route(rec, inputs)
+    if rule == FAIL_TO_PASS:
+        return _fail_to_pass(rec, inputs)
+    if rule == FROZEN_CHECK:
+        return _frozen_check(rec, inputs)
     if rule == DOWNGRADE:
         if route is None or route.get("backend") != "local":
             return f"{DOWNGRADE}: no route line of the local backend before it"
@@ -110,6 +119,49 @@ def recompute(rec: dict, inputs: Inputs, route: dict | None = None, lane: str | 
             inputs.checks[key] = run(inputs, *key)
         return {"verdict": "fail" if inputs.checks[key][rule] else "pass", "rule_version": CHECK_RULE_VERSION}
     return f"this ontofactory commit cannot recompute rule {rule!r}"
+
+
+def _fail_to_pass(rec: dict, inputs: Inputs) -> dict | str:
+    """verify's search for a test that fails on the base and passes on the branch, from the tests base..commit adds or
+    changes and the outcomes the line records (replay runs no test)."""
+    from .integrity import changed_tests, first_fail_to_pass
+    from .runner import FAIL_TO_PASS, FAIL_TO_PASS_VERSION
+
+    tried = rec.get("tests")
+    if not (isinstance(tried, list) and all(isinstance(t, dict) for t in tried)):
+        return f"{FAIL_TO_PASS}: tests is not a list of runs"
+    candidates, ran = changed_tests(inputs.repo, rec.get("base"), rec.get("commit")), [t.get("test") for t in tried]
+    named = first_fail_to_pass(tried)
+    if ran != candidates[:len(ran)]:
+        return (f"{FAIL_TO_PASS}: it ran {ran}, which are not the first {len(ran)} of the tests base..commit adds or "
+                f"changes, {candidates}")
+    if named is None and len(ran) < len(candidates):
+        return f"{FAIL_TO_PASS}: it stopped before a test failed on the base and before it ran every test"
+    if named is not None and ran[-1] != named:
+        return f"{FAIL_TO_PASS}: it ran more tests after {named}, which already failed on the base"
+    return {"verdict": "pass" if named else "fail", "rule_version": FAIL_TO_PASS_VERSION, "named": named}
+
+
+def _frozen_check(rec: dict, inputs: Inputs) -> dict | str:
+    """A change to a check frozen with the spec: its digests and assertion floor from git objects at the commit
+    (integrity.frozen_check_edits, the spec dir named by that commit's config), and an accepted change only when the
+    floor holds and the reviewer reply the line records is SAME_STRENGTH."""
+    import tomllib
+
+    from ..config import from_dict
+    from .integrity import frozen_check_edits, show
+    from .runner import FROZEN_CHECK, FROZEN_CHECK_VERSION, SAME_STRENGTH
+
+    commit = rec.get("commit")
+    raw = show(inputs.repo, commit, ".ontofactory/config.toml")
+    config = from_dict(tomllib.loads(raw.decode("utf-8-sig")) if raw else {})
+    spec_rel = f"{config.pdd.specs_dir.strip('/')}/{rec.get('item')}"
+    edit = next((e for e in frozen_check_edits(inputs.repo, commit, spec_rel) if e["path"] == rec.get("path")), None)
+    if edit is None:
+        return f"{FROZEN_CHECK}: {rec.get('path')} is no frozen check of {spec_rel} that changed at {commit[:12]}"
+    accepted = not edit["floor"] and rec.get("result") == SAME_STRENGTH
+    return {"verdict": "pass" if accepted else "fail", "rule_version": FROZEN_CHECK_VERSION,
+            **{key: edit[key] for key in ("frozen_sha256", "sha256", "floor")}}
 
 
 def lane_of(lines: list[dict]) -> str | None:

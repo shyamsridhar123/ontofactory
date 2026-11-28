@@ -21,6 +21,18 @@ ontofactory/check commit status on the head. A rule in shadow mode (the default)
 found. A rule in block mode that fired acts: the first time in a verify it fails verify and the fix
 agent gets its findings; after that its line still says acted and the status is a failure.
 
+Verification fixes both pilot arms share (gates/MISSION.md, phase 2). Once the tests pass, verify needs
+a test that fails on the base and passes on the branch: it runs the tests the branch adds or changes
+(integrity.changed_tests) one at a time, at the head and then at the base with the branch's test files
+laid over it, names the first that fails there in the receipt, and logs the search as a fail-to-pass
+decision line; without one, the fix agent is told to write one. In the proof lane a separate agent call
+at plan writes the trusted-boundary tests and smoke scenarios the spec names, and specs/<id>/checks.json
+freezes their digests inside the spec hash decide records. At verify a frozen check that changed since
+is refused when it is weaker on its face (integrity.weaker) and otherwise goes to a separate reviewer
+agent, which can change nothing; a frozen-check decision line accepts the change only when the
+reviewer answers `RESULT: same strength`. prove_spec's receipt flags each requirement a decision card
+may have rewritten (pdd.intent.rewrites), for the issue author to accept.
+
 Agent stages are fenced. Issue text reaches a prompt only as quoted data. After each agent run
 the runner restores, and fails the stage on, any path that stage may not change: the planning
 agents may touch only specs/<id>/; implement and fix may touch nothing under specs/,
@@ -76,13 +88,15 @@ import tempfile
 from collections.abc import Iterable, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
-from pathlib import Path
-
-from ontofactory.lifecycle.integrity import integrity_problems
+from pathlib import Path, PurePosixPath
 
 from ..config import Config, load_config
 
 from . import attempts
+from .integrity import (
+    FROZEN_FILE, changed_tests, check_digest, diff, first_fail_to_pass, frozen_check_edits, frozen_manifest,
+    frozen_paths, integrity_problems, run_outcome, test_side,
+)
 from .metrics import add_engine_result, failed_call, item_metrics
 from .model import DONE, OBSERVE, STAGES, Item, Stage, WorkItem, load, route_record, save_items
 from .replay import Inputs, route_at, upstream_digest
@@ -110,8 +124,9 @@ PLAN_TOOLS = ["Read", "Grep", "Glob", "Edit", "Write", "Bash(python -m py_compil
 REVIEW_TOOLS = ["Read", "Grep", "Glob", "Edit"]
 CODE_TOOLS = ["Read", "Grep", "Glob", "Edit", "Write", "Bash(python -m pytest:*)", "Bash(pytest:*)",
               "Bash(python -m py_compile:*)"]
-PROMPT_TOOLS = {"plan": PLAN_TOOLS, "plan_test": PLAN_TOOLS, "review_intent": REVIEW_TOOLS,
-                "review_overpromise": REVIEW_TOOLS}
+PROMPT_TOOLS = {"plan": PLAN_TOOLS, "plan_test": PLAN_TOOLS, "plan_checks": PLAN_TOOLS,
+                "review_intent": REVIEW_TOOLS, "review_overpromise": REVIEW_TOOLS}
+CHECK_REVIEW_TOOLS = ["Read", "Grep", "Glob"]  # the check reviewer reads both versions and changes nothing
 PROTECTED = (".ontofactory/", ".claude/", ".github/", ".gitattributes", ".gitmodules")  # beside specs/ and the record
 NO_CONVENTIONS = f"No {CONVENTIONS_FILE.as_posix()} in this repository: follow the existing code and tests."
 PLAN_PROMPTS = ("plan", "review_intent", "review_overpromise")
@@ -122,6 +137,11 @@ IMPACT_MAX_TOKENS = 400  # the brief's budget too (brief.py), estimated as chara
 # decision lines the lane policy writes besides route lines (gates/MISSION.md, phase 2), each recomputed by replay
 DOWNGRADE = "router-downgrade"  # the router's lane below the keyword rule's: shadow only, acted false
 ESCALATION, ESCALATION_VERSION = "agent-escalation", 1  # a test-lane agent's NEEDS_PROOF moves the item to proof
+# verification fixes both pilot arms share (gates/MISSION.md, phase 2), each a decision line replay recomputes
+FAIL_TO_PASS, FAIL_TO_PASS_VERSION = "fail-to-pass", 1  # verify's test that fails on the base and passes on the branch
+FROZEN_CHECK, FROZEN_CHECK_VERSION = "frozen-check", 1  # a change to a check frozen with the spec, reviewed
+SAME_STRENGTH = "RESULT: same strength"  # the check reviewer's only reply that accepts a change
+NO_FAIL_TO_PASS = "no test the branch adds or changes fails on the base and passes on the branch"
 CHECK_CONTEXT = "ontofactory/check"  # the commit status that ends verify: what fired, a failure only when a rule acted
 D0_CARD = """## D0: Does this change alter money or access logic?
 
@@ -389,6 +409,8 @@ class Runner:
             text = cards_file.read_text(encoding="utf-8").rstrip("\n")
             cards_file.write_text(f"{text}\n\n{D0_CARD}", encoding="utf-8", newline="\n")
             note += "; added card D0, since the router abstained to the proof lane"
+        if lane == "proof" and (checks := self._write_checks(item, values)):
+            note += f"; the checks agent wrote {len(checks)} frozen check(s)"
         sha = self._commit(f"{item.id}: plan, intent and decision cards" if lane == "proof"
                            else f"{item.id}: plan (test lane)")
         self._refresh_view(item)  # implement and fix get a brief that knows this item's spec
@@ -397,9 +419,35 @@ class Runner:
             note += f"; emptied the answers and approvers agents wrote on {_cards(cleared)}"
         return "passed", f"{branch} commit {sha}; {lane} lane; brief {item.metrics['brief_tokens']} tokens; {said}{note}"
 
-    def _planning(self, item: Item, prompts: Sequence[str], values: dict) -> tuple[list, list[int]]:
+    def _write_checks(self, item: Item, values: dict) -> list[str]:
+        """The trusted-boundary tests and smoke scenarios the spec names (integrity.frozen_paths), written by an agent
+        call of their own, which may change those files and nothing else, before the spec is approved. Their digests go
+        to specs/<id>/checks.json, inside the spec hash decide freezes. A check on a path implement and fix may not
+        change, or outside the repository, is refused before any agent writes it. Returns the checks."""
+        spec_dir = self._spec_dir(item)
+        paths, manifest = frozen_paths(spec_dir), spec_dir / FROZEN_FILE
+        if not paths:
+            manifest.unlink(missing_ok=True)  # the runner alone writes it, and a replan may drop every check
+            return []
+        bad = [p for p in paths if p.startswith("/") or ":" in p or ".." in PurePosixPath(p).parts
+               or _under(p, self._code_rules(item)["forbidden"])]
+        if bad:
+            raise StageError(f"the spec names frozen checks at protected paths or outside the repository: "
+                             f"{', '.join(bad)}; a person moves them or changes [project] protected_paths")
+        self._planning(item, ("plan_checks",), {**values, "checks": "\n".join(f"- `{p}`" for p in paths)},
+                       allowed=paths, who="checks agent")
+        missing = [p for p in paths if not (self.repo / p).is_file()]
+        if missing:
+            raise StageError(f"the checks agent did not write {', '.join(missing)}")
+        digests = {p: check_digest((self.repo / p).read_bytes()) for p in paths}
+        manifest.write_text(json.dumps({"checks": digests}, indent=2) + "\n", encoding="utf-8", newline="\n")
+        return paths
+
+    def _planning(self, item: Item, prompts: Sequence[str], values: dict, allowed: Sequence[str] | None = None,
+                  who: str = "planning agents") -> tuple[list, list[int]]:
         """Run planning agents in order (a failed call ends the run, so the later agents do not run), then guard what
-        they changed and log their calls. Returns their results and the cards whose agent answers were emptied."""
+        they changed (allowed: the item's spec dir unless given) and log their calls. Returns their results and the
+        cards whose agent answers were emptied."""
         cards = self._cards_bytes(item)
         before, upstream, calls = self._snapshot(), upstream_digest(self.repo), []
         try:
@@ -409,8 +457,8 @@ class Runner:
                 if not getattr(calls[-1][2], "ok", True):
                     break
         finally:  # a failed agent run is checked too: what it left behind must not reach the next run
-            _, cleared = self._settle(item, "planning agents", before, upstream, cards, calls,
-                                      allowed=[f"{self._spec_rel(item)}/"])
+            _, cleared = self._settle(item, who, before, upstream, cards, calls,
+                                      allowed=[f"{self._spec_rel(item)}/"] if allowed is None else allowed)
         return [_require_ok(result) for _, _, result in calls], cleared
 
     def _escalate(self, item: Item, role: str) -> None:
@@ -532,6 +580,7 @@ class Runner:
         while True:
             self._check_frozen(item, frozen)
             self._check_test_integrity(item)
+            self._check_frozen_checks(item)
             proof = self.prover.prove(spec_dir)
             item.receipt, item.metrics["mutation_score"] = dict(proof.receipt), proof.mutation_score
             item.metrics["fix_attempts"] = attempts
@@ -539,8 +588,12 @@ class Runner:
             # run here too, so a regression outside them reaches the fix agent and not only CI.
             suite_ok, summary, shown, detail = self._repo_tests()
             problems, findings = proof.problems() + ([] if suite_ok else [f"`{shown}` failed: {summary}"]), ""
+            named, f2p = self._fail_to_pass(item) if not problems else (None, "")
+            if not problems and not named:
+                problems = [NO_FAIL_TO_PASS]
             if not problems:
-                (spec_dir / RECEIPT_FILE).write_text(proof.receipt_md, encoding="utf-8", newline="\n")
+                (spec_dir / RECEIPT_FILE).write_text(f"{proof.receipt_md.rstrip()}\n\n{f2p}\n", encoding="utf-8",
+                                                     newline="\n")
                 (spec_dir / RECEIPT_JSON).write_text(json.dumps(proof.evidence, indent=2) + "\n", encoding="utf-8",
                                                      newline="\n")
                 sha = self._commit(f"{item.id}: receipt")
@@ -552,7 +605,8 @@ class Runner:
             if attempts >= self.config.pdd.max_fix_attempts:
                 raise StageError(f"still failing after {attempts} fix attempt(s): " + "; ".join(problems))
             attempts += 1
-            values = {**self._fix_values(item, proof), "check_findings": findings}
+            values = {**self._fix_values(item, proof), "check_findings": findings,
+                      "fail_to_pass": "" if named else f2p}
             if not suite_ok:
                 suite = f"`{shown}`:" + chr(10) + (detail or summary)
                 values["failing_tests"] = chr(10).join(filter(None, [values["failing_tests"], suite]))
@@ -560,7 +614,8 @@ class Runner:
         item.metrics["verified_sha"] = self._git("rev-parse", "HEAD")
         counts = ", ".join(f"{v} {k}" for k, v in proof.receipt.items() if k != "requirements")
         return "passed", (f"{counts}; mutation score {proof.mutation_score}; `{shown}` passed ({summary}); "
-                          f"{attempts} fix attempt(s); receipt commit {sha}; {said}")
+                          f"{attempts} fix attempt(s); fails on the base and passes here: {named}; receipt commit "
+                          f"{sha}; {said}")
 
     def _check_test_integrity(self, item: Item) -> None:
         """Refuse a branch that deleted tests, removed test functions or added skip markers."""
@@ -573,19 +628,129 @@ class Runner:
             raise StageError("test integrity: the branch weakened the test suite, a person must decide: "
                              + "; ".join(problems))
 
+    def _check_frozen_checks(self, item: Item) -> None:
+        """integrity.frozen_check_edits at HEAD: each check the spec froze that changed since. One that is weaker on its
+        face is refused; any other goes to a separate reviewer agent, and a frozen-check decision line accepts it only
+        when the reviewer answers SAME_STRENGTH. A version accepted once is not reviewed again. A frozen check with
+        uncommitted changes is refused first, so the reviewer, the log and replay all read the same commit. Every
+        refusal raises StageError: a person decides."""
+        spec_rel, head = self._spec_rel(item), self._git("rev-parse", "HEAD")
+        manifest = frozen_manifest(self.repo, head, spec_rel)
+        if not manifest:
+            return
+        if dirty := self._git("status", "--porcelain", "--", *manifest):
+            raise StageError(f"frozen checks have uncommitted changes ({_clip(dirty, 300)}): a person restores them, "
+                             "or commits them so the check reviewer compares them with the frozen version")
+        accepted = {(r["path"], r["sha256"]) for r in self._lines(item.id)
+                    if r["kind"] == "decision" and r.get("rule") == FROZEN_CHECK and r["verdict"] == "pass"}
+        for edit in frozen_check_edits(self.repo, head, spec_rel):
+            if (edit["path"], edit["sha256"]) in accepted:
+                continue
+            frozen, text = edit.pop("frozen"), edit.pop("text")
+            result = None if edit["floor"] else self._review_check(item, edit["path"], frozen, text)
+            self._log(item, "decision", rule=FROZEN_CHECK, verdict="pass" if result == SAME_STRENGTH else "fail",
+                      acted=True, rule_version=FROZEN_CHECK_VERSION, commit=head, result=result, **edit)
+            if result != SAME_STRENGTH:
+                why = "; ".join(edit["floor"]) or f"the check reviewer answered {result!r}"
+                raise StageError(f"frozen check {edit['path']} changed after decide and is weaker ({why}): a person "
+                                 "must decide")
+
+    def _review_check(self, item: Item, path: str, frozen: str | None, text: str | None) -> str:
+        """The separate reviewer of a change to a frozen check: an agent call that gets both versions as quoted data,
+        reads, and may change nothing. Returns its RESULT line."""
+        values = {"item_id": item.id, "path": path, "frozen": _fenced("FROZEN VERSION", frozen or ""),
+                  "changed": _fenced("CHANGED VERSION", text or "")}
+        prompt, brief = self._render("review_check", values, required=())
+        cards = self._cards_bytes(item)
+        before, upstream, calls = self._snapshot(), upstream_digest(self.repo), []
+        try:
+            calls.append(("review_check", brief, self._call(item, prompt, CHECK_REVIEW_TOOLS)))
+        finally:
+            self._settle(item, "check reviewer", before, upstream, cards, calls, allowed=[])
+        return _result_line(_require_ok(calls[0][2]).text)
+
+    def _fail_to_pass(self, item: Item) -> tuple[str | None, str]:
+        """The test verify names: each test the branch adds or changes (integrity.changed_tests) runs alone at HEAD, and
+        when it passes there, at the base with the branch's test files laid over it, until one fails at the base. One
+        fail-to-pass decision line records every run; replay recomputes it from the tests base..HEAD adds or changes and
+        the outcomes it records. Returns (the test, the receipt's section about it), or (None, what the fix agent is
+        told)."""
+        base, head = self._base(item), self._git("rev-parse", "HEAD")
+        tried = []
+        for test in changed_tests(self.repo, base, head):
+            run = {"test": test, "head": self._one_test(test), "base": None}
+            if run["head"] == "passed":
+                run["base"] = self._at_base(item, base, head, test)
+            tried.append(run)
+            if run["base"] == "failed":
+                break
+        named = item.metrics["fail_to_pass"] = first_fail_to_pass(tried)
+        self._log(item, "decision", rule=FAIL_TO_PASS, verdict="pass" if named else "fail", acted=True,
+                  rule_version=FAIL_TO_PASS_VERSION, base=base, commit=head, tests=tried, named=named)
+        if named:
+            return named, (f"### Fails on the base, passes on the branch\n\n`{named}` fails on the base ({base[:12]}) "
+                           f"and passes on this branch ({head[:12]}).")
+        if not tried:
+            return None, (f"The branch adds or changes no test, and verify needs one that fails on the base "
+                          f"({base[:12]}) and passes on this branch. Add a test that fails without the change and "
+                          "passes with it.")
+        runs = "; ".join(f"`{t['test']}` {t['head']} on this branch"
+                         + (f", {t['base']} on the base" if t["base"] else "") for t in tried)
+        return None, (f"No test the branch adds or changes fails on the base ({base[:12]}) and passes on this branch: "
+                      f"{runs}. Add or change a test so that it fails without the change and passes with it.")
+
+    def _one_test(self, test: str) -> str:
+        """integrity.run_outcome of one test run alone with [tests] trusted_command (this interpreter's pytest when it
+        is empty), writing no bytecode into the tree."""
+        from ..pdd.verify import PYTEST_FLAGS, command_argv as test_argv
+
+        template = command_argv(self.config.tests.trusted_command) or [sys.executable, "-m", "pytest", *PYTEST_FLAGS]
+        try:
+            proc = subprocess.run(test_argv(template, test), cwd=self.repo, capture_output=True, encoding="utf-8",
+                                  errors="replace", timeout=self.timeout_s, stdin=subprocess.DEVNULL,
+                                  env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+        except (OSError, subprocess.TimeoutExpired):
+            return "not run"
+        return run_outcome(proc.stdout + "\n" + proc.stderr, proc.returncode)
+
+    def _at_base(self, item: Item, base: str, head: str, test: str) -> str:
+        """One test run at the base: the base's tree with the branch's test-side files (integrity.test_side) laid over
+        it, between two runs of [tests] reset_command, then factory/<item> checked out again."""
+        if dirty := self._git("status", "--porcelain", "--untracked-files=no"):
+            raise StageError(f"verify cannot check out the base to run {test}: tracked files changed "
+                             f"({_clip(dirty, 300)})")
+        overlay = [path for status, path in diff(self.repo, base, head) if status != "D" and test_side(path)]
+        reset = self.config.tests.reset_command
+        if reset:
+            self._shell(reset, item)
+        try:
+            self._git("checkout", "-q", "--detach", base)
+            if overlay:
+                self._git("checkout", head, "--", *overlay)
+            return self._one_test(test)
+        finally:
+            self._git("checkout", "-q", "-f", f"factory/{item.id}")
+            if reset:
+                self._shell(reset, item)
+
     def _verify_tests(self, item: Item) -> tuple[str, str]:
         """Test lane: the repository tests, with the fix loop; the receipt says no proof was attempted."""
         attempts, checked = 0, False
         while True:
             self._check_test_integrity(item)
+            self._check_frozen_checks(item)
             passed, summary, shown, detail = self._repo_tests()
             item.metrics["fix_attempts"] = attempts
             problems, findings = ([] if passed else [f"`{shown}` failed: {summary}"]), ""
-            if passed:
+            named, f2p = self._fail_to_pass(item) if passed else (None, "")
+            if passed and not named:
+                problems = [NO_FAIL_TO_PASS]
+            if not problems:
                 receipt = "\n".join(["## Receipt", "", *_sandbox_notes(self.config), "",
                                      "Test lane: the router judged this an ordinary change, so the factory attempted "
                                      "no proof. No requirement here is proved, checked or trusted by the PDD engine.",
-                                     "", f"Repository tests: `{shown}` passed: {summary}."]).replace("\n\n\n", "\n\n")
+                                     "", f"Repository tests: `{shown}` passed: {summary}.", "", f2p]
+                                    ).replace("\n\n\n", "\n\n")
                 (self._spec_dir(item) / RECEIPT_FILE).write_text(receipt + "\n", encoding="utf-8", newline="\n")
                 sha = self._commit(f"{item.id}: receipt (test lane)")
                 acted, said = self._check(item)
@@ -600,13 +765,15 @@ class Runner:
             attempts += 1
             values = {**self._values(item), "counterexamples": "", "surviving_mutants": "",
                       "failing_tests": "" if passed else f"`{shown}`:" + chr(10) + (detail or summary),
-                      "uncovered_requirements": "", "vacuous_clauses": "", "check_findings": findings}
+                      "uncovered_requirements": "", "vacuous_clauses": "", "check_findings": findings,
+                      "fail_to_pass": "" if named else f2p}
             self._fix(item, values, problems, attempts)
         item.receipt = dict.fromkeys(("proved", "checked", "trusted", "uncovered"), 0)
         item.metrics["mutation_score"] = None
         item.metrics["verified_sha"] = self._git("rev-parse", "HEAD")
         return "passed", (f"test lane, no proof attempted: `{shown}` passed ({summary}); "
-                          f"{attempts} fix attempt(s); receipt commit {sha}; {said}")
+                          f"{attempts} fix attempt(s); fails on the base and passes here: {named}; receipt commit "
+                          f"{sha}; {said}")
 
     def _pr(self, item: Item) -> tuple[str, str]:
         branch = self._checkout(item)
@@ -1104,6 +1271,7 @@ class Runner:
             "ontology_brief": brief,
             "impact": impact,
             "check_findings": "",  # the fix agent's, when a block-mode check rule fired
+            "fail_to_pass": "",  # the fix agent's, when no test fails on the base and passes on the branch
             "repo_conventions": rules.rstrip() + "\n\n" + self._protected_note(item),
         }
 
@@ -1388,10 +1556,14 @@ def _quoted(text: str) -> str:
 
 def _issue_values(wi: WorkItem) -> dict:
     """The issue as prompt data: the title quoted, the body between marker lines nobody can predict."""
-    marker = secrets.token_hex(6).upper()
-    body = wi.body.strip() or "(the issue has no body)"
     return {"issue_title": _quoted(wi.title),
-            "issue_body": f"----- BEGIN ISSUE TEXT {marker} -----\n{body}\n----- END ISSUE TEXT {marker} -----"}
+            "issue_body": _fenced("ISSUE TEXT", wi.body.strip() or "(the issue has no body)")}
+
+
+def _fenced(label: str, text: str) -> str:
+    """Untrusted text as prompt data, between BEGIN and END lines that carry a random marker nobody can predict."""
+    marker = secrets.token_hex(6).upper()
+    return f"----- BEGIN {label} {marker} -----\n{text.rstrip()}\n----- END {label} {marker} -----"
 
 
 def _issue_sha(wi: WorkItem) -> str:
@@ -1602,8 +1774,9 @@ def prove_spec(spec_dir: str | Path, repo: str | Path, notes: Sequence[str] = ()
     """Verification, mutation check, trusted-boundary tests and receipt for one specs/<id>.
     method and crosshair go to pdd.verify (ontofactory prove --method); trusted_command is the
     [tests] trusted_command argv template (default: this interpreter's pytest). run_trusted=False
-    only checks that each trusted test exists, for CI where another job runs the tests."""
-    from ontofactory.pdd.intent import parse_intent, unread_requirements
+    only checks that each trusted test exists, for CI where another job runs the tests. The receipt
+    flags each requirement a decision card may have rewritten (pdd.intent.rewrites)."""
+    from ontofactory.pdd.intent import parse_cards, parse_intent, rewrites, unread_requirements
     from ontofactory.pdd.landscape import build_landscape
     from ontofactory.pdd.mutate import mutation_check
     from ontofactory.pdd.receipt import render_receipt
@@ -1618,7 +1791,9 @@ def prove_spec(spec_dir: str | Path, repo: str | Path, notes: Sequence[str] = ()
     mutation = mutation_check(spec, method)
     trusted = (run_trusted_tests(spec, repo, command=trusted_command) if run_trusted
                else list_trusted_tests(spec, repo))
-    markdown, counts = render_receipt(result, mutation, trusted, intent, notes=list(notes))
+    cards = spec_dir / CARDS_FILE
+    rewritten = rewrites(parse_cards(cards.read_text(encoding="utf-8"))) if cards.is_file() else []
+    markdown, counts = render_receipt(result, mutation, trusted, intent, notes=list(notes), rewritten=rewritten)
     rows = build_landscape(intent, result, trusted)
     unread = [f"a requirement line the parser cannot read (write it as '- R<n>: <text>'): {line}"
               for line in unread_requirements(text)]

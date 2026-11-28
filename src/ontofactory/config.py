@@ -64,8 +64,12 @@ class RepoTestsConfig:
 
     command: str = ""  # the repository tests; the test lane's verify stage runs it
     # one trusted-boundary test; {test} is its id (path.py::name), {module} the dotted module of
-    # path.py and {name} the last ::part. With none of them, the id is appended.
+    # path.py and {name} the last ::part. With none of them, the id is appended. Verify also runs each
+    # test the branch adds or changes with it, at the head and at the base.
     trusted_command: str = ""
+    # run before verify runs tests at the base and again after, so the base gets a fresh test environment and the
+    # head does not inherit it (Larkspur: bash sandbox/test-app.sh --drop); empty: nothing is reset
+    reset_command: str = ""
 
 
 @dataclass

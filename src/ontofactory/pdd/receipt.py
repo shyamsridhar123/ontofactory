@@ -26,11 +26,13 @@ def render_receipt(
     intent: Intent,
     *,
     notes: Sequence[str] = (),
+    rewritten: Sequence[tuple[str, int, str, str]] = (),
 ) -> tuple[str, dict]:
     """Return (markdown, counts). Counts are per ensures clause and trusted entry, under the keys
     docs/DESIGN.md gives lifecycle.json: proved, checked, trusted, uncovered; "requirements" holds
     the per-requirement tally (proved, checked, trusted, uncovered, refuted). ``notes`` are printed
-    under the heading (for example that sandbox approvals are simulated)."""
+    under the heading (for example that sandbox approvals are simulated). ``rewritten`` lists the
+    requirements a decision card may have rewritten (pdd.intent.rewrites), flagged for the issue author."""
     trusted_results = list(trusted_results)
     rows = build_landscape(intent, spec_result, trusted_results)
     tally = counts(rows)
@@ -48,10 +50,23 @@ def render_receipt(
     out.append("Clauses and trusted entries: " + ", ".join(f"{items[s]} {s}" for s in ITEM_STATUSES) + ".")
     if spec_result is not None:
         out.append(_verification_line(spec_result))
+    out += _rewritten_section(rewritten, intent)
     out += ["", "### Trusted boundaries", "", *_trusted_section(trusted_results)]
     out += ["", "### Mutation check", "", *_mutation_section(mutation_report)]
     out += ["", _not_proved(rows, spec_result), "", ASSUMPTIONS]
     return "\n".join(out) + "\n", {**items, "requirements": tally}
+
+
+def _rewritten_section(rewritten: Sequence[tuple[str, int, str, str]], intent: Intent) -> list[str]:
+    if not rewritten:
+        return []
+    out = ["", "### Requirements a decision card changed", "",
+           "The issue author accepts each change below, or asks for the requirement as written: the approver of "
+           "record answered these cards, not the person who asked for the work. A card counts when its answer is not "
+           "the option the planner recommended as its reading of the request.", "",
+           "| Requirement | Wording | Card | Answer | Why |", "| --- | --- | --- | --- | --- |"]
+    return out + [f"| {rid} | {_cell(intent.requirements.get(rid, '(not stated in intent.md)'))} | D{number} "
+                  f"| {_cell(answer)} | {_cell(why)} |" for rid, number, answer, why in rewritten]
 
 
 def _verification_line(r: SpecResult) -> str:

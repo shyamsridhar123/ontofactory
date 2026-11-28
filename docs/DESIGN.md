@@ -92,14 +92,16 @@ src/ontofactory/
     claude.py         headless `claude -p --output-format json` adapter; usage/cost capture
     copilot.py        headless GitHub Copilot CLI adapter (`copilot -p`, JSON events); the default engine here
     github.py         gh wrapper: issue view/comment/label, pr create/view/checks/merge, commit statuses
-    prompts/          plan.md, implement.md, review_intent.md, review_overpromise.md, fix.md
+    prompts/          plan.md, plan_test.md, review_intent.md, review_overpromise.md, plan_checks.md, implement.md,
+                      implement_test.md, fix.md, review_check.md
   lifecycle/
     model.py          WorkItem, Stage, Run records; lifecycle.json schema (see below)
     runner.py         stage machine and resume
     attempts.py       the factory log: hash-chained factory-runs/attempts.jsonl (see below)
     replay.py         `ontofactory replay`: recompute logged decisions from the record and git objects
     check.py          `ontofactory check`: the seven rules verify runs on base..verified head
-    metrics.py        per-item and per-run metrics
+    integrity.py      test integrity, the tests a branch adds or changes, and the checks frozen with a spec
+    metrics.py        per-item and per-run metrics, escaped defects
 tests/                pytest; no network; engine and gh mocked
 ```
 
@@ -237,6 +239,12 @@ whose outputs equal the original's everywhere is `equivalent`, not a spec gap.
 ### Test-integrity guard
 
 Before every verification attempt (both lanes, including after each fix), `lifecycle/integrity.py` compares the item branch with its merge base on the default branch and refuses the stage if a test file was deleted or moved, a `test_` function disappeared, or skip or expected-failure markers were added. Evidence: a 2026 migration benchmark (FreshBrew) found agents passing builds by deleting tests or modules. Removing an obsolete test is a decision for a person.
+
+Three more verification fixes, shared by both pilot arms (gates/MISSION.md, phase 2), answer the critic's failure modes on LFS-1, whose receipts went green on tests its own implement agent wrote and whose smoke scenarios were rewritten after they failed:
+
+- A test that fails on the base. Once the tests pass, verify runs each test the branch adds or changes (`integrity.changed_tests`, read from git objects) on its own with `[tests] trusted_command`, at the head and then at the base with the branch's test-side files laid over it, between two runs of `[tests] reset_command`, until one fails at the base. The receipt names it; without one, verify fails that attempt and the fix agent is told to write one.
+- Checks frozen before code. In the proof lane, a separate agent call (`plan_checks.md`) writes the trusted-boundary tests and smoke scenarios the spec names, after the planning agents and before decide, and may write nothing else. `specs/<id>/checks.json` holds their digests and sits inside the spec hash decide freezes. At verify, `integrity.frozen_check_edits` lists each check that changed since, with its assertion floor (`integrity.weaker`: a function gone, fewer assertions, a new skip marker). A change below the floor is refused; any other goes to a reviewer agent (`review_check.md`) that reads both versions and can change nothing, and only `RESULT: same strength` accepts it.
+- Requirements a card rewrote. `pdd.intent.rewrites` flags a requirement whose card a person answered with something other than the option the planner recommended, or with no option, and the receipt lists them for the issue author, not the approver of record, to accept.
 `GitHub` wraps `gh` with JSON output; every call is logged to the run record.
 
 ### lifecycle.json (consumed by the acceptance gate; do not change field names)
@@ -291,7 +299,11 @@ with the base, the head, the rule version, the item's lane, the rule's mode, its
 digests of the code graph and the ontology it read, `acted` true exactly when a block-mode rule fired;
 then an `ontofactory/check` status on the head, success unless a line acted, naming what fired. A
 block-mode rule that fires fails verify once and hands the fix agent its findings; shadow, the default,
-acts on nothing. The runner routes exactly as replay
+acts on nothing. Verify's other decisions are lines too, `acted` true and with no head, so each goes on
+the commit the item's last line went on: a `fail-to-pass` line each time the tests pass (the base, the
+tested commit, each test run with its outcome at the head and the base, and the test it names), and a
+`frozen-check` line for each change to a frozen check it judges (the path, the frozen and current
+digests, the assertion floor and the reviewer's `RESULT` line, after the reviewer's agent line). The runner routes exactly as replay
 recomputes the line (`replay.route_at`): at the base the line names, over the issue text and the
 `[router]` config of the base's tree, never the working tree, with the local model trained in the
 process (`policy.fresh_model`), never the user-level model cache. Once a route line recorded a
@@ -324,7 +336,11 @@ its live lane and the same rule version; an agent-escalation line matches when i
 test-lane agent's `RESULT: needs proof lane`. A check line is recomputed with `ontofactory check` on the
 base and head it names, in the lane the item's earlier lines set (a route line, an agent escalation, a
 person's lane line), and matches when the verdict and `rule_version` agree; on an empty diff only R-GUARD
-can fire. A line from the `md` backend and any other rule is a MISMATCH. `--lean` prints `<seq> <verdict>` of the lean factory instead:
+can fire. A fail-to-pass line matches when the tests it ran are the first of the tests base..commit adds
+or changes, it stopped at the first that failed on the base or ran them all, and its verdict and named
+test follow from the outcomes it records; replay runs no test. A frozen-check line matches when the
+manifest, the check and its frozen version at its commit give its digests and floor, and its verdict
+follows from the floor and the reviewer reply it records. A line from the `md` backend and any other rule is a MISMATCH. `--lean` prints `<seq> <verdict>` of the lean factory instead:
 `policy.keyword_lane` for a route line, `pass` for a check line and `none` for any other rule.
 `--graph FILE` and `--ontology FILE` recompute with those files in place of the code graph or the
 ontology replay builds and print `<seq> <verdict> graph=<sha256> ontology=<sha256>`, the digests of the
@@ -348,6 +364,12 @@ zero usage), routing probabilities and abstentions, clauses proved / checked / t
 mutation score, CI duration and result, deploy result, smoke result, incidents within the run that
 suspect the item's PR (change failure). The no-ontology control for the brief (random concepts at the
 same token budget) is a planned experiment, recorded as not run until it runs.
+
+Escaped defects are defects found in code after it merged (`metrics.escaped_defects`): incidents and
+follow-up issues that name a merged item's PR, and review findings on a merged PR once confirmed, each
+counted once per PR. A finding on a PR that never merged was caught before merge, so it is no escape.
+`metrics` counts what the run record holds, the suspects of its own incident and follow-up items; a
+caller that collects follow-up issues and confirmed review findings elsewhere passes them in.
 
 Rework (fix attempts, receipts, pushed heads and CI rounds) is counted from the factory log, never
 from lifecycle.json: a restart drops the restarted stage and every later record, and `fix_attempts`

@@ -8,6 +8,7 @@ item_metrics() adds what can be derived from the record itself.
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Iterable, Sequence
 from datetime import datetime
 
 from .model import Item, Run
@@ -74,7 +75,8 @@ def item_metrics(item: Item) -> dict:
 
 def summarize(run: Run) -> dict:
     """Run-level figures. Change failure rate = merged items whose PR an incident suspects,
-    divided by merged items (None until something merged)."""
+    divided by merged items (None until something merged). Escaped defects come from the record's own
+    items only (their suspects); escaped_defects takes follow-up issues and review findings too."""
     lanes = Counter((i.route or {}).get("lane") or "unrouted" for i in run.items)
     merged = [i for i in run.items if i.done("merge") and i.pr_url]
     suspected = {url for i in run.items for url in i.suspects}
@@ -86,5 +88,33 @@ def summarize(run: Run) -> dict:
         "merged": len(merged),
         "failed_changes": failed,
         "change_failure_rate": len(failed) / len(merged) if merged else None,
+        "escaped_defects": escaped_defects(run.items),
         "agent_cost_usd": round(sum(i.metrics.get("agent_cost_usd", 0.0) for i in run.items), 6),
     }
+
+
+def escaped_defects(items: Sequence[Item], follow_ups: Iterable[dict] = (), findings: Iterable[dict] = ()) -> dict:
+    """Defects found in code after it merged (gates/MISSION.md, phase 2), per merged item: incidents and follow-up
+    issues that name its PR (an item whose suspects list the PR counts as an incident when its type is incident,
+    else as a follow-up; follow_ups adds issues the record lacks, as {"issue", "pr"}), and confirmed review findings
+    on its PR ({"pr", "ref", "confirmed": True}). Each issue or finding counts once per PR. A PR that never merged
+    has no escaped defect: whatever was found there was caught before merge. rate is the share of merged items with
+    at least one."""
+    merged = {i.pr_url: i.id for i in items if i.done("merge") and i.pr_url}
+    found: dict[str, dict[str, str]] = {}  # item id -> {ref: source}
+
+    def add(pr: object, ref: object, source: str) -> None:
+        if pr in merged and ref:
+            found.setdefault(merged[pr], {}).setdefault(str(ref), source)
+
+    for item in items:
+        for pr in item.suspects:
+            add(pr, item.issue_url or item.id, "incident" if item.type == "incident" else "follow-up")
+    for issue in follow_ups:
+        add(issue.get("pr"), issue.get("issue"), "follow-up")
+    for finding in findings:
+        if finding.get("confirmed") is True:
+            add(finding.get("pr"), finding.get("ref"), "review")
+    per_item = {i: [{"source": s, "ref": r} for r, s in refs.items()] for i, refs in sorted(found.items())}
+    return {"merged": len(merged), "defects": sum(map(len, per_item.values())), "with_defects": len(per_item),
+            "rate": len(per_item) / len(merged) if merged else None, "items": per_item}

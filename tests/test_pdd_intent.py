@@ -7,6 +7,7 @@ from ontofactory.pdd.intent import (
     clear_answers,
     parse_cards,
     parse_intent,
+    rewrites,
     spec_hash,
     unread_requirements,
     unreadable_cards,
@@ -120,3 +121,86 @@ def test_clear_answers_empties_only_the_named_cards():
                        "Approved by: sandbox-operator\n")
     first, second = parse_cards(cleared)
     assert not first.answered and not first.approved and second.answered and second.approved
+
+
+REWRITING_CARDS = """# Decision cards: LFS-1
+
+## D3: How are fractional basis points rounded?
+
+Requirement: R9
+Why it matters: 10.005% rounds either way.
+
+Options:
+- A. Round half-up once, on the final ratio (recommended). Consequence: one rounding step.
+- B. Truncate. Consequence: 10.009% needs no approval.
+
+Answer: A. Round half-up once.
+Approved by: sandbox-operator
+
+## D7: How does the effective date apply to existing and newly submitted orders?
+
+Requirement: R13
+Why it matters: the policy says effective 2026-12-01.
+
+```python
+# larkspur/setup/firm.py:39-40
+SETUP_ARGS = {
+```
+
+Options:
+- A. Apply from midnight 2026-12-01 to every submission after it (recommended). Consequence: old drafts too.
+- B. Apply only to orders created on or after that date. Consequence: old drafts stay exempt.
+- C. Activate on deployment for all drafts. Consequence: the policy owner approves an exception to the written date.
+
+Answer: C. Enforce from deployment for every submission after it, including old drafts.
+Approved by: sandbox-operator
+
+## D1: What happens when an approved order is changed afterwards?
+
+Requirement: R10, R11
+Why it matters: an edit can lower or raise the discount.
+
+Options:
+- A. Re-check every change (recommended). Consequence: more approvals.
+- B. Freeze the order. Consequence: no edits.
+
+Answer: A draft never carries an approval, because approval happens at submission (D2).
+Approved by: sandbox-operator
+
+## D8: Who in Finance must see the approval?
+
+Requirement: R11
+Options:
+- A. Accounts User readers (recommended). Consequence: read-only fields.
+- B. A new report. Consequence: more work.
+
+Answer: B
+Approved by:
+
+## D0: Does this change alter money or access logic?
+
+Source: router abstention
+
+Options:
+- A. Yes (recommended while unsure). Consequence: proof lane.
+- B. No. Consequence: test lane.
+
+Answer: B. No.
+Approved by: sandbox-operator
+"""
+
+
+def test_a_card_keeps_the_requirement_it_names_and_rewrites_lists_answers_off_the_recommended_option():
+    """gates/MISSION.md, phase 2: the receipt flags each requirement a card rewrote (LFS-1's D7 replaced R13's
+    effective date with enforcement from deployment, and the receipt still called R13 trusted). A card that names a
+    requirement rewrote it when a person's answer is not the option the planner recommended as its reading of the
+    request, or picks no option at all; an answer that only opens with the article "A" picks none. A card nobody
+    approved and a card that names no requirement (D0) rewrite nothing."""
+    cards = parse_cards(REWRITING_CARDS)
+    assert [(c.number, c.requirement) for c in cards] == [(3, "R9"), (7, "R13"), (1, "R10, R11"), (8, "R11"), (0, "")]
+    assert "C. Activate on deployment" in cards[1].options
+    seven, one = cards[1].answer, cards[2].answer
+    assert rewrites(cards) == [
+        ("R13", 7, seven, "the answer picks option C, not the recommended option A"),
+        ("R10", 1, one, "the answer picks none of the options"),
+        ("R11", 1, one, "the answer picks none of the options")]

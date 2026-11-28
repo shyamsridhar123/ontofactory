@@ -37,6 +37,9 @@ _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _FIELD = re.compile(
     r"^\s*(?:[-*]\s+)?(?:\*\*)?(context|options|answer|approved by)(?:\*\*)?\s*:(?:\*\*)?\s*(.*)$", re.I
 )
+_REQUIREMENT = re.compile(r"^\s*(?:[-*]\s+)?(?:\*\*)?requirements?(?:\*\*)?\s*:(?:\*\*)?\s*(.*)$", re.I)  # one line
+_OPTION = re.compile(r"^\s*[-*]\s+(?:\*\*)?([A-Z])[.)](?:\*\*)?\s+(.*)$")  # "- A. <option> (recommended). ..."
+_CHOICE = re.compile(r"^\W*(?:option\s+)?([A-Z])(?:[.):,]|\s*$)", re.I)  # "C. Enforce ...", "B, keep C1", "A"
 _LABELS = {"answer": "Answer:", "approved_by": "Approved by:"}
 _PLACEHOLDERS = {
     "", "tbd", "tba", "todo", "pending", "n a", "na", "none", "none yet", "nobody", "unanswered", "unapproved",
@@ -60,6 +63,7 @@ class Card:
     options: str = ""
     answer: str = ""
     approved_by: str = ""
+    requirement: str = ""  # the card's "Requirement:" line, e.g. "R13" or "R10, R11"
 
     @property
     def answered(self) -> bool:
@@ -154,6 +158,8 @@ def _parse(text: str) -> tuple[list[Card], list[dict[str, list[tuple[int, bool]]
             key = m[1].lower().replace(" ", "_")
             setattr(card, key, m[2].strip())
             spans[-1][key] = [(n, True)]  # a repeated field replaces the earlier value
+        elif m := _REQUIREMENT.match(line):
+            card.requirement, key = m[1].strip(), None
         elif not line.strip():
             key = None  # a blank line ends a multi-line value
         elif key:
@@ -189,6 +195,30 @@ def clear_answers(text: str, cards: set[int]) -> str:
 def validate_cards(cards: list[Card]) -> list[Card]:
     """Cards that block the run: no answer or no approver."""
     return [c for c in cards if not (c.answered and c.approved)]
+
+
+def rewrites(cards: list[Card]) -> list[tuple[str, int, str, str]]:
+    """(requirement id, card number, answer, why) for each requirement an answered and approved card may have rewritten:
+    the card names the requirement on its Requirement line, and the answer picks no lettered option, or one the planner
+    did not recommend as its reading of the request (LFS-1's D7 picked C over A and moved R13's effective date). The
+    receipt flags these for the issue author to accept. An answer that only opens with the article "A" picks none."""
+    found = []
+    for card in cards:
+        ids = re.findall(r"\bR\d+\b", card.requirement)
+        if not (ids and card.answered and card.approved):
+            continue
+        options = {m[1]: m[2] for line in card.options.splitlines() if (m := _OPTION.match(line))}
+        recommended = sorted(k for k, text in options.items() if "(recommended" in text.lower())
+        m = _CHOICE.match(card.answer)
+        chosen = m[1].upper() if m and m[1].upper() in options else None
+        if chosen is None:
+            why = "the answer picks none of the options"
+        elif chosen not in recommended:
+            why = f"the answer picks option {chosen}, not the recommended option {' or '.join(recommended) or '(none)'}"
+        else:
+            continue
+        found += [(rid, card.number, card.answer, why) for rid in ids]
+    return found
 
 
 def spec_hash(path: str | Path) -> str:

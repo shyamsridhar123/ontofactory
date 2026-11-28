@@ -32,7 +32,6 @@ from __future__ import annotations
 import ast
 import json
 import re
-import subprocess
 from functools import cached_property
 from pathlib import Path, PurePosixPath
 
@@ -42,6 +41,7 @@ from ..config import CHECK_RULES
 from ..ontology import frappe
 from ..ontology.build import read_contracts
 from ..ontology.query import _props
+from .integrity import diff as _diff
 from .replay import SHA, checkout
 
 CHECK_RULE_VERSION = 1
@@ -281,17 +281,6 @@ def _r_guard(c: _Change) -> list[str]:
 
 RULES = {"B1": _b1, "B2": _b2, "B3": _b3, "R-COPY": _r_copy, "R-MONEY": _r_money, "R-ACCESS": _r_access,
          "R-GUARD": _r_guard}
-
-
-def _diff(repo: Path, base: str, head: str) -> list[tuple[str, str]]:
-    """(status letter, path) of each file that differs between two commits, from git objects; a rename is a delete
-    and an add."""
-    proc = subprocess.run(["git", "-C", str(repo), "diff", "--no-color", "--no-renames", "--name-status", "-z", base,
-                           head, "--"], capture_output=True)
-    if proc.returncode:
-        raise ValueError(f"git diff {base[:12]} {head[:12]} in {repo}: {proc.stderr.decode('utf-8', 'replace').strip()}")
-    parts = proc.stdout.decode("utf-8", "replace").split("\0")
-    return [(parts[i][:1], parts[i + 1]) for i in range(0, len(parts) - 1, 2)]
 
 
 def _defs(path: Path, module: str) -> dict[str, str]:

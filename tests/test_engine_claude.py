@@ -171,8 +171,10 @@ TEMPLATE_FIELDS = {
     "review_overpromise": {"item_id", "issue_title", "ontology_brief", "impact"},
     "implement": {"item_id", "issue_title", "ontology_brief", "impact", "repo_conventions"},
     "implement_test": {"item_id", "issue_title", "ontology_brief", "impact", "repo_conventions"},
-    "fix": {"item_id", "counterexamples", "surviving_mutants", "failing_tests", "check_findings", "repo_conventions",
-            "impact"},
+    "fix": {"item_id", "counterexamples", "surviving_mutants", "failing_tests", "fail_to_pass", "check_findings",
+            "repo_conventions", "impact"},
+    "plan_checks": {"item_id", "issue_title", "checks", "ontology_brief", "impact", "repo_conventions"},
+    "review_check": {"item_id", "path", "frozen", "changed"},
 }
 
 
@@ -181,6 +183,16 @@ def test_template_placeholders_are_exactly_the_documented_fields(name):
     text = (claude.PROMPTS / f"{name}.md").read_text(encoding="utf-8")
     fields = {field for _, field, _, _ in string.Formatter().parse(text) if field is not None}
     assert fields == TEMPLATE_FIELDS[name]
+
+
+def test_the_checks_implement_must_pass_come_from_a_separate_agent_and_stay_frozen():
+    """gates/MISSION.md, phase 2: plan_checks.md writes the trusted-boundary tests and smoke scenarios before decide;
+    implement.md no longer asks the implement agent to write the checks its own code must pass."""
+    implement = (claude.PROMPTS / "implement.md").read_text(encoding="utf-8")
+    assert "write the trusted-boundary tests and smoke scenarios" not in implement
+    assert "specs/{item_id}/checks.json" in implement and "Do not change them" in implement
+    assert "trusted-boundary test" in (claude.PROMPTS / "plan_checks.md").read_text(encoding="utf-8")
+    assert "RESULT: same strength" in (claude.PROMPTS / "review_check.md").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("name", sorted(TEMPLATE_FIELDS))

@@ -18,6 +18,12 @@ Trusted-boundary tests, smoke scenarios or repository tests that failed, with th
 
 {failing_tests}
 
+# No test fails without the change
+
+Verify runs the tests this branch adds or changes on the base branch too, and needs one that fails there and passes here:
+
+{fail_to_pass}
+
 # Check findings
 
 Findings of `ontofactory check` on the change after it passed the tests, each with its rule:
@@ -42,7 +48,9 @@ Counterexamples. Read the clause, its requirement in specs/{item_id}/intent.md a
 
 Surviving mutants. A surviving mutant shows behaviour of the implementation that no clause constrains. Check whether that behaviour traces to a requirement. If it does not (dead code, a redundant condition, logic no requirement asks for), remove it from the implementation. If it does, the spec is too weak to protect that requirement and code cannot fix that: treat it as a contract problem (see below). If you can show the mutant returns the same result as the original for every input the domains allow, say so in your reply with the reasoning; that is not a defect.
 
-Failing tests. Find the cause in the implementation or the glue and fix it there. A failing trusted-boundary test means the framework does not behave as the contract assumes, which is a contract problem, unless the test's setup is broken (wrong fixture, wrong site data). In that case fix the setup without changing what the test asserts.
+Failing tests. Find the cause in the implementation or the glue and fix it there. A failing trusted-boundary test means the framework does not behave as the contract assumes, which is a contract problem, unless the test's setup is broken (wrong fixture, wrong site data). In that case fix the setup without changing what the test asserts. Trusted-boundary tests and smoke scenarios are frozen with the spec (specs/{item_id}/checks.json): a separate reviewer compares your change with the frozen version, and the factory refuses a change that removes or loosens an assertion.
+
+No test fails without the change. Add a repository test that fails without this change and passes with it, or extend one the branch already adds, where the repository's test conventions put tests. Do not change a frozen trusted-boundary test or smoke scenario for this.
 
 Check findings. B1: a changed function calls a framework function that no trusted entry in contracts.py names. B2: the change touches a module build-plan.md does not name. B3: no test reaches a changed function. R-COPY: a new field on a submittable DocType leaves no_copy or allow_on_submit unset, or intent.md does not say what Duplicate and Amend do with it. R-MONEY and R-ACCESS: a test-lane change reads or writes a money field, or touches permissions or role checks. R-GUARD: a trusted entry's guards names nothing in the code or the metadata. Fix in the code what code can fix: add a test that reaches the function, set both field flags explicitly, take out a change the plan does not ask for. A finding that only a change to contracts.py, intent.md, build-plan.md or the item's lane can fix is a contract problem.
 

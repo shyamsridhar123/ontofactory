@@ -3,7 +3,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from ontofactory.engine import copilot
-from ontofactory.lifecycle.metrics import add_engine_result, item_metrics, summarize
+from ontofactory.lifecycle.metrics import add_engine_result, escaped_defects, item_metrics, summarize
 from ontofactory.lifecycle.model import Item, Run, Stage
 
 ENGINE_FIXTURES = Path(__file__).parent / "fixtures" / "engine"
@@ -115,3 +115,27 @@ def test_summary_change_failure_rate_counts_merged_prs_an_incident_suspects():
 
 def test_summary_without_merges_has_no_failure_rate():
     assert summarize(Run(items=[Item(id="LFS-1")]))["change_failure_rate"] is None
+
+
+def test_escaped_defects_count_incidents_follow_up_issues_and_confirmed_review_findings_on_merged_code():
+    """gates/MISSION.md, phase 2: an escaped defect is a defect found in code after it merged. Incidents and follow-up
+    issues that name a merged item's PR count, the run's own items through their suspects and other issues through
+    follow_ups, and so do review findings on a merged PR once confirmed. Each issue or finding counts once per PR, and
+    nothing on a PR that never merged is an escape: it was caught before merge."""
+    pr1, pr2, pr3 = (f"https://github.com/o/r/pull/{n}" for n in (3, 4, 5))
+    issue = "https://github.com/o/r/issues/{}".format
+    items = [merged_item("LFS-1", pr1), merged_item("LFS-3", pr2, lane="test"),
+             Item(id="INC-9", type="incident", issue_url=issue(9), suspects=[pr2]),
+             Item(id="LFS-4", type="bug", issue_url=issue(11), suspects=[pr1]),  # a follow-up the factory worked
+             Item(id="LFS-5", pr_url=pr3, stages=[stage("merge", "00:00", "00:01", "failed")]),
+             Item(id="INC-10", type="incident", issue_url=issue(12), suspects=[pr3])]
+    follow_ups = [{"issue": issue(13), "pr": pr1}, {"issue": issue(9), "pr": pr2}]  # #9 is INC-9's issue
+    findings = [{"pr": pr1, "ref": "lfs1-review#F2", "confirmed": True},
+                {"pr": pr1, "ref": "lfs1-review#F3", "confirmed": False}, {"pr": pr3, "ref": "r#F1", "confirmed": True}]
+    assert escaped_defects(items, follow_ups, findings) == {
+        "merged": 2, "defects": 4, "with_defects": 2, "rate": 1.0,
+        "items": {"LFS-1": [{"source": "follow-up", "ref": issue(11)}, {"source": "follow-up", "ref": issue(13)},
+                            {"source": "review", "ref": "lfs1-review#F2"}],
+                  "LFS-3": [{"source": "incident", "ref": issue(9)}]}}
+    assert summarize(Run(items=items))["escaped_defects"]["defects"] == 2  # the run record holds suspects only
+    assert escaped_defects([]) == {"merged": 0, "defects": 0, "with_defects": 0, "rate": None, "items": {}}

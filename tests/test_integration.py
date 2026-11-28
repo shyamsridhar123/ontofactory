@@ -15,7 +15,7 @@ from ontofactory.config import from_dict
 from ontofactory.lifecycle.model import WorkItem
 from ontofactory.lifecycle.runner import CODE_GRAPH_FILE, PddProver, _default_ontology, repo_ontology
 from ontofactory.ontology import impact
-from ontofactory.pdd.intent import parse_cards, parse_intent
+from ontofactory.pdd.intent import parse_cards, parse_intent, rewrites
 
 PROMPTS = Path(__file__).resolve().parents[1] / "src" / "ontofactory" / "engine" / "prompts"
 APP = Path(__file__).parent / "fixtures" / "frappe_app"
@@ -55,6 +55,20 @@ def test_two_cards_with_code_excerpts_are_read_separately():
         "Approved by:", "Approved by: Dana Whitfield (fictitious)")
     cards = parse_cards(f"# Decision cards: LFS-1\n\n{shape}\n\n{second}\n")
     assert [(c.number, c.answered, c.approved) for c in cards] == [(1, False, False), (2, True, True)]
+
+
+@pytest.mark.parametrize("prompt", CARD_PROMPTS)
+def test_the_card_shape_the_prompts_teach_names_the_requirement_and_the_recommended_option_rewrites_reads(prompt):
+    """The receipt flags a requirement a card rewrote (pdd.intent.rewrites), from the card's Requirement line and the
+    option the planner marked recommended, so every taught shape must carry both."""
+    def answered(answer):
+        return parse_cards(card_shape(prompt).replace("Answer:\n", f"Answer: {answer}\n").replace(
+            "Approved by:", "Approved by: sandbox-operator (simulated Larkspur approver)"))
+
+    assert rewrites(answered("A. as recommended")) == []
+    ((requirement, _, answer, why),) = rewrites(answered("B. the other option"))
+    assert (requirement, answer) == ("R2", "B. the other option")
+    assert why == "the answer picks option B, not the recommended option A"
 
 
 def test_intent_map_the_plan_prompt_teaches_names_an_id_for_every_requirement():

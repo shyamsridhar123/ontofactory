@@ -254,6 +254,25 @@ def test_receipt_writes_the_pr_body_section_with_the_sandbox_note(tmp_path, caps
     evidence = json.loads((repo / "specs" / "T-1" / "receipt.json").read_text(encoding="utf-8"))
     assert evidence["spec_hash"] == runner_mod.spec_hash(repo / "specs" / "T-1")
     assert evidence["clauses"] == [{"clause": "C1", "status": "proved", "method": "exhaustive", "inputs_checked": 2001}]
+    assert "decision card changed" not in written  # no cards, nothing rewritten
+
+
+def test_the_receipt_flags_a_requirement_a_decision_card_rewrote_for_the_issue_author(tmp_path, capsys):
+    """gates/MISSION.md, phase 2 (LFS-1: D7 replaced R13's date, and the receipt still showed R13 as trusted). The
+    receipt lists each requirement whose card a person answered with something other than the recommended option, so
+    the issue author, not the approver of record, can accept the change; the requirement's evidence row stays."""
+    repo = toy_repo(tmp_path, ">")
+    (repo / "specs" / "T-1" / "decision-cards.md").write_text(
+        "# Decision cards: T-1\n\n## D1: Does exactly 10.00% need approval?\n\nRequirement: R1\n\nOptions:\n"
+        "- A. No, only above 10.00% (recommended). Consequence: 1000 bp needs no approval.\n"
+        "- B. Above 9% instead. Consequence: the threshold moves.\n\n"
+        "Answer: B. Approval from 9% | as Finance asked\nApproved by: sandbox-operator\n", encoding="utf-8")
+    code, out, _ = cli(capsys, "receipt", "T-1", "--repo", repo)
+    assert code == 0 and "| R1 | a discount above 10% needs approval | C1 | proved |" in out
+    section = out.split("### Requirements a decision card changed\n", 1)[1].split("\n### ", 1)[0]
+    assert "The issue author accepts each change below" in section
+    assert ("| R1 | a discount above 10% needs approval | D1 | B. Approval from 9% \\| as Finance asked | the answer "
+            "picks option B, not the recommended option A |") in section
 
 
 def approve(repo: Path, item: str = "T-1", answer: str = "A") -> None:

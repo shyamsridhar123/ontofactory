@@ -3,6 +3,7 @@ empty diff, and records it refuses. Route lines replay in the runner's tests, wh
 check lines on real diffs in test_check.py."""
 
 import json
+import subprocess
 
 import pytest
 
@@ -74,6 +75,102 @@ def test_an_agent_escalation_line_replays_from_the_reply_it_records(tmp_path, ca
     assert "verdict proof (recorded test)" in out[1]
     assert replay(tmp_path, log, "--lean") == 0  # LEAN has the same switch: no layer earns it
     assert capsys.readouterr().out.split() == ["1", "none", "2", "none", "3", "none", "4", "none"]
+
+
+def git(repo, *args):
+    return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def committed(repo, files, message="change"):
+    """Write files ({path: text, or None to delete}) in repo, commit them and return the commit."""
+    if not (repo / ".git").exists():
+        repo.mkdir(parents=True, exist_ok=True)
+        git(repo, "init", "-q", "-b", "main")
+        git(repo, "config", "user.email", "t@example.invalid")
+        git(repo, "config", "user.name", "t")
+    for path, text in files.items():
+        target = repo / path
+        if text is None:
+            target.unlink()
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", message)
+    return git(repo, "rev-parse", "HEAD")
+
+
+TESTS = "from app import g\n\n\ndef test_g():\n    assert g() == 2\n\n\ndef test_f():\n    assert True\n"
+
+
+def test_a_fail_to_pass_line_replays_from_the_tests_git_objects_name_and_the_outcomes_it_records(tmp_path, capsys):
+    """Verify names a test that fails on the base and passes on the branch (gates/MISSION.md, phase 2). Replay cannot
+    run tests, so it recomputes the line from what it can check: the tests base..commit adds or changes, read from git
+    objects, which the line must have tried in order, and the outcomes it records. A forged verdict, a test the branch
+    never added and a search that stopped before it found one or ran out of tests do not match."""
+    repo = tmp_path / "repo"
+    base = committed(repo, {"app.py": "def f():\n    return 1\n"})
+    head = committed(repo, {"app.py": "def f():\n    return 1\n\n\ndef g():\n    return 2\n", "tests/test_app.py": TESTS})
+    g, f = "tests/test_app.py::test_g", "tests/test_app.py::test_f"
+
+    def f2p(tests, verdict="pass", named=g):
+        return {"kind": "decision", "rule": "fail-to-pass", "verdict": verdict, "acted": True, "rule_version": 1,
+                "base": base, "commit": head, "tests": tests, "named": named}
+
+    found = [{"test": g, "head": "passed", "base": "failed"}]
+    same = [{"test": g, "head": "passed", "base": "passed"}, {"test": f, "head": "passed", "base": "passed"}]
+    log = write(tmp_path / "attempts.jsonl", f2p(found), f2p(found, verdict="fail"),
+                f2p([{"test": "tests/test_app.py::test_h", "head": "passed", "base": "failed"}],
+                    named="tests/test_app.py::test_h"),
+                f2p(same, verdict="fail", named=None), f2p(same[:1], verdict="fail", named=None))
+    assert replay(repo, log) == 1
+    out = capsys.readouterr().out.splitlines()
+    assert [line.split()[:2] for line in out] == [["1", "match"], ["2", "MISMATCH"], ["3", "MISMATCH"],
+                                                  ["4", "match"], ["5", "MISMATCH"]]
+    assert "verdict pass (recorded fail)" in out[1] and g in out[2] and "every test" in out[4]
+    assert replay(repo, log, "--lean") == 0
+    assert capsys.readouterr().out.split() == [x for n in range(1, 6) for x in (str(n), "none")]
+    graph = tmp_path / "graph.json"
+    graph.write_text(json.dumps(EMPTY_GRAPH), encoding="utf-8")
+    replay(repo, log, "--graph", str(graph))
+    first = capsys.readouterr().out.splitlines()[0]
+    assert first.startswith("1 pass graph=") and "ontology=" in first
+
+
+CHECK = "def test_hook(site):\n    order = site.order(5)\n    assert order.submitted\n    assert order.approver\n"
+
+
+def test_a_frozen_check_line_replays_from_the_manifest_and_the_reviewer_reply_it_records(tmp_path, capsys):
+    """A frozen check that changed after decide needs a separate reviewer at the same assertion strength. The line
+    records the reviewer's reply; replay reads the manifest the spec froze, the check at the commit and its frozen
+    version from git objects, recomputes the assertion floor, and accepts the change only when the floor holds and
+    the reply was RESULT: same strength."""
+    from ontofactory.lifecycle.integrity import check_digest
+
+    repo = tmp_path / "repo"
+    committed(repo, {"app.py": "x = 1\n"})
+    manifest = json.dumps({"checks": {"tests/test_hook.py": check_digest(CHECK.encode())}})
+    committed(repo, {"tests/test_hook.py": CHECK, "specs/T-1/checks.json": manifest}, "plan")
+    versions = {"setup": CHECK.replace("site.order(5)", "site.order(pct=5)"),
+                "weaker": CHECK.replace("    assert order.approver\n", "")}
+    commits = {name: committed(repo, {"tests/test_hook.py": text}) for name, text in versions.items()}
+    floor = ["test_hook has 1 assertion(s), 2 when frozen"]
+
+    def line(name, verdict, result, **extra):
+        return {"kind": "decision", "rule": "frozen-check", "verdict": verdict, "acted": True, "rule_version": 1,
+                "commit": commits[name], "path": "tests/test_hook.py", "frozen_sha256": check_digest(CHECK.encode()),
+                "sha256": check_digest(versions[name].encode()), "floor": [], "result": result, **extra}
+
+    same, weak = "RESULT: same strength", "RESULT: weaker, the approver is no longer checked"
+    log = write(tmp_path / "attempts.jsonl", line("setup", "pass", same), line("setup", "fail", same),
+                line("setup", "fail", weak), line("weaker", "fail", None, floor=floor),
+                line("weaker", "pass", same, floor=floor), line("setup", "pass", same, sha256="0" * 64))
+    assert replay(repo, log) == 1
+    out = capsys.readouterr().out.splitlines()
+    assert [line.split()[:2] for line in out] == [["1", "match"], ["2", "MISMATCH"], ["3", "match"], ["4", "match"],
+                                                  ["5", "MISMATCH"], ["6", "MISMATCH"]]
+    assert "verdict pass (recorded fail)" in out[1] and "verdict fail (recorded pass)" in out[4]
+    assert "sha256" in out[5]
 
 
 def test_a_missing_or_changed_record_and_mixed_modes_are_refused(tmp_path, capsys):

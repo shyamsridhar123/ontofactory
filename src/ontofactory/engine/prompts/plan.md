@@ -209,6 +209,7 @@ Rules:
 - Name every file each task creates or changes.
 - Empirical verification has one entry per trusted entry, with the same test id. Each test checks the assumed behaviour against the real framework on a test site, not against a mock of it.
 - Smoke scenarios follow the smoke-test convention in the repository conventions. Cover each requirement end to end on the running sandbox. For every rule that can refuse, include a refusal case and an allowed control case for the same user.
+- A separate agent writes the trusted-boundary tests and smoke scenarios from these entries before the spec is approved, and they stay frozen after it. Give each entry the setup, the action and the expected result, so it can be written without guessing.
 - Fast checks lists the commands from the repository conventions that the implementation stage must run.
 
 # Before you finish

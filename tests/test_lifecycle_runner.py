@@ -51,12 +51,17 @@ TEMPLATES = {  # first line names the prompt; fix has no brief placeholder, like
     "plan_test": "PROMPT plan_test {item_id}\n{issue_title}\n{issue_body}\n{ontology_brief}",
     "review_intent": "PROMPT review_intent {item_id}\n{issue_body}\n{ontology_brief}",
     "review_overpromise": "PROMPT review_overpromise {item_id}\n{ontology_brief}\n{impact}",
+    "plan_checks": "PROMPT plan_checks {item_id}\n{checks}\n{ontology_brief}",
     "implement": "PROMPT implement {item_id}\n{issue_title}\n{ontology_brief}\n{impact}",
     "implement_test": "PROMPT implement_test {item_id}\n{issue_title}\n{ontology_brief}",
     "fix": "PROMPT fix {item_id}\n# Counterexamples\n{counterexamples}\n# Failing tests\n{failing_tests}\n"
-           "# Check findings\n{check_findings}\n# Context\n{impact}",
+           "# Fail to pass\n{fail_to_pass}\n# Check findings\n{check_findings}\n# Context\n{impact}",
+    "review_check": "PROMPT review_check {item_id}\n{path}\n{frozen}\n{changed}",
 }
 CHECK_RULES = ("B1", "B2", "B3", "R-COPY", "R-MONEY", "R-ACCESS", "R-GUARD")  # `ontofactory check`
+F2P = "tests/test_discount.py::test_needs_approval_above_10_percent"  # fails without app/discount.py, passes with >
+F2P_TEST = ("from app.discount import needs_approval\n\n\n"
+            "def test_needs_approval_above_10_percent():\n    assert needs_approval(1001) and not needs_approval(1000)\n")
 
 
 def git(cwd, *args):
@@ -85,6 +90,7 @@ class FakeEngine:
         self.actions = {}
         self.replies = {}
         self.copilot = False  # True: answer as the Copilot CLI does, with its raw event stream
+        self.tests = True  # implement writes F2P_TEST beside the change
 
     def run(self, prompt, cwd, allowed_tools, max_turns, timeout):
         _, name, item_id = prompt.split("\n", 1)[0].split()
@@ -93,7 +99,7 @@ class FakeEngine:
         if name in ("plan", "plan_test"):
             spec.mkdir(parents=True, exist_ok=True)
             (spec / "intent.md").write_text("## Requirements\n- R1: above 10% needs a Sales Manager\n")
-            (spec / "build-plan.md").write_text("## Tasks\n- app/discount.py\n")
+            (spec / "build-plan.md").write_text("## Tasks\n- app/discount.py\n- tests/test_discount.py\n")
             if name == "plan":
                 (spec / "decision-cards.md").write_text("# Decision cards\n\n" + self.cards)
                 (spec / "contracts.py").write_text("# C1: needs_approval(bp) == (bp > 1000)\n")
@@ -102,6 +108,9 @@ class FakeEngine:
             op = ">" if name == "fix" else ">="  # each run leaves a different file, as a real agent would
             (root / "app" / "discount.py").write_text(
                 f"def needs_approval(bp):\n    return bp {op} 1000  # run {len(self.calls)}\n")
+            if self.tests and name != "fix":
+                (root / "tests").mkdir(exist_ok=True)
+                (root / "tests" / "test_discount.py").write_text(F2P_TEST)
         if name in self.actions:
             self.actions[name](root, spec)
         reply = self.replies.get(name, f"wrote what {name} asked\nRESULT: done")
@@ -205,7 +214,8 @@ class Factory:
         self.config = from_dict({
             "project": {"name": "larkspur-erp", "github": "o/r", "default_branch": "main"},
             "pdd": {"max_fix_attempts": 2},
-            "tests": {"command": f'"{py}" "{posix(scripts / "suite.py")}"'},
+            "tests": {"command": f'"{py}" "{posix(scripts / "suite.py")}"',
+                      "trusted_command": f'"{py}" "{posix(scripts / "one_test.py")}"'},
             "deploy": {"command": f'"{py}" "{posix(scripts / "deploy.py")}" "{posix(self.deployed)}"'},
             "smoke": {"command": f'"{py}" "{posix(scripts / "smoke.py")}" "{posix(self.smoked)}" {{item}}'},
             "approval": {"approver": APPROVER},
@@ -276,6 +286,15 @@ def sandbox(tmp_path_factory):
         "import pathlib, sys\n"
         "ok = '>' in pathlib.Path('app/discount.py').read_text() and '>=' not in pathlib.Path('app/discount.py').read_text()\n"
         "print('4 passed in 0.12s' if ok else '1 failed, 3 passed in 0.12s')\nsys.exit(0 if ok else 1)\n")
+    (tmp / "scripts" / "one_test.py").write_text(  # one test by its id, as [tests] trusted_command runs it
+        "import runpy, sys\nsys.dont_write_bytecode = True\nsys.path.insert(0, '.')\n"
+        "path, _, name = sys.argv[1].partition('::')\n"
+        "try:\n    runpy.run_path(path)[name]()\n"
+        "except AssertionError:\n    print('1 failed in 0.01s')\n    sys.exit(1)\n"
+        "except Exception as exc:\n    print(f'{type(exc).__name__}: {exc}')\n    print('1 error in 0.01s')\n"
+        "    sys.exit(1)\nprint('1 passed in 0.01s')\n")
+    (tmp / "scripts" / "reset.py").write_text(  # stands in for `bash sandbox/test-app.sh --drop`
+        "import sys\nwith open(sys.argv[1], 'a') as f:\n    f.write('reset\\n')\n")
     return tmp
 
 
@@ -367,7 +386,8 @@ def test_item_runs_every_stage_end_to_end_and_resumes_after_decision_cards(f):
     subjects = ("plan, intent and decision cards", "decision cards answered", "implement", "fix attempt 1", "receipt")
     for subject in subjects:
         assert f"LFS-1: {subject}" in log
-    assert git(f.repo, "show", "factory/LFS-1:specs/LFS-1/receipt.md") == GOOD.receipt_md.strip()
+    receipt = git(f.repo, "show", "factory/LFS-1:specs/LFS-1/receipt.md")
+    assert receipt.startswith(GOOD.receipt_md.strip()) and f"`{F2P}` fails on the base" in receipt
     assert git(f.repo, "show", "factory/LFS-1:specs/LFS-1/approved.sha256") == item.metrics["spec_hash"]
     every_file = git(f.repo, "log", "--all", "--name-only", "--format=")
     assert "lifecycle.json" not in every_file and ".gh.jsonl" not in every_file
@@ -719,6 +739,189 @@ def test_fix_loop_stops_after_max_fix_attempts(f):
     assert len(prompts(f, "fix")) == 2 and f.prover.proved == 3
     assert item.receipt == BAD.receipt and item.metrics["fix_attempts"] == 2 and item.metrics["mutation_score"] == 0.5
     assert f.github.named("pr_create") == []
+
+
+# ---------------------------------------------------------------- verification fixes shared by both pilot arms
+def decisions(f, rule):
+    return [r for r, _ in log_lines(f) if r["kind"] == "decision" and r["rule"] == rule]
+
+
+def test_verify_names_a_test_that_fails_on_the_base_and_passes_on_the_branch(f, tmp_path):
+    """gates/MISSION.md, phase 2 (LFS-1's receipts went green on tests that never ran against the branch). Once the
+    tests pass, verify runs each test the branch adds or changes on its own, at the head and then at the base with the
+    branch's test files laid over it, until one fails at the base and passes at the head. The receipt and the stage
+    evidence name it, and one decision line records every run, which replay recomputes. [tests] reset_command gives
+    the base a fresh test environment and drops it again afterwards."""
+    from ontofactory.lifecycle.replay import Inputs, differences, recompute
+
+    resets = f.tmp / "resets.txt"
+    f.config.tests.reset_command = f'"{posix(sys.executable)}" "{posix(f.tmp / "scripts" / "reset.py")}" "{posix(resets)}"'
+    base = git(f.repo, "rev-parse", "main")
+    item = f.through_decide()  # implement's >= fails the suite once; the fix makes it and the new test pass
+    assert statuses(item) == [(name, "passed") for name in STAGES]
+    (line,) = decisions(f, "fail-to-pass")
+    tested = git(f.repo, "rev-parse", f"{item.metrics['verified_sha']}~1")  # the receipt commit sits on it
+    assert (line["verdict"], line["acted"], line["named"], line["base"], line["commit"]) == ("pass", True, F2P, base,
+                                                                                            tested)
+    assert line["tests"] == [{"test": F2P, "head": "passed", "base": "failed"}]
+    assert line["sha"] == base  # no head is pushed or checked yet: the line goes on the base
+    assert item.metrics["fail_to_pass"] == F2P and f"fails on the base and passes here: {F2P}" in item.stage(
+        "verify").evidence
+    receipt = git(f.repo, "show", "factory/LFS-1:specs/LFS-1/receipt.md")
+    assert f"`{F2P}` fails on the base ({base[:12]}) and passes on this branch ({tested[:12]})." in receipt
+    assert resets.read_text().split() == ["reset", "reset"]
+    assert git(f.repo, "status", "--porcelain", "--untracked-files=no") == ""
+    assert differences(recompute(line, Inputs(f.repo, tmp_path / "replay")), line) == []
+
+
+def test_without_a_test_that_fails_on_the_base_verify_hands_the_fix_agent_that_finding(f):
+    """A test-lane change with no test that shows it: the suite passes after one fix, but nothing the branch adds or
+    changes fails on the base, so verify fails that attempt and the fix agent is told, and its test passes the next."""
+    f.route = {"lane": "test", "work_type": "chore", "load_graph": False, "abstained": False}
+    f.engine.tests = False
+
+    def adds_the_test(root, spec):
+        if "fails on the base" in f.engine.calls[-1].prompt:
+            (root / "tests").mkdir(exist_ok=True)
+            (root / "tests" / "test_discount.py").write_text(F2P_TEST)
+
+    f.engine.actions["fix"] = adds_the_test
+    base = git(f.repo, "rev-parse", "main")
+    item = f.runner().run("LFS-1", issue=1)
+    assert statuses(item) == [(name, "skipped" if name == "decide" else "passed") for name in STAGES]
+    first, second = decisions(f, "fail-to-pass")
+    assert (first["verdict"], first["tests"], first["named"]) == ("fail", [], None)
+    assert (second["verdict"], second["named"]) == ("pass", F2P)
+    fixes = prompts(f, "fix")
+    assert len(fixes) == 2 and "fails on the base" not in fixes[0].prompt
+    assert f"The branch adds or changes no test, and verify needs one that fails on the base ({base[:12]})" in fixes[
+        1].prompt
+    assert "2 fix attempt(s)" in item.stage("verify").evidence and item.metrics["fail_to_pass"] == F2P
+
+
+TRUSTED_CONTRACTS = ('from ontofactory.pdd.spec import Spec\n\nspec = Spec(target="app.discount:needs_approval", '
+                     'item="LFS-1")\nspec.trusted("T1", guards="frappe.get_roles", assumes="roles of the session user", '
+                     'test="tests/test_boundaries.py::test_roles")\n')
+SMOKE_PLAN = ("## Tasks\n- app/discount.py\n- tests/test_discount.py\n\n## Smoke scenarios\n"
+              "- `tests/smoke/lfs_1.py`: `scenario_low` (planned). Given a 5% order, then it submits.\n")
+BOUNDARY = "def test_roles():\n    roles = ('Sales Manager',)\n    assert 'Sales Manager' in roles\n"
+SCENARIO = "def scenario_low(ctx):\n    order = ctx.order(5)\n    assert order.submitted\n"
+CHECK_FILES = ("tests/smoke/lfs_1.py", "tests/test_boundaries.py")
+
+
+def plans_checks(root, spec):
+    (spec / "contracts.py").write_text(TRUSTED_CONTRACTS)
+    (spec / "build-plan.md").write_text(SMOKE_PLAN)
+
+
+def writes_checks(root, spec):
+    (root / "tests" / "smoke").mkdir(parents=True, exist_ok=True)
+    (root / "tests" / "test_boundaries.py").write_text(BOUNDARY)
+    (root / "tests" / "smoke" / "lfs_1.py").write_text(SCENARIO)
+
+
+def with_checks(f):
+    f.engine.actions["plan"] = plans_checks
+    f.engine.actions["plan_checks"] = writes_checks
+
+
+def test_a_separate_agent_writes_the_checks_at_plan_and_decide_freezes_them_in_the_spec_hash(f):
+    """gates/MISSION.md, phase 2 (LFS-1's implement agent wrote the trusted tests and smoke scenarios its own code had to
+    pass). After the planning agents, a separate agent call writes the trusted-boundary tests and smoke scenarios the
+    spec names, and may write nothing else; the plan commit records their digests in specs/<id>/checks.json, which the
+    spec hash decide freezes covers."""
+    from ontofactory.lifecycle.integrity import check_digest
+
+    with_checks(f)
+    item = f.runner().run("LFS-1", issue=1)
+    assert statuses(item)[-2:] == [("plan", "passed"), ("decide", "waiting")]
+    assert [c.name for c in f.engine.calls] == ["plan", "review_intent", "review_overpromise", "plan_checks"]
+    (call,) = prompts(f, "plan_checks")
+    assert call.tools == PLAN_TOOLS and all(path in call.prompt for path in CHECK_FILES)
+    assert json.loads(git(f.repo, "show", "factory/LFS-1:specs/LFS-1/checks.json")) == {"checks": {
+        CHECK_FILES[0]: check_digest(SCENARIO.encode()), CHECK_FILES[1]: check_digest(BOUNDARY.encode())}}
+    assert set(CHECK_FILES) <= set(committed(f)) and "checks agent wrote 2 frozen check(s)" in item.stage("plan").evidence
+    f.answer_cards()
+    item = f.runner().run("LFS-1")
+    assert statuses(item) == [(name, "passed") for name in STAGES]
+    spec = f.repo / "specs" / "LFS-1"
+    frozen = git(f.repo, "show", "factory/LFS-1:specs/LFS-1/approved.sha256")
+    assert frozen == spec_hash(spec) == item.metrics["spec_hash"]
+    (spec / "checks.json").write_text("{}\n")
+    assert spec_hash(spec) != frozen
+
+
+def test_the_checks_agent_may_write_only_the_checks_the_spec_names_outside_protected_paths(f):
+    with_checks(f)
+
+    def strays(root, spec):
+        writes_checks(root, spec)
+        (root / "app").mkdir(exist_ok=True)
+        (root / "app" / "discount.py").write_text("def needs_approval(bp):\n    return True\n")
+
+    f.engine.actions["plan_checks"] = strays
+    item = f.runner().run("LFS-1", issue=1)
+    assert statuses(item)[-1] == ("plan", "failed")
+    assert "checks agent changed paths" in item.stage("plan").evidence and "app/discount.py" in item.stage(
+        "plan").evidence
+    assert not (f.repo / "app" / "discount.py").exists()
+
+    f.config.project.protected_paths = ["tests/smoke/"]  # a check where implement and fix may not go is refused
+    f.engine.actions["plan_checks"] = writes_checks
+    item = f.runner().run("LFS-1", restart_from="plan")
+    assert statuses(item)[-1] == ("plan", "failed") and len(prompts(f, "plan_checks")) == 1
+    assert "tests/smoke/lfs_1.py" in item.stage("plan").evidence and "protected" in item.stage("plan").evidence
+
+
+def test_a_frozen_check_changed_after_decide_goes_to_a_separate_reviewer_and_is_accepted_once(f, tmp_path):
+    """A change to a frozen check needs a separate reviewer at the same assertion strength. The implement agent fixes
+    a trusted test's setup and keeps its assertion; at verify a reviewer agent that can change nothing compares the
+    frozen and the changed text, answers RESULT: same strength, and a frozen-check decision line accepts that version,
+    so the next verify attempt does not ask again. Replay recomputes the line."""
+    from ontofactory.lifecycle.replay import Inputs, differences, recompute
+
+    with_checks(f)
+    f.engine.actions["implement"] = lambda root, spec: (root / "tests" / "test_boundaries.py").write_text(
+        BOUNDARY.replace("('Sales Manager',)", "('Sales Manager', 'Sales User')"))
+    f.engine.replies["review_check"] = "Only the fixture changed.\nRESULT: same strength"
+    item = f.through_decide()
+    assert statuses(item) == [(name, "passed") for name in STAGES]
+    (review,) = prompts(f, "review_check")  # the red suite sent one fix, and the second attempt asked nobody
+    assert review.tools == ["Read", "Grep", "Glob"] and "tests/test_boundaries.py" in review.prompt
+    assert "('Sales Manager',)" in review.prompt and "('Sales Manager', 'Sales User')" in review.prompt
+    (line,) = decisions(f, "frozen-check")
+    assert (line["verdict"], line["acted"], line["path"], line["floor"], line["result"]) == (
+        "pass", True, "tests/test_boundaries.py", [], "RESULT: same strength")
+    agent = next(r for r, _ in log_lines(f) if r["kind"] == "agent" and r["role"] == "review_check")
+    assert agent["seq"] == line["seq"] - 1 and agent["stage"] == "verify"
+    assert differences(recompute(line, Inputs(f.repo, tmp_path / "replay")), line) == []
+
+
+def test_a_frozen_check_that_loses_an_assertion_or_that_the_reviewer_finds_weaker_is_refused(f):
+    with_checks(f)
+    smoke = f.repo / "tests" / "smoke" / "lfs_1.py"
+    f.engine.actions["implement"] = lambda root, spec: smoke.write_text(
+        SCENARIO.replace("    assert order.submitted\n", "    order.submit()\n"))
+    item = f.through_decide()
+    assert statuses(item)[-1] == ("verify", "failed")
+    evidence = item.stage("verify").evidence
+    assert "frozen check tests/smoke/lfs_1.py changed after decide" in evidence and "a person must decide" in evidence
+    assert "scenario_low has 0 assertion(s), 1 when frozen" in evidence
+    assert prompts(f, "review_check") == [] and f.prover.proved == 0  # refused on its face, before any reviewer
+    (line,) = decisions(f, "frozen-check")
+    assert (line["verdict"], line["result"], line["floor"]) == ("fail", None,
+                                                                 ["scenario_low has 0 assertion(s), 1 when frozen"])
+
+    smoke.write_text(SCENARIO.replace("ctx.order(5)", "ctx.order(5, strict=False)"))  # a person's edit, uncommitted
+    item = f.runner().run("LFS-1")
+    assert "uncommitted" in item.stage("verify").evidence and prompts(f, "review_check") == []
+    git(f.repo, "commit", "-qam", "loosen the order")
+    f.engine.replies["review_check"] = "strict=False lets a refused order through.\nRESULT: weaker, strict=False"
+    item = f.runner().run("LFS-1")
+    assert statuses(item)[-1] == ("verify", "failed") and len(prompts(f, "review_check")) == 1
+    assert "RESULT: weaker, strict=False" in item.stage("verify").evidence
+    assert [(r["verdict"], r["result"]) for r in decisions(f, "frozen-check")][1:] == [
+        ("fail", "RESULT: weaker, strict=False")]
 
 
 # ---------------------------------------------------------------- ontofactory check at the end of verify
@@ -1204,7 +1407,8 @@ def test_every_stage_attempt_decision_agent_call_and_push_is_a_line_in_a_hash_ch
         ("agent", "plan", "plan"), ("agent", "plan", "review_intent"), ("agent", "plan", "review_overpromise"),
         ("stage", "plan", "passed"), ("stage", "decide", "waiting"),
         ("human", "card"), ("stage", "decide", "passed"), ("agent", "implement", "implement"),
-        ("stage", "implement", "passed"), ("agent", "verify", "fix"), *(("decision", rule) for rule in CHECK_RULES),
+        ("stage", "implement", "passed"), ("agent", "verify", "fix"), ("decision", "fail-to-pass"),
+        *(("decision", rule) for rule in CHECK_RULES),
         ("stage", "verify", "passed"), ("push",), ("stage", "pr", "passed"), ("ci",), ("stage", "ci", "passed"),
         ("human", "approval"), ("stage", "approve", "passed"), ("stage", "merge", "passed"),
         ("stage", "deploy", "passed"), ("stage", "smoke", "passed"), ("end", "delivered")]

@@ -157,8 +157,10 @@ def test_tests_approval_and_protected_path_keys_load(tmp_path):
     config = load_config(write(tmp_path, (
         '[tests]\ncommand = "bash sandbox/test-app.sh"\n'
         'trusted_command = "bash sandbox/test-app.sh --module {module} --test {name}"\n'
+        'reset_command = "bash sandbox/test-app.sh --drop"\n'
         '[approval]\ncard_approvers = ["sandbox-operator"]\n'
         '[project]\nprotected_paths = ["sandbox/", "tests/smoke/run.py"]\n')))
     assert config.tests.command == "bash sandbox/test-app.sh" and "{module}" in config.tests.trusted_command
+    assert config.tests.reset_command == "bash sandbox/test-app.sh --drop" and from_dict({}).tests.reset_command == ""
     assert config.approval.card_approvers == ["sandbox-operator"]
     assert config.project.protected_paths == ["sandbox/", "tests/smoke/run.py"]
