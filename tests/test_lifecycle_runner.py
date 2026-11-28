@@ -16,7 +16,8 @@ import pytest
 from ontofactory.config import from_dict
 from ontofactory.lifecycle.model import STAGES, Item, Run, Stage, load, save
 from ontofactory.lifecycle.runner import (
-    CODE_TOOLS, PLAN_TOOLS, PROMPTS_DIR, REVIEW_TOOLS, PddProver, Proof, Runner, _blocked, spec_hash, split_command,
+    CODE_TOOLS, PLAN_TOOLS, PROMPTS_DIR, REVIEW_TOOLS, PddProver, Proof, Runner, _blocked, _default_router, spec_hash,
+    split_command,
 )
 
 ISSUE = "https://github.com/o/r/issues/1"
@@ -428,6 +429,31 @@ def test_human_lane_item_stops_after_route_with_a_comment(f):
     calls = len(f.github.calls)
     assert f.runner().run("LFS-2") == item and len(f.github.calls) == calls  # nothing more to do
     assert f.runner().pending(item) == []
+
+
+def test_the_router_reads_the_issue_without_the_lane_and_type_labels_route_posts(f, monkeypatch, tmp_path):
+    """route posts lane: and type: labels on the issue (runner.py:249). Routing that issue again, after a
+    restart, must not read the factory's own answers back: the probabilities are the same with and
+    without those labels on the issue. The real local router answers, its model cached in tmp."""
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "router-cache"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "router-cache"))
+    f.config.router.backend = "local"
+    runner = Runner(f.repo, f.config, f.engine, f.github, _default_router(f.config),
+                    lambda work_item: (None, BRIEF, IMPACT), f.prover, f.clock, prompts_dir=f.prompts)
+    first = runner.run("LFS-1", issue=1, stop_after="route").route["probabilities"]
+    (_, _, posted), = f.github.named("issue_add_labels")
+    assert [label.split(":")[0] for label in posted] == ["lane", "type"]
+
+    view = f.github.issue_view
+
+    def labelled(ref):
+        data = view(ref)
+        return {**data, "labels": [*data["labels"], *({"name": x} for x in posted)]}
+
+    f.github.issue_view = labelled
+    item = runner.run("LFS-1", restart_from="intake", stop_after="route")
+    assert all(label in item.stage("intake").evidence for label in posted)  # the issue now carries them
+    assert item.route["probabilities"] == first
 
 
 def test_a_person_assigns_a_lane_after_the_router_hands_an_item_to_a_person(f):

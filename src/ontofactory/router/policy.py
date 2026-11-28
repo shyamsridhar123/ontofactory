@@ -27,6 +27,9 @@ DATA_DIR = Path(__file__).resolve().parent / "data"
 TRAIN_PATH = DATA_DIR / "routing_train.jsonl"
 BACKENDS = ("auto", "local", "md1")
 STATE_MAX_CHARS = 8000
+# route's own answers, which the runner posts on the issue as lane:<lane> and type:<work type>
+# (lifecycle/runner.py:205 and :249). A later route of the same issue must not read them back as input.
+ANSWER_LABELS = ("lane:", "type:")
 
 WORK_TYPE = Question("work_type", "choice", "What kind of work does this software work item ask for?", {
     "feature": "Asks for new behavior or a change to behavior that works as designed today: a new "
@@ -229,9 +232,11 @@ def route(work_item: dict, concept_hits: Iterable = (), backend: str = "auto", *
           model_path: str | os.PathLike | None = None,
           client: Md1Client | None = None) -> RoutingDecision:
     """Route one work item (dict with id, title, body, labels) given its ontology concept hits
-    (ids or (id, score) pairs)."""
+    (ids or (id, score) pairs). Labels that carry an earlier route's answer (ANSWER_LABELS) are ignored."""
     if backend not in BACKENDS:
         raise ValueError(f"backend must be one of {BACKENDS}, got {backend!r}")
+    work_item = {**work_item, "labels": [label for label in label_names(work_item.get("labels"))
+                                         if not label.lower().startswith(ANSWER_LABELS)]}
     thresholds = thresholds or Thresholds()
     concepts = concept_ids(concept_hits)
     probs: dict[str, dict[str, float]] = {}

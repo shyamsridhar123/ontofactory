@@ -16,14 +16,30 @@ RECEIPT_KEYS = ("proved", "checked", "trusted", "uncovered")
 
 
 def add_engine_result(metrics: dict, result: object) -> None:
-    """Add one engine run's cost, tokens and wall time to an item's metrics."""
+    """Add one engine run's cost, tokens, premium requests, model and wall time to an item's metrics.
+
+    usage holds token counts by kind: Claude's keys end in _tokens, Copilot's are input, cache_read,
+    cache_write and output. A failed call (a timeout, a start failure or an error before any usage
+    checkpoint: not ok and no usage) counts in agent_failed_calls and adds no tokens, premium requests
+    or model, so it never reads as a call that used nothing.
+    """
     metrics["agent_calls"] = metrics.get("agent_calls", 0) + 1
     metrics["agent_cost_usd"] = round(metrics.get("agent_cost_usd", 0.0) + (result.cost_usd or 0.0), 6)
     metrics["agent_duration_s"] = round(metrics.get("agent_duration_s", 0.0) + (result.duration_s or 0.0), 3)
     tokens = metrics.setdefault("agent_tokens", {})
+    failed = not getattr(result, "ok", True) and not result.usage
+    metrics["agent_failed_calls"] = metrics.get("agent_failed_calls", 0) + int(failed)
+    if failed:
+        return
     for key, value in (result.usage or {}).items():
-        if key.endswith("_tokens") and isinstance(value, (int, float)):
+        if isinstance(value, (int, float)):
             tokens[key] = tokens.get(key, 0) + value
+    premium = getattr(result, "premium_requests", None)
+    if isinstance(premium, (int, float)):
+        metrics["agent_premium_requests"] = round(metrics.get("agent_premium_requests", 0) + premium, 6)
+    model = getattr(result, "model", None)
+    if model and model not in metrics.setdefault("agent_models", []):
+        metrics["agent_models"].append(model)
 
 
 def _time(stamp: str) -> datetime:

@@ -35,6 +35,8 @@ class EngineResult:
     session_id: str | None
     ok: bool
     error: str | None = None
+    premium_requests: float | None = None  # Copilot reports these; Claude reports cost_usd instead
+    model: str | None = None
 
 
 class _KeepUnknown(dict):

@@ -53,8 +53,8 @@ def resolve_command(command: str) -> str:
     return path
 
 
-def parse_events(lines: Sequence[str]) -> tuple[EngineResult, dict]:
-    """Parse Copilot CLI JSON lines into an EngineResult plus extras (premium_requests, model)."""
+def parse_events(lines: Sequence[str]) -> EngineResult:
+    """Parse Copilot CLI JSON lines into an EngineResult with its premium requests and model."""
     text, session_id, model, usage, premium, exit_code = "", None, None, {}, None, None
     for line in lines:
         try:
@@ -75,8 +75,8 @@ def parse_events(lines: Sequence[str]) -> tuple[EngineResult, dict]:
             exit_code = event.get("exitCode")
             premium = (event.get("usage") or {}).get("premiumRequests")
     ok = exit_code == 0
-    result = EngineResult(text, usage, None, 0.0, session_id, ok, None if ok else f"copilot exit code {exit_code}")
-    return result, {"premium_requests": premium, "model": model}
+    return EngineResult(text, usage, None, 0.0, session_id, ok, None if ok else f"copilot exit code {exit_code}",
+                        premium, model)
 
 
 class CopilotEngine:
@@ -87,7 +87,6 @@ class CopilotEngine:
         self.max_turns = max_turns  # Copilot CLI has no turn cap; kept for interface parity
         self.timeout_s = timeout_s
         self.reasoning_effort = reasoning_effort
-        self.last_extras: dict = {}
 
     def argv(self, prompt_rel: str, allowed_tools: Sequence[str], add_dirs: Sequence[str | Path] = ()) -> list[str]:
         cmd = [resolve_command(self.command), "-p",
@@ -126,7 +125,7 @@ class CopilotEngine:
             return EngineResult("", {}, None, time.monotonic() - start, None, False, f"could not start copilot: {exc}")
         finally:
             prompt_file.unlink(missing_ok=True)
-        result, self.last_extras = parse_events(proc.stdout.splitlines())
+        result = parse_events(proc.stdout.splitlines())
         result.duration_s = time.monotonic() - start
         if proc.returncode != 0 and result.ok:
             result.ok, result.error = False, f"copilot process exit code {proc.returncode}"

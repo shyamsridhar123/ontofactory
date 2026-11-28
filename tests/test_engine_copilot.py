@@ -13,14 +13,14 @@ HOSTILE = 'title"; & calc.exe | rm -rf / $(whoami) %PATH% ^& echo pwned'
 
 
 def test_parse_real_event_stream():
-    result, extras = parse_events(FIXTURE.read_text(encoding="utf-8").splitlines())
+    result = parse_events(FIXTURE.read_text(encoding="utf-8").splitlines())
     assert result.ok and result.text == "ok" and result.session_id
-    assert extras["premium_requests"] == 1
+    assert (result.premium_requests, result.model) == (1, "gpt-6.1-sol")
     assert result.usage.get("cache_write", 0) > 0
 
 
 def test_parse_failure_and_garbage():
-    result, _ = parse_events(["not json", json.dumps({"type": "result", "exitCode": 1})])
+    result = parse_events(["not json", json.dumps({"type": "result", "exitCode": 1})])
     assert not result.ok and "exit code 1" in result.error
 
 

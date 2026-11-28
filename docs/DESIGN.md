@@ -169,6 +169,9 @@ ontology concept hits), `md1` (when `ONTOFACTORY_DECISION_ENDPOINT` is set; `sys
 https://cognitiveservices.azure.com` or `ONTOFACTORY_DECISION_API_KEY`; on error or timeout each
 question falls back to `local` and the answer records `backend`).
 
+The router ignores `lane:` and `type:` labels on the issue: route posts its own answers there, and
+routing the issue again must not read them back.
+
 ### PDD (`pdd/spec.py`)
 
 ```python
@@ -232,8 +235,9 @@ in every artifact.
 
 ## Measurement
 
-Per item: lead time, stage durations, agent tokens and cost, routing probabilities and abstentions,
-clauses proved / checked / trusted / uncovered, mutation score, CI duration and result, deploy result,
-smoke result, incidents within the run that suspect the item's PR (change failure). The no-ontology
-control for the brief (random concepts at the same token budget) is a planned experiment, recorded as
-not run until it runs.
+Per item: lead time, stage durations, agent tokens, premium requests, models and cost, failed agent
+calls (a timeout, a start failure or an error before any usage was reported; counted, never added as
+zero usage), routing probabilities and abstentions, clauses proved / checked / trusted / uncovered,
+mutation score, CI duration and result, deploy result, smoke result, incidents within the run that
+suspect the item's PR (change failure). The no-ontology control for the brief (random concepts at the
+same token budget) is a planned experiment, recorded as not run until it runs.
