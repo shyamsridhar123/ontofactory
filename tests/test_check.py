@@ -131,6 +131,20 @@ def test_b1_names_framework_calls_no_trusted_entry_names_and_the_graph_decides_i
     assert main(["check", "--repo", str(repo), "--base", base, "--head", base, "--item", "FO-1", "--lane", "test"]) == 0
 
 
+def test_b2_counts_a_new_packages_init_as_planned_and_leaves_test_files_out(repo, tmp_path):
+    """Plans name files by path, so a package's __init__.py counts as named when the plan names a path under its
+    directory. Test files are left out: verify itself asks the fix agent for a test the plan never named."""
+    head = change(repo, {
+        "specs/FO-1/build-plan.md": "## Tasks\n1. Files: `frappe_app/discounts/policy.py`.\n",
+        "frappe_app/discounts/__init__.py": "",
+        "frappe_app/discounts/policy.py": "def cap():\n    return 20\n",
+        "frappe_app/tests/test_policy.py": "def test_cap():\n    assert True\n",
+        "frappe_app/test_cap.py": "def test_cap():\n    assert True\n",
+        "frappe_app/extra.py": "def orphan():\n    return None\n"})
+    assert found(repo, tmp_path, head, "test")["B2"] == [
+        "frappe_app/extra.py changed, and specs/FO-1/build-plan.md names it by neither path nor module"]
+
+
 def test_b3_reaches_changed_code_through_calls_doc_event_dispatch_after_install_and_patches(repo, tmp_path):
     """A test module that names Field Order reaches the handlers of its events (and the "*" events), and through
     calls what they call; the test site also runs the after_install hooks and the patches.txt modules. Only the
@@ -181,15 +195,19 @@ def test_r_copy_wants_explicit_copy_flags_on_new_fields_of_submittable_doctypes_
 
 def test_r_money_flags_test_lane_changes_that_touch_money_fields(repo, tmp_path):
     """line_amount is a helper the on_submit handler passes its doc and rows to, so the ontology types them: it reads
-    a Currency and a Percent field, and Field Order Item.qty, a Float on the money list."""
+    a Currency and a Percent field. It also reads qty, a field [ontology] money_fields names: a money-list hit is read
+    from the function's own code by field name, so it needs no ontology and an empty one leaves it (gates/MISSION.md
+    check 4: money-list hits cannot earn the ontology credit)."""
     head = change(repo, {"frappe_app/handlers.py": ("return line.qty * line.rate * (100 - order.discount_percent) / 100",
                                                     "return round(line.qty * line.rate * (100 - order.discount_percent) / 100, 2)")})
+    listed = "frappe_app.handlers.line_amount reads qty, which [ontology] money_fields lists as Field Order Item.qty"
     assert sorted(found(repo, tmp_path, head, "test")["R-MONEY"]) == [
-        "frappe_app.handlers.line_amount reads Field Order Item.qty, on [ontology] money_fields",
         "frappe_app.handlers.line_amount reads Field Order Item.rate, a Currency field",
-        "frappe_app.handlers.line_amount reads Field Order.discount_percent, a Percent field"]
+        "frappe_app.handlers.line_amount reads Field Order.discount_percent, a Percent field", listed]
     assert found(repo, tmp_path, head, "proof")["R-MONEY"] == []  # the proof lane is where money changes belong
-    assert found(repo, tmp_path, head, "test", ontology=EMPTY_ONTOLOGY)["R-MONEY"] == []
+    assert found(repo, tmp_path, head, "test", ontology=EMPTY_ONTOLOGY)["R-MONEY"] == [listed]
+    assert found(repo, tmp_path, head, "test", graph=EMPTY_GRAPH)["R-MONEY"] == found(repo, tmp_path, head, "test")[
+        "R-MONEY"]
 
 
 def test_r_access_flags_docperm_rows_field_levels_permission_hooks_and_role_calls(repo, tmp_path):
@@ -208,8 +226,9 @@ def test_r_access_flags_docperm_rows_field_levels_permission_hooks_and_role_call
     assert access == [f"{ORDER_JSON}: its DocPerm rows changed", "Field Order.margin has permlevel 2",
                       "frappe_app/hooks.py: has_permission changed", "frappe_app.perms.has_permission is a permission hook",
                       "frappe_app.perms.has_permission calls frappe.get_roles"]
-    blind = found(repo, tmp_path, head, "test", ontology=EMPTY_ONTOLOGY)["R-ACCESS"]
-    assert blind == [access[0], access[2], access[3]]  # field levels and calls come from the ontology
+    # only the field level comes from the ontology; the role call comes from the code graph, as B1 reads calls
+    assert found(repo, tmp_path, head, "test", ontology=EMPTY_ONTOLOGY)["R-ACCESS"] == [*access[:1], *access[2:]]
+    assert found(repo, tmp_path, head, "test", graph=EMPTY_GRAPH)["R-ACCESS"] == access[:4]
     assert found(repo, tmp_path, head, "proof")["R-ACCESS"] == []
 
 
@@ -299,4 +318,4 @@ def test_a_check_line_with_no_lane_before_it_is_not_recomputed(repo, tmp_path, c
     log = write(tmp_path / "attempts.jsonl", {"kind": "decision", "rule": "B2", "verdict": "pass", "acted": False,
                                               "rule_version": 1, "base": base, "head": base})
     assert main(["replay", "--repo", str(repo), "--item", "FO-1", "--at", AT, "--record", str(log)]) == 1
-    assert capsys.readouterr().out.startswith("1 MISMATCH B2: no route, agent-escalation or lane line")
+    assert capsys.readouterr().out.startswith("1 MISMATCH B2: no route, escalation or lane line")

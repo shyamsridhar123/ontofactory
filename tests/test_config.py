@@ -103,7 +103,7 @@ def test_wrong_types_are_rejected(tmp_path, toml, message):
 
 
 @pytest.mark.parametrize("router, message", [
-    ({"backend": "gpt"}, "backend must be one of auto, local, md1"),
+    ({"backend": "gpt"}, "backend must be one of auto, local, md1, rule"),
     ({"act_threshold": 0.0}, "act_threshold"),
     ({"noul_yes": 0.3, "noul_no": 0.5}, "noul_no < noul_yes"),
     ({"noul_yes": 1.2}, "noul_no < noul_yes <= 1"),
@@ -145,12 +145,33 @@ def test_rules_table_sets_each_check_rules_mode_and_money_fields_load(tmp_path):
     config = load_config(write(tmp_path, '[rules]\nB1 = "block"\n"R-COPY" = "off"\n\n'
                                          '[ontology]\nmoney_fields = ["Sales Order.additional_discount_percentage"]\n'))
     assert config.rules == {"B1": "block", "R-COPY": "off"}
+    assert (config.mode("B1"), config.mode("R-COPY"), config.mode("B2")) == ("block", "off", "shadow")
     assert config.ontology.money_fields == ["Sales Order.additional_discount_percentage"]
     assert Config().rules == {}
-    with pytest.raises(ConfigError, match=r"\[rules\]: unknown rule 'B4'; expected one of B1, B2, B3, R-COPY"):
+    with pytest.raises(ConfigError, match=r"\[rules\]: unknown rule 'B4'; expected one of router-escalation, "
+                                          r"router-downgrade, strictest-path-abstention, B1, B2, B3, R-COPY"):
         from_dict({"rules": {"B4": "shadow"}})
     with pytest.raises(ConfigError, match=r"\[rules\] B2: expected one of block, shadow, off, got 'soft'"):
         from_dict({"rules": {"B2": "soft"}})
+
+
+# the 11 rule ids of the protocol block, in gates/mission_gate.py's order: check 6 compares each with [rules]
+PROTOCOL_RULES = ("router-escalation", "router-downgrade", "strictest-path-abstention", "B1", "B2", "B3", "R-COPY",
+                  "R-MONEY", "R-ACCESS", "R-GUARD", "brief-impact")
+
+
+def test_rules_table_takes_all_eleven_protocol_rules_and_each_has_a_default_mode(tmp_path):
+    """Check 6 wants one key per protocol rule in larkspur-erp's [rules]. The lane policy's escalations and the brief
+    act unless [rules] says otherwise, as phase 2 built them; the router downgrade and the check rules only log."""
+    from ontofactory.config import RULES
+
+    assert RULES == PROTOCOL_RULES
+    table = "".join(f'"{rule}" = "{mode}"\n' for rule, mode in zip(PROTOCOL_RULES, ("shadow", "block", "off") * 4))
+    config = load_config(write(tmp_path, f"[rules]\n{table}"))
+    assert config.rules == dict(zip(PROTOCOL_RULES, ("shadow", "block", "off") * 4))
+    assert {rule: Config().mode(rule) for rule in PROTOCOL_RULES} == {
+        "router-escalation": "block", "router-downgrade": "shadow", "strictest-path-abstention": "block",
+        **dict.fromkeys(PROTOCOL_RULES[3:10], "shadow"), "brief-impact": "block"}
 
 
 def test_tests_approval_and_protected_path_keys_load(tmp_path):

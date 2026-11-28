@@ -1,4 +1,5 @@
 import json
+import re
 import string
 import subprocess
 
@@ -193,6 +194,30 @@ def test_the_checks_implement_must_pass_come_from_a_separate_agent_and_stay_froz
     assert "specs/{item_id}/checks.json" in implement and "Do not change them" in implement
     assert "trusted-boundary test" in (claude.PROMPTS / "plan_checks.md").read_text(encoding="utf-8")
     assert "RESULT: same strength" in (claude.PROMPTS / "review_check.md").read_text(encoding="utf-8")
+
+
+# one id R-GUARD resolves (lifecycle/check.py): a dotted Python path, `:` allowed before the function; a DocType; or
+# DocType.event or DocType.fieldname
+GUARD_ID = re.compile(r"[a-z_]\w*(?:[.:][A-Za-z_]\w*)+|[A-Z][\w ]*\w(?:\.[a-z_]\w*)?")
+
+
+def test_plan_teaches_guards_values_r_guard_can_resolve():
+    """R-GUARD fires on a guards value that names no Symbol, DocEvent, DocType or Field id, and LFS-1's planner copied
+    plan.md's prose example into all nine of its guards. Every guards value the template shows is one such id, and
+    the rule names the accepted forms and sends prose to assumes."""
+    text = (claude.PROMPTS / "plan.md").read_text(encoding="utf-8")
+    guards = re.findall(r'guards="([^"]*)"', text)
+    assert len(guards) >= 2 and all(GUARD_ID.fullmatch(g) for g in guards), guards
+    assert "Stock Entry.before_submit" in guards and 'assumes="hooks.py doc_events runs ' in text
+    rule = next(line for line in text.splitlines() if "`guards`" in line)
+    assert all(form in rule for form in ("DocType.event", "DocType.fieldname", "`assumes`"))
+
+
+def test_the_fix_agent_never_gets_a_finding_only_the_proof_lane_can_clear():
+    """R-MONEY and R-ACCESS acting in the test lane move the item to the proof lane instead of calling the fix agent
+    (runner._check_escalate), so fix.md explains neither rule and no longer counts a lane change as its problem."""
+    fix = (claude.PROMPTS / "fix.md").read_text(encoding="utf-8")
+    assert "R-MONEY" not in fix and "R-ACCESS" not in fix and "item's lane" not in fix
 
 
 @pytest.mark.parametrize("name", sorted(TEMPLATE_FIELDS))

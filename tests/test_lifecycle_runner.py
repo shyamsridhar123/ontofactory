@@ -215,7 +215,8 @@ class Factory:
             "project": {"name": "larkspur-erp", "github": "o/r", "default_branch": "main"},
             "pdd": {"max_fix_attempts": 2},
             "tests": {"command": f'"{py}" "{posix(scripts / "suite.py")}"',
-                      "trusted_command": f'"{py}" "{posix(scripts / "one_test.py")}"'},
+                      "trusted_command": f'"{py}" "{posix(scripts / "one_test.py")}"',
+                      "reset_command": f'"{py}" "{posix(scripts / "reset.py")}" "{posix(tmp / "resets.txt")}"'},
             "deploy": {"command": f'"{py}" "{posix(scripts / "deploy.py")}" "{posix(self.deployed)}"'},
             "smoke": {"command": f'"{py}" "{posix(scripts / "smoke.py")}" "{posix(self.smoked)}" {{item}}'},
             "approval": {"approver": APPROVER},
@@ -575,7 +576,12 @@ def test_a_test_lane_agent_that_needs_the_proof_lane_switches_the_item_to_proof(
     assert route["verdict"] == "test"  # the route line keeps the lane the router gave
     assert (esc["verdict"], esc["acted"], esc["role"], esc["from_lane"], esc["result"]) == (
         "proof", True, "plan_test", "test", "RESULT: needs proof lane")
-    assert recompute(esc, None) == {"verdict": "proof", "rule_version": esc["rule_version"]}
+    # replay recomputes the line from the agent line before it, which records the agent's RESULT line
+    before = [r for r, _ in lines if r["seq"] < esc["seq"]]
+    assert (before[-1]["role"], before[-1]["result"]) == ("plan_test", "RESULT: needs proof lane")
+    assert recompute(esc, None, before) == {"verdict": "proof", "rule_version": esc["rule_version"]}
+    assert "no plan_test call" in recompute(esc, None, [*before[:-1], {**before[-1], "result": "RESULT: done"}])
+    assert "not the test lane" in recompute(esc, None, [r for r in before if r.get("rule") != "route"])
     assert [c[2] for c in f.github.named("issue_add_labels")] == [["lane:test", "type:chore"], ["lane:proof"]]
     events = [c[3] if c[0] == "status" else c[:3] for c in f.github.calls]
     assert events.index(digest) < events.index(("issue_add_labels", ISSUE, ["lane:proof"]))
@@ -583,6 +589,39 @@ def test_a_test_lane_agent_that_needs_the_proof_lane_switches_the_item_to_proof(
 
 
 D0_ANSWERED = "Answer: {answer}\nApproved by: sandbox-operator\n"
+
+
+def test_an_implement_test_agent_that_needs_the_proof_lane_switches_the_item_to_proof(f):
+    """Phase 2 (gates/MISSION.md): an implement_test agent's `RESULT: needs proof lane` switches the item to proof
+    instead of failing the stage. What the agent changed is undone, an agent-escalation line follows its agent line
+    and comes before the lane:proof label, and plan starts again in the proof lane, so the item waits at decide for
+    a person's answers. Replay recomputes the line from the implement_test agent line before it."""
+    from ontofactory.lifecycle.replay import recompute
+
+    f.route = {"lane": "test", "work_type": "chore", "load_graph": False, "abstained": False}
+    f.engine.replies["implement_test"] = "This changes who approves discounts.\nRESULT: needs proof lane"
+    item = f.runner().run("LFS-1", issue=1)
+    assert statuses(item) == [("intake", "passed"), ("route", "passed"), ("plan", "passed"), ("decide", "waiting")]
+    assert [c.name for c in f.engine.calls] == ["plan_test", "implement_test", "plan", "review_intent",
+                                                "review_overpromise"]
+    assert (item.route["lane"], item.route["escalated_by"]) == ("proof", "implement_test")
+    assert not (f.repo / "app" / "discount.py").exists() and not (f.repo / "tests" / "test_discount.py").exists()
+    assert git(f.repo, "log", "--format=%s", "main..factory/LFS-1").splitlines() == [
+        "LFS-1: plan, intent and decision cards", "LFS-1: plan (test lane)"]
+    lines = [r for r, _ in log_lines(f)]
+    (esc,) = [r for r in lines if r["kind"] == "decision" and r["rule"] == "agent-escalation"]
+    assert (esc["verdict"], esc["acted"], esc["role"], esc["from_lane"]) == ("proof", True, "implement_test", "test")
+    before = [r for r in lines if r["seq"] < esc["seq"]]
+    assert (before[-1]["role"], before[-1]["result"]) == ("implement_test", "RESULT: needs proof lane")
+    assert recompute(esc, None, before) == {"verdict": "proof", "rule_version": esc["rule_version"]}
+    assert [(r["stage"], r["status"]) for r in lines if r["kind"] == "stage"][-4:] == [
+        ("decide", "skipped"), ("implement", "skipped"), ("plan", "passed"), ("decide", "waiting")]
+    assert [c[2] for c in f.github.named("issue_add_labels")] == [["lane:test", "type:chore"], ["lane:proof"]]
+    same_as_record(f)
+
+    f.answer_cards()
+    item = f.runner().run("LFS-1")
+    assert statuses(item) == [(name, "passed") for name in STAGES] and f.prover.proved >= 1
 
 
 def answer_d0(f, answer, item_id="LFS-1"):
@@ -643,6 +682,21 @@ def test_impact_text_is_always_attached_and_the_fix_agent_gets_it_too(f):
     for name in ("plan", "review_overpromise", "implement", "fix"):
         assert IMPACT in prompts(f, name)[0].prompt, name
     assert item.metrics["impact_tokens"] == math.ceil(len(IMPACT) / 4)
+
+
+@pytest.mark.parametrize("mode", ["off", "shadow"])
+def test_brief_impact_not_in_block_mode_gives_no_agent_a_brief_or_impact(f, mode):
+    """[rules] brief-impact (gates/MISSION.md, "Live configuration"): only block mode gives agents the ontology brief
+    and the impact text. Otherwise every agent line hashes the empty brief, as the lean factory's do, and the
+    runner builds no ontology view for prompts (the injected router still gets one at route)."""
+    f.config.rules = {"brief-impact": mode}
+    f.prover.proofs = [BAD, GOOD]
+    item = f.through_decide()
+    assert statuses(item) == [(name, "passed") for name in STAGES]
+    assert f.views == 1 and not any(BRIEF in c.prompt or IMPACT in c.prompt for c in f.engine.calls)
+    agents = [r for r, _ in log_lines(f) if r["kind"] == "agent"]
+    assert len(agents) == 5 and {r["brief_sha256"] for r in agents} == {sha("")}
+    assert (item.metrics["brief_tokens"], item.metrics["impact_tokens"]) == (0, 0)
 
 
 def test_impact_text_keeps_the_nearest_ids_of_every_list_within_its_token_cap():
@@ -774,6 +828,18 @@ def test_verify_names_a_test_that_fails_on_the_base_and_passes_on_the_branch(f, 
     assert differences(recompute(line, Inputs(f.repo, tmp_path / "replay")), line) == []
 
 
+def test_a_base_run_with_a_trusted_command_and_no_reset_command_fails_verify_on_the_configuration(f):
+    """[tests] trusted_command runs tests in the repository's own environment (Larkspur: a Frappe test site the head
+    just migrated), so a run at the base with no reset_command would reuse what the head built, and a test that needs
+    the change could pass there. Verify fails on that configuration before any base run, and writes no fail-to-pass
+    line."""
+    f.config.tests.reset_command = ""
+    item = f.through_decide()
+    assert statuses(item)[-1] == ("verify", "failed")
+    assert "[tests] reset_command is empty" in item.stage("verify").evidence
+    assert decisions(f, "fail-to-pass") == [] and not (f.tmp / "resets.txt").exists()
+
+
 def test_without_a_test_that_fails_on_the_base_verify_hands_the_fix_agent_that_finding(f):
     """A test-lane change with no test that shows it: the suite passes after one fix, but nothing the branch adds or
     changes fails on the base, so verify fails that attempt and the fix agent is told, and its test passes the next."""
@@ -894,6 +960,8 @@ def test_a_frozen_check_changed_after_decide_goes_to_a_separate_reviewer_and_is_
         "pass", True, "tests/test_boundaries.py", [], "RESULT: same strength")
     agent = next(r for r, _ in log_lines(f) if r["kind"] == "agent" and r["role"] == "review_check")
     assert agent["seq"] == line["seq"] - 1 and agent["stage"] == "verify"
+    # the reviewer gets the item's brief like every other agent, so a FULL line never hashes the empty brief (check 7)
+    assert agent["brief_sha256"] == sha(BRIEF) != sha("") and BRIEF in review.prompt
     assert differences(recompute(line, Inputs(f.repo, tmp_path / "replay")), line) == []
 
 
@@ -905,7 +973,7 @@ def test_a_frozen_check_that_loses_an_assertion_or_that_the_reviewer_finds_weake
     item = f.through_decide()
     assert statuses(item)[-1] == ("verify", "failed")
     evidence = item.stage("verify").evidence
-    assert "frozen check tests/smoke/lfs_1.py changed after decide" in evidence and "a person must decide" in evidence
+    assert "frozen check tests/smoke/lfs_1.py changed since plan froze it" in evidence and "a person must decide" in evidence
     assert "scenario_low has 0 assertion(s), 1 when frozen" in evidence
     assert prompts(f, "review_check") == [] and f.prover.proved == 0  # refused on its face, before any reviewer
     (line,) = decisions(f, "frozen-check")
@@ -922,6 +990,27 @@ def test_a_frozen_check_that_loses_an_assertion_or_that_the_reviewer_finds_weake
     assert "RESULT: weaker, strict=False" in item.stage("verify").evidence
     assert [(r["verdict"], r["result"]) for r in decisions(f, "frozen-check")][1:] == [
         ("fail", "RESULT: weaker, strict=False")]
+
+
+def test_card_d0_answered_no_drops_the_frozen_checks_with_the_formal_spec(f):
+    """Card D0 answered no moves the item to the test lane before decide froze anything, so checks.json goes in the
+    same commit as contracts.py. The checks stay as ordinary tests, and an implement_test agent that corrects one is
+    not refused for changing a frozen check."""
+    with_checks(f)
+    f.route = {"lane": "proof", "work_type": "feature", "load_graph": True, "abstained": True,
+               "lane_source": "abstention"}
+    f.engine.actions["implement_test"] = lambda root, spec: (root / "tests" / "test_boundaries.py").write_text(
+        BOUNDARY.replace("('Sales Manager',)", "('Sales Manager', 'Sales User')"))
+    item = f.runner().run("LFS-1", issue=1)
+    assert statuses(item)[-1] == ("decide", "waiting") and "checks agent wrote 2" in item.stage("plan").evidence
+    answer_d0(f, "No. It only renames a label.")
+    item = f.runner().run("LFS-1")
+    assert statuses(item) == [(name, "passed") for name in STAGES], item.stages[-1].evidence
+    files = git(f.repo, "ls-tree", "-r", "--name-only", "factory/LFS-1").split()
+    assert "specs/LFS-1/checks.json" not in files and "specs/LFS-1/contracts.py" not in files
+    assert set(CHECK_FILES) <= set(files) and decisions(f, "frozen-check") == [] and prompts(f, "review_check") == []
+    d0 = git(f.repo, "log", "-1", "--name-status", "--format=%s", "--grep=D0", "factory/LFS-1")
+    assert "D\tspecs/LFS-1/checks.json" in d0 and "D\tspecs/LFS-1/contracts.py" in d0
 
 
 # ---------------------------------------------------------------- ontofactory check at the end of verify
@@ -962,12 +1051,19 @@ def test_verify_ends_with_a_check_line_per_rule_on_the_verified_head_and_shadow_
     assert [c.name for c in f.engine.calls].count("fix") == 1  # shadow acts on nothing
 
 
-def test_a_block_rule_that_fires_fails_verify_once_and_hands_the_fix_agent_its_findings(f):
-    """[rules] B2 = "block": B2 firing fails verify once, and the fix agent gets its findings. When it fires again on
-    the head after the fix, verify passes, the line still acted (check 6: acted exactly when a block rule fired) and
-    the ontofactory/check status on that head is a failure naming B2. An off rule writes no line."""
+def test_a_block_rule_that_fires_fails_verify_and_the_fix_agent_gets_its_findings(f):
+    """[rules] B2 = "block": B2 firing fails verify, the ontofactory/check status on that head is a failure naming B2,
+    and the fix agent gets its findings. Once the fix takes out the unplanned module, the next check fires nothing, so
+    the head verify passes and the PR gets is one whose check status is success (goal_gate.py rejects a merged PR
+    with a failure in its rollup). An off rule writes no line."""
     f.config.rules = {"B2": "block", "R-COPY": "off"}
     f.engine.actions["implement"] = unplanned
+
+    def takes_out_the_module(root, spec):
+        if "ontofactory check B2" in f.engine.calls[-1].prompt:
+            (root / "app" / "extra.py").unlink()
+
+    f.engine.actions["fix"] = takes_out_the_module
     item = f.through_decide()
     assert statuses(item) == [(name, "passed") for name in STAGES]
     fixes = prompts(f, "fix")
@@ -977,14 +1073,105 @@ def test_a_block_rule_that_fires_fails_verify_once_and_hands_the_fix_agent_its_f
     heads = list(dict.fromkeys(r["head"] for r in lines))
     assert len(heads) == 2 and heads[1] == item.metrics["verified_sha"]
     assert [r["rule"] for r in lines] == [rule for rule in CHECK_RULES if rule != "R-COPY"] * 2
-    assert [(r["rule"], r["acted"]) for r in lines if r["verdict"] == "fail"] == [("B2", True), ("B2", True)]
+    assert [(r["rule"], r["head"], r["acted"]) for r in lines if r["verdict"] == "fail"] == [("B2", heads[0], True)]
     assert not any(r["acted"] for r in lines if r["verdict"] == "pass")
     assert [c[1:] for c in f.github.named("status") if c[2] == "ontofactory/check"] == [
-        (heads[0], "ontofactory/check", "failed: B2", "failure"), (heads[1], "ontofactory/check", "failed: B2", "failure")]
+        (heads[0], "ontofactory/check", "failed: B2", "failure"), (heads[1], "ontofactory/check", "no rule fired",
+                                                                    "success")]
     fix = next(r for r, _ in log_lines(f) if r["kind"] == "agent" and r["role"] == "fix" and r["seq"] > lines[0]["seq"])
     assert git(f.repo, "rev-parse", f"{fix['commit']}^") == heads[0]  # the fix commit sits on the head that failed
+    (push,) = [r for r, _ in log_lines(f) if r["kind"] == "push"]
+    assert push["head"] == heads[1]
     verify = item.stage("verify").evidence
-    assert "2 fix attempt(s)" in verify and f"check on {heads[1][:12]}: failed: B2" in verify
+    assert "2 fix attempt(s)" in verify and f"check on {heads[1][:12]}: no rule fired" in verify
+
+
+def test_a_block_rule_that_keeps_firing_stops_the_item_and_no_failed_head_is_pushed(f):
+    """A block rule that still fires once max_fix_attempts ran out fails verify, so no head whose ontofactory/check
+    status is a failure ever becomes a pull request's head."""
+    f.config.rules = {"B2": "block"}
+    f.engine.actions["implement"] = unplanned
+    item = f.through_decide()
+    assert statuses(item)[-1] == ("verify", "failed")
+    assert item.stage("verify").evidence.startswith(f"still failing after 2 fix attempt(s): ontofactory check B2: "
+                                                    f"{UNPLANNED}")
+    heads = list(dict.fromkeys(r["head"] for r in check_lines(f)))
+    assert [c[1:] for c in f.github.named("status") if c[2] == "ontofactory/check"] == [
+        (head, "ontofactory/check", "failed: B2", "failure") for head in heads]
+    assert f.github.named("pr_create") == [] and not [r for r, _ in log_lines(f) if r["kind"] == "push"]
+
+
+def test_every_fix_commit_is_on_github_when_verify_stops_after_a_block_rule_fired(f):
+    """Check 4 compares the head a block rule failed with the next fix line's commit through GitHub's compare API, so
+    each fix commit goes to refs/ontofactory/<item>/<sha> before its line's status, even when verify then stops before
+    any later head is checked or pushed: here the second fix breaks the suite again and the attempts run out."""
+    f.config.rules = {"B2": "block"}
+    f.engine.actions["implement"] = unplanned
+
+    def breaks_the_suite(root, spec):
+        if len(prompts(f, "fix")) == 2:
+            (root / "app" / "discount.py").write_text("def needs_approval(bp):\n    return bp >= 1000\n")
+
+    f.engine.actions["fix"] = breaks_the_suite
+    item = f.through_decide()
+    assert statuses(item)[-1] == ("verify", "failed")
+    evidence = item.stage("verify").evidence
+    assert evidence.startswith("still failing after 2 fix attempt(s): ") and "1 failed, 3 passed" in evidence
+    origin = f.tmp / "origin.git"
+    commits = [r["commit"] for r, _ in log_lines(f) if r["kind"] == "agent" and r["role"] == "fix"]
+    assert len(commits) == 2 and all(len(c) == 40 for c in commits)
+    for commit in commits:
+        git(origin, "cat-file", "-e", f"{commit}^{{commit}}")
+    assert git(origin, "rev-parse", f"refs/ontofactory/LFS-1/{commits[1]}") == commits[1]
+    assert f.github.named("pr_create") == []
+
+
+def test_r_money_acting_in_the_test_lane_moves_the_item_to_the_proof_lane(f, monkeypatch, tmp_path):
+    """[rules] R-MONEY = "block" on a test-lane change that touches a Currency field: no fix agent can clear that, so
+    the item moves to the proof lane instead. A check-escalation line names the rule, the lane:proof label follows it,
+    and plan starts again in the proof lane, whose decision cards reach the pushed head (check 4's evidence for
+    R-MONEY). Replay recomputes the line from the check on the base and head it names, and an empty ontology gives
+    the test lane, a verdict and not an error."""
+    from ontofactory.lifecycle.replay import Inputs, differences, recompute
+
+    frappe_sandbox(f, monkeypatch, tmp_path)
+    f.route = {"lane": "test", "work_type": "feature", "load_graph": True, "abstained": False}
+    f.config.rules = {"R-MONEY": "block"}
+    money = "return line.qty * line.rate * (100 - order.discount_percent) / 100"
+    f.engine.actions["implement_test"] = lambda root, spec: (root / "frappe_app" / "handlers.py").write_text(
+        (root / "frappe_app" / "handlers.py").read_text().replace(money, f"return round({money[7:]}, 2)"))
+    base = git(f.repo, "rev-parse", "main")
+    item = f.runner().run("LFS-1", issue=1)
+    assert statuses(item) == [("intake", "passed"), ("route", "passed"), ("plan", "passed"), ("decide", "waiting")]
+    assert [c.name for c in f.engine.calls] == ["plan_test", "implement_test", "fix", "plan", "review_intent",
+                                                "review_overpromise"]
+    assert (item.route["lane"], item.route["escalated_by"]) == ("proof", "R-MONEY")
+    lines = [r for r, _ in log_lines(f)]
+    money_line = next(r for r in lines if r["kind"] == "decision" and r["rule"] == "R-MONEY")
+    (esc,) = [r for r in lines if r["kind"] == "decision" and r["rule"] == "check-escalation"]
+    assert (money_line["verdict"], money_line["acted"], money_line["lane"]) == ("fail", True, "test")
+    assert (esc["verdict"], esc["acted"], esc["checks"], esc["base"], esc["head"], esc["from_lane"]) == (
+        "proof", True, ["R-MONEY"], base, money_line["head"], "test")
+    assert esc["seq"] > max(r["seq"] for r in lines if r.get("rule") in CHECK_RULES)
+    assert [(r["stage"], r["status"]) for r in lines if r["kind"] == "stage"][-3:] == [
+        ("verify", "skipped"), ("plan", "passed"), ("decide", "waiting")]
+    assert not [r for r in lines if r["kind"] == "agent" and r["role"] == "fix" and r["seq"] > esc["seq"]]
+    assert [c[2] for c in f.github.named("issue_add_labels")] == [["lane:test", "type:feature"], ["lane:proof"]]
+    digest = dict((r["seq"], d) for r, d in log_lines(f))[esc["seq"]]
+    events = [c[3] if c[0] == "status" else c[:3] for c in f.github.calls]
+    assert events.index(digest) < events.index(("issue_add_labels", ISSUE, ["lane:proof"]))
+    before = [r for r in lines if r["seq"] < esc["seq"]]
+    assert differences(recompute(esc, Inputs(f.repo, tmp_path / "replay"), before), esc) == []
+    empty = tmp_path / "ontology.json"
+    empty.write_text(json.dumps(EMPTY_ONTOLOGY), encoding="utf-8")
+    assert recompute(esc, Inputs(f.repo, tmp_path / "ablated", ontology=empty), before)["verdict"] == "test"
+    same_as_record(f)
+
+    f.answer_cards()  # the proof lane's card, then implement, verify and the rest
+    item = f.runner().run("LFS-1")
+    assert statuses(item) == [(name, "passed") for name in STAGES]
+    pushed = [r["head"] for r, _ in log_lines(f) if r["kind"] == "push"]
+    assert "specs/LFS-1/decision-cards.md" in git(f.repo, "diff", "--name-only", base, pushed[-1]).split()
 
 
 def append_card(number, source):
@@ -1824,6 +2011,65 @@ def test_a_router_downgrade_below_the_keyword_rule_is_a_shadow_line_and_every_li
     assert r.returncode == 1 and f"{down['seq']} MISMATCH verdict test (recorded human)" in r.stdout, r.stdout
 
 
+def test_a_downgrade_in_block_mode_sets_the_lane_and_its_line_acts(f, monkeypatch, tmp_path):
+    """[rules] router-downgrade = "block" in the base's config: the router's test, below the keyword rule's proof,
+    is the live lane (lane_source router), its downgrade line says acted, and the lane label follows it. Replay reads
+    the mode from the base's config, so both lines match, and a forged acted or mode is a MISMATCH."""
+    f.github.issues[ISSUE] = ("Typo in the Price label", "The order form says Pirce.")
+    frappe_sandbox(f, monkeypatch, tmp_path, router='[rules]\n"router-downgrade" = "block"\n')
+    route, record = route_one(f, tmp_path)
+    assert (route["verdict"], route["lane_source"], route["keyword_lane"], route["router_lane"]) == (
+        "test", "router", "proof", "test")
+    assert route["modes"] == {"router-escalation": "block", "router-downgrade": "block",
+                              "strictest-path-abstention": "block"}
+    down = next(r for r, _ in log_lines(f) if r["kind"] == "decision" and r["rule"] == "router-downgrade")
+    assert (down["verdict"], down["acted"], down["seq"]) == ("test", True, route["seq"] + 1)
+    assert f.github.named("issue_add_labels")[0][2][0] == "lane:test"
+    r = replay_process(f, record, cwd=tmp_path)
+    assert (r.returncode, r.stdout) == (0, f"{route['seq']} match\n{down['seq']} match\n"), r.stdout + r.stderr
+    rechained(record, down["seq"], acted=False)
+    r = replay_process(f, record, cwd=tmp_path)
+    assert r.returncode == 1 and f"{down['seq']} MISMATCH acted True (recorded False)" in r.stdout, r.stdout
+    rechained(record, route["seq"], modes={**route["modes"], "router-downgrade": "shadow"})
+    r = replay_process(f, record, cwd=tmp_path)
+    assert r.returncode == 1 and r.stdout.startswith(f"{route['seq']} MISMATCH ") and "modes" in r.stdout, r.stdout
+
+
+def test_an_off_downgrade_writes_no_line(f, monkeypatch, tmp_path):
+    f.github.issues[ISSUE] = ("Typo in the Price label", "The order form says Pirce.")
+    frappe_sandbox(f, monkeypatch, tmp_path, router='[rules]\n"router-downgrade" = "off"\n')
+    route, _ = route_one(f, tmp_path)
+    assert (route["verdict"], route["lane_source"], route["router_lane"]) == ("proof", "keyword", "test")
+    assert [r["rule"] for r, _ in log_lines(f) if r["kind"] == "decision"] == ["route"]
+
+
+def test_a_rule_backend_route_line_is_the_lean_factorys_lane_and_replays(f, monkeypatch, tmp_path):
+    """[router] backend = "rule" (the LEAN arm, gates/MISSION.md check 7): the factory itself writes a route line with
+    backend rule and the keyword rule's lane, training no model and building no ontology at the base. It replays to
+    match, and --lean gives the same verdict."""
+    from ontofactory.lifecycle import replay as replay_mod
+    from ontofactory.router import policy
+
+    f.github.issues[ISSUE] = ("Typo in the Price label", "The order form says Pirce.")
+    frappe_sandbox(f, monkeypatch, tmp_path, router='[router]\nbackend = "rule"\n')
+    monkeypatch.setattr(policy, "fresh_model", lambda *a: pytest.fail("the rule backend trains no model"))
+    monkeypatch.setattr(replay_mod.Inputs, "_build", lambda *a: pytest.fail("the rule backend builds no ontology"))
+    route, record = route_one(f, tmp_path)
+    assert (route["verdict"], route["backend"], route["lane_source"], route["router_lane"]) == (
+        "proof", "rule", "keyword", None)
+    assert "ontology_sha256" not in route and route["probabilities"]["lane"] == {"proof": 1.0, "test": 0.0,
+                                                                                 "human": 0.0}
+    assert [r["rule"] for r, _ in log_lines(f) if r["kind"] == "decision"] == ["route"]
+    monkeypatch.undo()
+    r = replay_process(f, record, cwd=tmp_path)
+    assert (r.returncode, r.stdout) == (0, f"{route['seq']} match\n"), r.stdout + r.stderr
+    r = replay_process(f, record, "--lean", cwd=tmp_path)
+    assert (r.returncode, r.stdout) == (0, f"{route['seq']} proof\n"), r.stdout + r.stderr
+    rechained(record, route["seq"], verdict="test")
+    r = replay_process(f, record, cwd=tmp_path)
+    assert r.returncode == 1 and f"{route['seq']} MISMATCH verdict proof (recorded test)" in r.stdout, r.stdout
+
+
 def test_replay_graph_and_ontology_print_the_digests_of_the_inputs_they_used(f, monkeypatch, tmp_path):
     route, record = routed(f, monkeypatch, tmp_path)
     given = {"graph": tmp_path / "graph.json", "ontology": tmp_path / "ontology.json"}
@@ -1974,6 +2220,21 @@ def test_route_lines_pin_the_upstream_snapshot_and_replay_names_a_changed_one(f,
     item = default_runner(f).run("LFS-2", issue=2, stop_after="route")
     assert statuses(item)[-1] == ("route", "failed") and ".ontofactory/upstream" in item.stage("route").evidence
     assert [r["item"] for r, _ in log_lines(f) if r["kind"] == "decision"] == ["LFS-1"]
+
+
+def test_a_snapshot_that_holds_a_link_is_refused_before_any_route_line(f, monkeypatch, tmp_path):
+    """The mission gate copies .ontofactory/upstream/ into its clone with shutil.copytree, which fails on a link that
+    points nowhere (larkspur-erp's snapshot has erpnext/public/node_modules, a link into the container), and the
+    directory digest counts regular files only, so a link can change what replay reads without changing the digest.
+    The runner refuses a snapshot that holds a link before it writes a route line."""
+    frappe_sandbox(f, monkeypatch, tmp_path, upstream=True)
+    os.symlink("/home/frappe/frappe-bench/apps/erpnext/node_modules",
+               f.repo / ".ontofactory" / "upstream" / "frappe_app" / "node_modules", target_is_directory=True)
+    item = default_runner(f).run("LFS-1", issue=1, stop_after="route")
+    assert statuses(item)[-1] == ("route", "failed")
+    evidence = item.stage("route").evidence
+    assert "holds links" in evidence and ".ontofactory/upstream/frappe_app/node_modules" in evidence
+    assert not [r for r, _ in log_lines(f) if r["kind"] == "decision"] and f.github.named("issue_add_labels") == []
 
 
 def test_an_agent_that_changes_the_upstream_snapshot_fails_its_stage(f):

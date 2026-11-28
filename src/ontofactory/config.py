@@ -12,11 +12,21 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 
 CONFIG_FILE = Path(".ontofactory") / "config.toml"
-ROUTER_BACKENDS = ("auto", "local", "md1")  # auto: Microsoft-Decision-1.1 in shadow when its endpoint is set
+# auto: Microsoft-Decision-1.1 in shadow when its endpoint is set; rule: the lean factory's keyword lane, no model
+ROUTER_BACKENDS = ("auto", "local", "md1", "rule")
 CHECK_RULES = ("B1", "B2", "B3", "R-COPY", "R-MONEY", "R-ACCESS", "R-GUARD")  # `ontofactory check` (lifecycle/check.py)
-# [rules] modes: block acts on a fired rule (verify fails once and the fix agent gets its findings), shadow only logs
-# it, off writes no line
+# The protocol's 11 rule ids (gates/MISSION.md, "Protocol block"), each with a [rules] mode. block acts on the rule,
+# shadow only logs it, off drops it. A check rule in block mode fails verify while it fires (the fix agent gets its
+# findings); off writes no line. router-escalation and strictest-path-abstention: block lets the router's lane, or its
+# abstention to proof, raise the live lane above the keyword rule's; shadow and off leave the keyword rule's lane (the
+# route line still records the router's). router-downgrade: block acts on a router lane below the keyword rule's,
+# shadow logs it on a line of its own, off writes no line. brief-impact: block gives agents the ontology brief and the
+# impact text; shadow and off give them neither.
+RULES = ("router-escalation", "router-downgrade", "strictest-path-abstention", *CHECK_RULES, "brief-impact")
 RULE_MODES = ("block", "shadow", "off")
+# a rule [rules] does not list: the lane policy and the brief act as phase 2 built them, the rest only log
+DEFAULT_MODES = {**dict.fromkeys(RULES, "shadow"), "router-escalation": "block", "strictest-path-abstention": "block",
+                 "brief-impact": "block"}
 
 
 class ConfigError(ValueError):
@@ -116,7 +126,11 @@ class Config:
     smoke: SmokeConfig = field(default_factory=SmokeConfig)
     approval: ApprovalConfig = field(default_factory=ApprovalConfig)
     tools: ToolsConfig = field(default_factory=ToolsConfig)
-    rules: dict[str, str] = field(default_factory=dict)  # check rule id -> RULE_MODES; a rule not listed is shadow
+    rules: dict[str, str] = field(default_factory=dict)  # rule id (RULES) -> RULE_MODES; unlisted: DEFAULT_MODES
+
+    def mode(self, rule: str) -> str:
+        """The [rules] mode of a protocol rule, or its default."""
+        return self.rules.get(rule, DEFAULT_MODES[rule])
 
 
 def load_config(repo: str | Path) -> Config:
@@ -159,8 +173,8 @@ def from_dict(data: dict, where: str = "config") -> Config:
 
 def _rules(table: dict, where: str) -> dict[str, str]:
     for rule, mode in table.items():
-        if rule not in CHECK_RULES:
-            raise ConfigError(f"{where}: unknown rule {rule!r}; expected one of {', '.join(CHECK_RULES)}")
+        if rule not in RULES:
+            raise ConfigError(f"{where}: unknown rule {rule!r}; expected one of {', '.join(RULES)}")
         if mode not in RULE_MODES:
             raise ConfigError(f"{where} {rule}: expected one of {', '.join(RULE_MODES)}, got {mode!r}")
     return dict(table)

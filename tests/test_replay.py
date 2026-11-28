@@ -45,7 +45,7 @@ def test_check_lines_on_an_empty_diff_pass_and_forged_lines_are_mismatch(tmp_pat
                 check("router-downgrade", verdict="test"))  # no route line before it
     assert replay(tmp_path, log) == 1
     out = capsys.readouterr().out.splitlines()
-    assert out[0].startswith("1 MISMATCH B1: no route, agent-escalation or lane line")
+    assert out[0].startswith("1 MISMATCH B1: no route, escalation or lane line")
     assert out[1:8] == [f"{n} match" for n in range(3, 10)]
     assert [line.split()[:2] for line in out[8:]] == [[str(n), "MISMATCH"] for n in (10, 11, 12)]
     assert "verdict pass (recorded fail)" in out[8] and "rule_version 1 (recorded 2)" in out[9]
@@ -62,19 +62,35 @@ def test_replay_answers_only_the_items_decision_lines_that_commit_wrote(tmp_path
     assert capsys.readouterr().out.splitlines() == ["3 match", "6 match"]
 
 
-def test_an_agent_escalation_line_replays_from_the_reply_it_records(tmp_path, capsys):
-    """A test-lane agent's `RESULT: needs proof lane` moves the item to proof (phase 2). The line records the reply
-    the factory acted on, so replay recomputes the switch from it; a forged verdict or reply does not match."""
+def agent(role, result):
+    """A counted agent call with the RESULT line of its reply, as the runner writes it."""
+    return {"kind": "agent", "stage": "plan", "role": role, "tokens": dict.fromkeys(attempts.TOKENS, 1),
+            "premium_requests": 1, "model": "m", "copilot_cli": "1.0.0", "events": "e.jsonl", "events_sha256": "e" * 64,
+            "prompts_sha256": "0" * 64, "brief_sha256": "0" * 64, "result": result}
+
+
+def test_an_agent_escalation_line_replays_from_the_agent_line_before_it(tmp_path, capsys):
+    """A test-lane agent's `RESULT: needs proof lane` moves the item to proof (phase 2). Replay recomputes the switch
+    from the lines before it, never from the line itself: the item is in the test lane, and the agent line just before
+    it is the call of the agent the line names, whose RESULT line asked for the proof lane. A forged verdict, a reply
+    that asked for nothing, another agent's call or an item outside the test lane does not match."""
     esc = {"kind": "decision", "rule": "agent-escalation", "verdict": "proof", "acted": True, "rule_version": 1,
            "role": "plan_test", "from_lane": "test", "result": "RESULT: needs proof lane"}
-    log = write(tmp_path / "attempts.jsonl", esc, {**esc, "verdict": "test"},
-                {**esc, "result": "RESULT: planned, test lane"}, {**esc, "from_lane": "proof"})
+    asked = agent("plan_test", "RESULT: needs proof lane")
+    log = write(tmp_path / "attempts.jsonl", LANE_TEST, asked, esc,
+                LANE_TEST, asked, {**esc, "verdict": "test"},
+                LANE_TEST, agent("plan_test", "RESULT: planned, test lane"), esc,
+                LANE_TEST, agent("implement_test", "RESULT: needs proof lane"), esc,
+                {**LANE_TEST, "lane": "proof"}, asked, esc)
     assert replay(tmp_path, log) == 1
     out = capsys.readouterr().out.splitlines()
-    assert out[0] == "1 match" and [line.split()[:2] for line in out[1:]] == [[str(n), "MISMATCH"] for n in (2, 3, 4)]
+    assert out[0] == "3 match" and [line.split()[:2] for line in out[1:]] == [[str(n), "MISMATCH"]
+                                                                            for n in (6, 9, 12, 15)]
     assert "verdict proof (recorded test)" in out[1]
+    assert "no plan_test call that answered" in out[2] and "no plan_test call that answered" in out[3]
+    assert "in the proof lane before it" in out[4]
     assert replay(tmp_path, log, "--lean") == 0  # LEAN has the same switch: no layer earns it
-    assert capsys.readouterr().out.split() == ["1", "none", "2", "none", "3", "none", "4", "none"]
+    assert capsys.readouterr().out.split() == [x for n in (3, 6, 9, 12, 15) for x in (str(n), "none")]
 
 
 def git(repo, *args):

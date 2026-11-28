@@ -7,24 +7,27 @@ R-GUARD apply in the proof lane, R-MONEY and R-ACCESS in the test lane, the othe
 
   B1        framework calls (frappe.*, erpnext.*) in changed functions that no trusted entry of the item's
             contracts.py names in its guards; frappe._, frappe.throw and frappe._dict are left out
-  B2        changed Python modules that the item's build-plan.md names by neither path nor dotted module
+  B2        changed Python modules that the item's build-plan.md names by neither path nor dotted module, test files
+            left out; a package's __init__.py counts as named when the plan names a path in its folder
   B3        changed functions no test reaches: through calls, through DocEvent dispatch (a test module that names a
             DocType as a string reaches the handlers of its events, from the ontology's handles edges) or as an
             after_install hook or patches.txt module, which the test site runs when it installs and migrates
   R-COPY    a new or changed field on a submittable DocType that does not set no_copy and allow_on_submit
             explicitly, and an intent.md that does not state Duplicate and Amend behaviour when there is one
-  R-MONEY   changed functions that read or write a Currency or Percent field, or one in [ontology] money_fields
+  R-MONEY   changed functions that read or write a Currency or Percent field (the ontology's typed field edges), or a
+            field [ontology] money_fields lists, matched by field name in the function's own code
   R-ACCESS  changed DocPerm rows, a new or changed field with permlevel above 0, changed has_permission or
             permission_query_conditions hooks and the functions they name, and changed functions that call the
-            framework's get_roles, has_role or only_for
+            framework's get_roles, has_role or only_for (from the code graph, as B1 reads calls)
   R-GUARD   trusted guards values that are no Symbol, DocEvent, DocType or Field id of the ontology, leaving out a
             node only a spec made (a prose guard is flagged)
 
 Changed functions are the module-level functions and methods under [ontology] graph_paths, outside test modules
 (test_*.py), whose AST (line numbers left out) differs from the base's, named by their code graph ids. Fields come
 from DocType JSON and custom_field fixtures under doctype_sources and from literal create_custom_fields calls under
-code_paths; which DocTypes are submittable, which flags a field states, and what a function reads, writes and calls
-come from the ontology. On an empty change (head equal to base) only R-GUARD can fire.
+code_paths; which DocTypes are submittable, which flags a field states, and which typed fields a function reads and
+writes come from the ontology, and what a function calls from the code graph. So --ontology <empty> takes away only
+what the ontology supplies. On an empty change (head equal to base) only R-GUARD can fire.
 """
 
 from __future__ import annotations
@@ -41,7 +44,7 @@ from ..config import CHECK_RULES
 from ..ontology import frappe
 from ..ontology.build import read_contracts
 from ..ontology.query import _props
-from .integrity import diff as _diff
+from .integrity import diff as _diff, test_side
 from .replay import SHA, checkout
 
 CHECK_RULE_VERSION = 1
@@ -101,20 +104,42 @@ class _Change:
                 if self.tree.joinpath(*parts).is_dir()]
 
     @cached_property
-    def functions(self) -> list[str]:
-        """Changed functions and methods outside test modules, by their code graph ids."""
-        found = set()
+    def modules(self) -> list[tuple[str, str]]:
+        """(path, dotted module) of each changed Python file under graph_paths, outside test modules (test_*.py)."""
+        found = []
         for status, path in self.files:
             parts = PurePosixPath(path).parts
             if status == "D" or not path.endswith(".py") or parts[-1].startswith("test_"):
                 continue
             for root, package in self.packages:
                 if parts[:len(root)] == root:
-                    module = pyast.module_name(PurePosixPath(*parts[len(root):]), package)
-                    before = _defs(self.old / path, module)
-                    found |= {q for q, body in _defs(self.tree / path, module).items() if before.get(q) != body}
+                    found.append((path, pyast.module_name(PurePosixPath(*parts[len(root):]), package)))
                     break
+        return found
+
+    @cached_property
+    def functions(self) -> list[str]:
+        """Changed functions and methods outside test modules, by their code graph ids."""
+        found = set()
+        for path, module in self.modules:
+            before = _defs(self.old / path, module)
+            found |= {q for q, body in _defs(self.tree / path, module).items() if before.get(q) != body}
         return sorted(found)
+
+    @cached_property
+    def access(self) -> dict[str, tuple[set[str], set[str]]]:
+        """{changed function: (attribute names it reads, attribute names it writes)} on its parameters and the child
+        rows it loops over, read with pyast from the head's code alone: no code graph and no ontology."""
+        changed, found = set(self.functions), {}
+        for path, module in self.modules:
+            try:
+                facts = pyast.parse_file(self.tree / path, module)
+            except (OSError, SyntaxError, ValueError, RecursionError):
+                continue
+            for fn in facts.all_functions():
+                if fn.qualname in changed:
+                    found[fn.qualname] = (set().union(*fn.reads.values()), set().union(*fn.writes.values()))
+        return found
 
     @cached_property
     def callees(self) -> dict[str, set[str]]:
@@ -207,12 +232,20 @@ def _b1(c: _Change) -> list[str]:
 
 
 def _b2(c: _Change) -> list[str]:
+    """Changed modules the plan does not name. Test files are left out (verify itself asks the fix agent for a test
+    the plan never named), and a package's __init__.py counts as named when the plan names a path in its folder."""
     plan = c.spec_text("build-plan.md").replace("\\", "/")  # agents on Windows write larkspur\setup\x.py
     specs = [PurePosixPath(c.config.pdd.specs_dir.strip("/")).parts]
+
+    def named(path: str) -> bool:
+        folder = path.removesuffix("__init__.py") if PurePosixPath(path).name == "__init__.py" else None
+        return bool(re.search(rf"(?<![\w/.-]){re.escape(path)}(?![\w/-])", plan)
+                    or re.search(rf"(?<![\w.]){re.escape(pyast.module_name(path))}(?!\w)", plan)
+                    or (folder and re.search(rf"(?<![\w/.-]){re.escape(folder)}", plan)))
+
     return [f"{path} changed, and {c.spec_rel}/build-plan.md names it by neither path nor module"
-            for _, path in c.files if path.endswith(".py") and not _under(path, specs)
-            and not re.search(rf"(?<![\w/.-]){re.escape(path)}(?![\w/-])", plan)
-            and not re.search(rf"(?<![\w.]){re.escape(pyast.module_name(path))}(?!\w)", plan)]
+            for _, path in c.files if path.endswith(".py") and not _under(path, specs) and not test_side(path)
+            and not named(path)]
 
 
 def _b3(c: _Change) -> list[str]:
@@ -238,15 +271,22 @@ def _r_copy(c: _Change) -> list[str]:
 
 
 def _r_money(c: _Change) -> list[str]:
-    money, found = set(c.config.ontology.money_fields), []
+    """Currency and Percent fields a changed function reads or writes, from the ontology's typed field edges; and
+    the fields [ontology] money_fields lists, matched by field name in the function's own code (Change.access), so a
+    money-list hit needs no ontology and an empty one leaves it in place."""
+    listed: dict[str, list[str]] = {}
+    for entry in c.config.ontology.money_fields:
+        listed.setdefault(entry.rsplit(".", 1)[-1], []).append(entry)
+    found = []
     for fn in c.functions:
         for rel, verb in (("readsField", "reads"), ("writesField", "writes")):
             for edge in c.onto.out(f"Symbol:{fn}", rel):
                 field, kind = edge["dst"].split(":", 1)[1], _props(c.onto, edge["dst"]).get("fieldtype")
                 if kind in MONEY_TYPES:
                     found.append(f"{fn} {verb} {field}, a {kind} field")
-                elif field in money:
-                    found.append(f"{fn} {verb} {field}, on [ontology] money_fields")
+        for verb, names in zip(("reads", "writes"), c.access.get(fn, (set(), set()))):
+            found += [f"{fn} {verb} {name}, which [ontology] money_fields lists as {' and '.join(listed[name])}"
+                      for name in sorted(names) if name in listed]
     return found
 
 
@@ -260,10 +300,9 @@ def _r_access(c: _Change) -> list[str]:
             found.append(f"{doctype}.{fieldname} has permlevel {level}")
     found += [f"{path}: {name} changed" for _, path in c.files if PurePosixPath(path).name == "hooks.py"
               for name in PERMISSION_HOOKS if frappe.read_hook(c.old / path, name) != frappe.read_hook(c.tree / path, name)]
-    for fn in c.functions:
+    for fn in c.functions:  # role calls from the code graph, as B1 reads calls: only --graph takes them away
         found += [f"{fn} is a permission hook"] if fn in c.hooked else []
-        called = sorted({e["dst"].split(":", 1)[1] for e in c.onto.out(f"Symbol:{fn}", "calls")})
-        found += [f"{fn} calls {target}" for target in called
+        found += [f"{fn} calls {target}" for target in sorted(c.callees.get(fn, ()))
                   if target.split(".")[0] in FRAMEWORK and target.rsplit(".", 1)[-1] in ACCESS_CALLS]
     return found
 

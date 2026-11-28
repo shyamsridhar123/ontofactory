@@ -9,25 +9,29 @@ Lanes. A proof-lane item takes the PDD path: plan writes intent, decision cards 
 decide waits until a person answers every card and freezes the spec; verify proves it. A
 test-lane item (an ordinary change) gets a short plan, no cards (decide is skipped), and a
 verify that runs the repository tests and says in the receipt that no proof was attempted.
-The lane is the strictest of the keyword rule and the router (router/policy.py). When the router
-abstained to the proof lane, plan adds card D0, "Does this change alter money or access logic?",
-and a person's no at decide moves the item to the test lane. When the plan_test agent answers
-`RESULT: needs proof lane`, the item moves to the proof lane and plans there, and the log keeps
-the disagreement as an agent-escalation line.
+The lane is the strictest of the keyword rule and the router (router/policy.py), each part acting as
+[rules] says. When the router abstained to the proof lane, plan adds card D0, "Does this change alter money
+or access logic?", and a person's no at decide moves the item to the test lane. When the plan_test or the
+implement_test agent answers `RESULT: needs proof lane`, the item moves to the proof lane and plans there, and
+the log keeps the disagreement as an agent-escalation line.
 
 Verify ends with `ontofactory check` (lifecycle/check.py) on base..verified head, read from git
 objects the way replay reads them: a decision line per rule that [rules] does not turn off, then an
 ontofactory/check commit status on the head. A rule in shadow mode (the default) only logs what it
-found. A rule in block mode that fired acts: the first time in a verify it fails verify and the fix
-agent gets its findings; after that its line still says acted and the status is a failure.
+found. A rule in block mode that fired acts: verify fails and the fix agent gets its findings, each time
+it fires, until it stops firing or max_fix_attempts run out, so no head whose status is a failure is ever
+pushed. R-MONEY or R-ACCESS acting in the test lane moves the item to the proof lane instead (a
+check-escalation line), and plan starts again there.
 
 Verification fixes both pilot arms share (gates/MISSION.md, phase 2). Once the tests pass, verify needs
 a test that fails on the base and passes on the branch: it runs the tests the branch adds or changes
 (integrity.changed_tests) one at a time, at the head and then at the base with the branch's test files
 laid over it, names the first that fails there in the receipt, and logs the search as a fail-to-pass
-decision line; without one, the fix agent is told to write one. In the proof lane a separate agent call
-at plan writes the trusted-boundary tests and smoke scenarios the spec names, and specs/<id>/checks.json
-freezes their digests inside the spec hash decide records. At verify a frozen check that changed since
+decision line; without one, the fix agent is told to write one. With [tests] trusted_command set, a base run
+needs [tests] reset_command, so the base never reuses the environment the head's run built. In the proof lane
+a separate agent call at plan writes the trusted-boundary tests and smoke scenarios the spec names, and
+specs/<id>/checks.json freezes their digests inside the spec hash decide records (card D0 answered no drops
+it with contracts.py). At verify a frozen check that changed since
 is refused when it is weaker on its face (integrity.weaker) and otherwise goes to a separate reviewer
 agent, which can change nothing; a frozen-check decision line accepts the change only when the
 reviewer answers `RESULT: same strength`. prove_spec's receipt flags each requirement a decision card
@@ -48,13 +52,15 @@ written wherever the runner changes lifecycle.json. Each line names the ontofact
 started from; the runner refuses to start from a checkout with uncommitted changes or one that moved after
 the process loaded its code, and stops appending once the checkout moves. Before the next stage starts,
 each line's sha256 is posted as an ontofactory/log/<item> commit status on the line's commit: the route base
-until the item pushes, then the pushed head. Agent lines are written after the stage's path guard ran, so
+until the item pushes, then the pushed head; a fix line's commit reaches GitHub first too. Agent lines are
+written after the stage's path guard ran, so
 the guard restores and fails any change an agent makes to the log, and the runner refuses to append to a log
 whose chain is broken or whose last line is not the one it wrote. A route line is decided the way replay
-recomputes it (lifecycle/replay.route_at: the router config of the base's tree, the issue text and a model
-trained in this process) and records the digest of the untracked .ontofactory/upstream/ snapshot, which may
-not change once a line recorded it. A router lane below the keyword rule's is a router-downgrade line after
-the route line, acted false: downgrades act only in shadow.
+recomputes it (lifecycle/replay.route_at: the router config and [rules] modes of the base's tree, the issue
+text and a model trained in this process; backend rule, the lean factory's keyword lane, uses no model and
+builds nothing) and records the digest of the untracked .ontofactory/upstream/ snapshot, which may not change
+once a line recorded it and may hold no link. A router lane below the keyword rule's is a router-downgrade line
+after the route line, acted only when [rules] router-downgrade is in block mode.
 
 Dependencies are injected; None wires the default named on the right:
   engine.run(prompt, cwd=, allowed_tools=, max_turns=, timeout=) -> result with text, usage,
@@ -91,6 +97,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
 from ..config import Config, load_config
+from ..router.policy import DOWNGRADE
 
 from . import attempts
 from .integrity import (
@@ -99,7 +106,7 @@ from .integrity import (
 )
 from .metrics import add_engine_result, failed_call, item_metrics
 from .model import DONE, OBSERVE, STAGES, Item, Stage, WorkItem, load, route_record, save_items
-from .replay import Inputs, route_at, upstream_digest
+from .replay import UPSTREAM, Inputs, route_at, upstream_digest
 
 PROMPTS_DIR = Path(__file__).resolve().parents[1] / "engine" / "prompts"
 SRC_DIR = str(Path(__file__).resolve().parents[2])  # the directory that holds ontofactory/
@@ -134,9 +141,13 @@ FIX_REQUIRED = ("ontology_brief", "uncovered_requirements", "vacuous_clauses")  
 SUITE = ("-m", "pytest", "-q", "-p", "no:cacheprovider", "--color=no")  # the default repository tests
 NEEDS_PROOF = "RESULT: needs proof lane"
 IMPACT_MAX_TOKENS = 400  # the brief's budget too (brief.py), estimated as characters / 4
-# decision lines the lane policy writes besides route lines (gates/MISSION.md, phase 2), each recomputed by replay
-DOWNGRADE = "router-downgrade"  # the router's lane below the keyword rule's: shadow only, acted false
+# decision lines the lane policy writes besides route lines (gates/MISSION.md, phase 2), each recomputed by replay;
+# DOWNGRADE (policy.router_downgrade): the router's lane below the keyword rule's, acted only in block mode ([rules])
 ESCALATION, ESCALATION_VERSION = "agent-escalation", 1  # a test-lane agent's NEEDS_PROOF moves the item to proof
+ESCALATING_ROLES = ("plan_test", "implement_test")  # the test-lane agents whose NEEDS_PROOF moves the item
+# R-MONEY or R-ACCESS acting in the test lane moves the item to proof, where its plan writes decision cards
+CHECK_ESCALATION, CHECK_ESCALATION_VERSION = "check-escalation", 1
+LANE_RULES = ("R-MONEY", "R-ACCESS")
 # verification fixes both pilot arms share (gates/MISSION.md, phase 2), each a decision line replay recomputes
 FAIL_TO_PASS, FAIL_TO_PASS_VERSION = "fail-to-pass", 1  # verify's test that fails on the base and passes on the branch
 FROZEN_CHECK, FROZEN_CHECK_VERSION = "frozen-check", 1  # a change to a check frozen with the spec, reviewed
@@ -356,7 +367,7 @@ class Runner:
         if self.router_fn is None:
             with tempfile.TemporaryDirectory(prefix="ontofactory-route-", ignore_cleanup_errors=True) as tmp:
                 decision, built = route_at(Inputs(self.repo, tmp), base, item.id, text, wi.labels)
-            read = {"ontology_sha256": built.ontology_sha256}
+            read = {"ontology_sha256": built.ontology_sha256} if built else {}  # the rule backend builds none
         else:
             decision, read = self.router_fn(wi, self._view(item)[0]), {}
         if decision.lane == "human" and self._planned(item.id):
@@ -368,15 +379,17 @@ class Runner:
             item.type = decision.work_type
         # before the lane label, which must come after its line
         self._route_line(item, wi, decision, text, base, upstream_sha256=upstream, **read)
-        downgrade = router_downgrade(decision)
-        if downgrade:
-            self._log(item, "decision", rule=DOWNGRADE, verdict=downgrade, acted=False, base=base, lane=decision.lane,
-                      rule_version=decision.provenance.get("rule_version"))
+        downgrade, prov = router_downgrade(decision), getattr(decision, "provenance", None) or {}
+        mode = (prov.get("modes") or {}).get(DOWNGRADE) or self.config.mode(DOWNGRADE)
+        if downgrade and mode != "off":
+            self._log(item, "decision", rule=DOWNGRADE, verdict=downgrade, acted=mode == "block", base=base,
+                      lane=decision.lane, rule_version=prov.get("rule_version"))
         self.github.issue_comment(item.issue_url, _route_comment(item, getattr(decision, "reasons", [])))
         self.github.issue_add_labels(item.issue_url, [f"lane:{item.route['lane']}", f"type:{item.type}"])
         r = item.route
         stop = "; human lane, the factory stops here" if r["lane"] == "human" else ""
-        shadow = f"; router downgrade to {downgrade} logged in shadow" if downgrade else ""
+        shadow = (f"; router downgrade to {downgrade} " + ("acted" if mode == "block" else "logged in shadow")
+                  if downgrade and mode != "off" else "")
         return "passed", (f"lane {r['lane']} (set by {lane_source(decision)}), work type {r['work_type']}, "
                           f"abstained {r['abstained']}, backend {r['backend']}; comment and labels posted{shadow}{stop}")
 
@@ -396,7 +409,7 @@ class Runner:
         prompts = PLAN_PROMPTS if lane == "proof" else ("plan_test",)
         results, cleared = self._planning(item, prompts, values)
         if lane == "test" and _result_line(results[0].text) == NEEDS_PROOF:
-            self._escalate(item, "plan_test")
+            self._escalate(item, "plan_test", role="plan_test", result=NEEDS_PROOF)
             lane, prompts, note = "proof", PLAN_PROMPTS, "; the plan_test agent asked for the proof lane and got it"
             results, cleared = self._planning(item, prompts, values)
         required = SPEC_FILES if lane == "proof" else TEST_LANE_FILES
@@ -461,21 +474,27 @@ class Runner:
                                       allowed=[f"{self._spec_rel(item)}/"] if allowed is None else allowed)
         return [_require_ok(result) for _, _, result in calls], cleared
 
-    def _escalate(self, item: Item, role: str) -> None:
-        """A test-lane agent judged that the work changes money, approval or access logic: the item moves to the
-        proof lane. The disagreement is a decision line, before the lane:proof label as check 4 reads labels."""
-        self._log(item, "decision", rule=ESCALATION, verdict="proof", acted=True, rule_version=ESCALATION_VERSION,
-                  role=role, from_lane="test", result=NEEDS_PROOF)
-        item.route.update(lane="proof", router_lane=item.route.get("router_lane") or "test", escalated_by=role)
-        self.github.issue_comment(item.issue_url, f"The {role} agent judged that {item.id} changes money, approval or "
-                                                  "access logic, so the factory moved it from the test lane to the "
-                                                  "proof lane.")
+    def _escalate(self, item: Item, who: str, rule: str = ESCALATION, **fields) -> None:
+        """The item moves from the test lane to the proof lane, because a test-lane agent judged that the work
+        changes money, approval or access logic (rule ESCALATION, the agent's role and reply in fields), or because
+        R-MONEY or R-ACCESS acted on it (CHECK_ESCALATION, the rules and the change they read in fields). The decision
+        line comes before the lane:proof label, as check 4 reads labels."""
+        version = CHECK_ESCALATION_VERSION if rule == CHECK_ESCALATION else ESCALATION_VERSION
+        self._log(item, "decision", rule=rule, verdict="proof", acted=True, rule_version=version, from_lane="test",
+                  **fields)
+        item.route.update(lane="proof", router_lane=item.route.get("router_lane") or "test", escalated_by=who)
+        why = (f"ontofactory check {who} acted on {item.id}, which only the proof lane can clear"
+               if rule == CHECK_ESCALATION else
+               f"The {who} agent judged that {item.id} changes money, approval or access logic")
+        self.github.issue_comment(item.issue_url, f"{why}, so the factory moved it from the test lane to the proof "
+                                                  "lane.")
         self.github.issue_add_labels(item.issue_url, ["lane:proof"])
 
     def _abstained(self, item: Item) -> bool:
         """The item is in the proof lane because the router abstained there: its last lane line is a route line
-        with verdict proof and lane_source abstention (an agent's escalation since then is a lane of its own)."""
-        lines = [r for r in self._lines(item.id) if r["kind"] == "decision" and r["rule"] in ("route", ESCALATION)]
+        with verdict proof and lane_source abstention (an escalation since then is a lane of its own)."""
+        lines = [r for r in self._lines(item.id)
+                 if r["kind"] == "decision" and r["rule"] in ("route", ESCALATION, CHECK_ESCALATION)]
         return (self._lane(item) == "proof" and bool(lines) and lines[-1]["rule"] == "route"
                 and (lines[-1]["verdict"], lines[-1]["lane_source"]) == ("proof", "abstention"))
 
@@ -536,8 +555,10 @@ class Runner:
             return "waiting", f"card D0 needs the answer yes (A) or no (B), not {_clip(d0.answer.strip(), 80)!r}"
         by = " ".join(d0.approved_by.split())
         item.route.update(lane="test", router_lane=item.route.get("router_lane") or "proof", routed_by=by)
-        # a test-lane item has no formal spec; `prove --ci` would otherwise fail its CI on the cards left open
+        # a test-lane item has no formal spec; `prove --ci` would otherwise fail its CI on the cards left open. Decide
+        # froze nothing, so the checks the plan wrote stay as ordinary tests and their manifest goes too.
         (spec_dir / "contracts.py").unlink(missing_ok=True)
+        (spec_dir / FROZEN_FILE).unlink(missing_ok=True)
         sha = self._commit(f"{item.id}: decision card D0 answered no, test lane")
         self._log(item, "human", action="lane", **(self._human or self._person(None, 0.0)), lane="test", cards=[0],
                   by=by)
@@ -548,6 +569,9 @@ class Runner:
                           "answer" + (f"; commit {sha}" if sha else ""))
 
     def _implement(self, item: Item) -> tuple[str, str]:
+        """The implement agent of the item's lane. An implement_test agent that answers NEEDS_PROOF moves the item to
+        the proof lane, as a plan_test agent does: what it changed is undone, an acted agent-escalation line comes
+        before the lane:proof label, and plan starts again in the proof lane (this stage is skipped)."""
         branch = self._checkout(item)
         name = "implement" if self._lane(item) == "proof" else "implement_test"
         # before the snapshot: a rebuilt ontology writes its cache
@@ -559,7 +583,11 @@ class Runner:
         finally:
             new, _ = self._settle(item, "implement agent", before, upstream, cards, calls, **self._code_rules(item))
         result = _require_ok(calls[0][2])
-        _refuse_lane([result], "implement agent")
+        if name == "implement_test" and _result_line(result.text) == NEEDS_PROOF:
+            self._undo(before)
+            self._escalate(item, name, role=name, result=NEEDS_PROOF)
+            self._restart(item, "plan")
+            return "skipped", f"the {name} agent asked for the proof lane and got it: the item plans again there"
         if blocked := _blocked(result.text):
             self._commit(f"{item.id}: implement blocked")
             self._block(item, "implement agent", blocked, new, [])
@@ -576,7 +604,7 @@ class Runner:
         frozen = item.metrics.get("spec_hash")
         if not frozen:
             raise StageError("no frozen spec hash: decide has not passed")
-        attempts, checked = 0, False
+        attempts = 0
         while True:
             self._check_frozen(item, frozen)
             self._check_test_integrity(item)
@@ -598,9 +626,9 @@ class Runner:
                                                      newline="\n")
                 sha = self._commit(f"{item.id}: receipt")
                 acted, said = self._check(item)
-                if checked or not acted:  # a block rule fails verify once
+                if not acted:
                     break
-                checked, problems = True, _flagged(acted)
+                problems = _flagged(acted)  # a block rule fails verify while it fires
                 findings = "\n".join(problems)
             if attempts >= self.config.pdd.max_fix_attempts:
                 raise StageError(f"still failing after {attempts} fix attempt(s): " + "; ".join(problems))
@@ -652,15 +680,16 @@ class Runner:
                       acted=True, rule_version=FROZEN_CHECK_VERSION, commit=head, result=result, **edit)
             if result != SAME_STRENGTH:
                 why = "; ".join(edit["floor"]) or f"the check reviewer answered {result!r}"
-                raise StageError(f"frozen check {edit['path']} changed after decide and is weaker ({why}): a person "
-                                 "must decide")
+                raise StageError(f"frozen check {edit['path']} changed since plan froze it and is weaker ({why}): a "
+                                 "person must decide")
 
     def _review_check(self, item: Item, path: str, frozen: str | None, text: str | None) -> str:
         """The separate reviewer of a change to a frozen check: an agent call that gets both versions as quoted data,
-        reads, and may change nothing. Returns its RESULT line."""
-        values = {"item_id": item.id, "path": path, "frozen": _fenced("FROZEN VERSION", frozen or ""),
+        reads, and may change nothing. Like every agent it gets the item's brief ([rules] brief-impact). Returns its
+        RESULT line."""
+        values = {**self._values(item), "path": path, "frozen": _fenced("FROZEN VERSION", frozen or ""),
                   "changed": _fenced("CHANGED VERSION", text or "")}
-        prompt, brief = self._render("review_check", values, required=())
+        prompt, brief = self._render("review_check", values)
         cards = self._cards_bytes(item)
         before, upstream, calls = self._snapshot(), upstream_digest(self.repo), []
         try:
@@ -715,12 +744,18 @@ class Runner:
 
     def _at_base(self, item: Item, base: str, head: str, test: str) -> str:
         """One test run at the base: the base's tree with the branch's test-side files (integrity.test_side) laid over
-        it, between two runs of [tests] reset_command, then factory/<item> checked out again."""
+        it, between two runs of [tests] reset_command, then factory/<item> checked out again. [tests] trusted_command
+        runs tests in the repository's own environment (Larkspur's test site), which the head's run just migrated, so
+        with it set and no reset_command the base run is refused: it could pass on what the head built."""
+        reset = self.config.tests.reset_command
+        if self.config.tests.trusted_command and not reset:
+            raise StageError(f"verify cannot run {test} at the base: [tests] trusted_command is set and [tests] "
+                             "reset_command is empty, so the base run would reuse the environment the head's run "
+                             "migrated; set reset_command (Larkspur: bash sandbox/test-app.sh --drop)")
         if dirty := self._git("status", "--porcelain", "--untracked-files=no"):
             raise StageError(f"verify cannot check out the base to run {test}: tracked files changed "
                              f"({_clip(dirty, 300)})")
         overlay = [path for status, path in diff(self.repo, base, head) if status != "D" and test_side(path)]
-        reset = self.config.tests.reset_command
         if reset:
             self._shell(reset, item)
         try:
@@ -734,8 +769,9 @@ class Runner:
                 self._shell(reset, item)
 
     def _verify_tests(self, item: Item) -> tuple[str, str]:
-        """Test lane: the repository tests, with the fix loop; the receipt says no proof was attempted."""
-        attempts, checked = 0, False
+        """Test lane: the repository tests, with the fix loop; the receipt says no proof was attempted. R-MONEY or
+        R-ACCESS acting here moves the item to the proof lane (_check_escalate) instead of calling the fix agent."""
+        attempts = 0
         while True:
             self._check_test_integrity(item)
             self._check_frozen_checks(item)
@@ -754,9 +790,11 @@ class Runner:
                 (self._spec_dir(item) / RECEIPT_FILE).write_text(receipt + "\n", encoding="utf-8", newline="\n")
                 sha = self._commit(f"{item.id}: receipt (test lane)")
                 acted, said = self._check(item)
-                if checked or not acted:  # a block rule fails verify once
+                if not acted:
                     break
-                checked, problems = True, _flagged(acted)
+                if moved := [rule for rule in LANE_RULES if rule in acted]:
+                    return self._check_escalate(item, moved, said)
+                problems = _flagged(acted)  # a block rule fails verify while it fires
                 findings = "\n".join(problems)
             if attempts >= self.config.pdd.max_fix_attempts:
                 raise StageError((f"still failing after {attempts} fix attempt(s): " + "; ".join(problems)) if passed
@@ -852,7 +890,7 @@ class Runner:
         rules that acted and what the stage evidence says about the check."""
         from .check import CHECK_RULE_VERSION, run
 
-        modes = {rule: self.config.rules.get(rule, "shadow") for rule in attempts.CHECK_RULES}
+        modes = {rule: self.config.mode(rule) for rule in attempts.CHECK_RULES}
         live = [rule for rule, mode in modes.items() if mode != "off"]
         if not live:
             return {}, "every check rule is off"
@@ -870,6 +908,17 @@ class Runner:
                          + ([f"shadow: {', '.join(shadow)}"] if shadow else [])) or "no rule fired"
         self.github.status(head, CHECK_CONTEXT, said, "failure" if acted else "success")
         return acted, f"check on {head[:12]}: {said}"
+
+    def _check_escalate(self, item: Item, rules: list[str], said: str) -> tuple[str, str]:
+        """R-MONEY or R-ACCESS acted in the test lane: money or access logic changed, which only the proof lane can
+        clear, so no fix agent runs. The item moves to the proof lane (a check-escalation line naming the rules and
+        the change they read, then lane:proof) and plan starts again there, writing decision cards; this verify is
+        skipped, and the next one checks the proof-lane work."""
+        head, base = self._git("rev-parse", "HEAD"), self._base(item)
+        self._escalate(item, ", ".join(rules), rule=CHECK_ESCALATION, checks=rules, base=base, head=head)
+        self._restart(item, "plan")
+        return "skipped", (f"{said}; {', '.join(rules)} acted in the test lane, so the item moved to the proof lane "
+                           "and plans again there")
 
     def _fix(self, item: Item, values: dict, problems: list[str], attempt: int) -> None:
         prompt, brief = self._render("fix", values, FIX_REQUIRED)
@@ -995,6 +1044,13 @@ class Runner:
                      *self.config.project.protected_paths]
         return {"forbidden": forbidden, "exempt": [f"{self._spec_rel(item)}/{CARDS_FILE}"]}
 
+    def _undo(self, before: dict) -> None:
+        """Put back every path an agent changed since the snapshot `before`, leaving the run record and the factory
+        log, which the runner wrote since, as they are."""
+        after, keep = self._snapshot(), self._record_paths()
+        self._restore(before, sorted(p for p in before.keys() | after.keys()
+                                     if before.get(p, _CLEAN) != after.get(p, _CLEAN) and not _under(p, keep)))
+
     def _restore(self, before: dict, paths: list[str]) -> None:
         for p in paths:
             target = self.repo / p
@@ -1118,13 +1174,17 @@ class Runner:
 
     def _anchor(self) -> None:
         """Post the ontofactory/log/<item> status of every line not yet anchored, oldest first: the
-        line's sha256 on the line's commit. ANCHORED_FILE holds the last posted line's sha256."""
+        line's sha256 on the line's commit. ANCHORED_FILE holds the last posted line's sha256. A fix line's
+        commit reaches GitHub first too, so check 4 can compare it with the head a block rule failed even when
+        verify stops before any later head is checked or pushed."""
         lines = attempts.read(self.log_path)
         mark = self.log_path.with_name(ANCHORED_FILE)
         done = mark.read_text(encoding="utf-8").strip() if mark.is_file() else ""
         digests = [digest for _, digest in lines]
         for rec, digest in lines[digests.index(done) + 1 if done in digests else 0:]:
             self._publish(rec["item"], rec["sha"])
+            if rec["kind"] == "agent" and rec.get("role") == "fix" and rec.get("commit"):
+                self._publish(rec["item"], rec["commit"])
             self.github.status(rec["sha"], f"ontofactory/log/{rec['item']}", digest)
             mark.write_text(digest + "\n", encoding="utf-8")
 
@@ -1168,7 +1228,15 @@ class Runner:
 
     def _pinned_upstream(self) -> str | None:
         """The digest of .ontofactory/upstream/ (None without one). Replay reads the snapshot as it is when it
-        runs, so once a route line recorded a digest, no item routes against a different snapshot."""
+        runs, so once a route line recorded a digest, no item routes against a different snapshot. A snapshot that
+        holds a link is refused: the digest counts regular files only, and the mission gate copies the snapshot with
+        shutil.copytree, which fails on a link that points nowhere."""
+        if links := _links(self.repo.joinpath(*UPSTREAM)):
+            shown = ", ".join(f".ontofactory/upstream/{p}" for p in links[:5]) + (
+                f" and {len(links) - 5} more" if len(links) > 5 else "")
+            raise StageError(f".ontofactory/upstream/ holds links ({shown}): the snapshot digest counts regular files "
+                             "only and the mission gate's copy of the snapshot fails on a link that points nowhere, so "
+                             "remove them, or put what they point to in their place, before any item routes")
         now = upstream_digest(self.repo)
         for rec, _ in attempts.read(self.log_path):
             if rec.get("rule") == "route" and "upstream_sha256" in rec and rec["upstream_sha256"] != now:
@@ -1179,8 +1247,9 @@ class Runner:
 
     def _agent_line(self, item: Item, role: str, brief: str, result: object, **extra) -> None:
         """One agent call, appended (its caller posts the status): Copilot's token counts, premium requests,
-        model and CLI version, its raw events kept under factory-runs/events/ and hashed, and digests of the
-        prompt templates and of the brief and impact text it got. A call whose engine reported less than that
+        model and CLI version, its raw events kept under factory-runs/events/ and hashed, digests of the
+        prompt templates and of the brief and impact text it got, and the reply's RESULT line (what replay
+        recomputes an agent-escalation line from). A call whose engine reported less than that
         (a timeout, a start failure or an error before any usage (metrics.failed_call); a Copilot call that
         ended before its result event; any Claude Code call) is a failed call: an error and none of the counts,
         so it is counted as unmetered and never as a call with a null. A call that failed after reporting all
@@ -1207,7 +1276,8 @@ class Runner:
             counts["detail"] = getattr(result, "error", None)
         self._append(item, "agent", stage=self._stage, role=role, **counts, events=events, events_sha256=digest,
                      prompts_sha256=attempts.dir_digest(self.prompts_dir), brief_sha256=attempts.sha256(brief),
-                     duration_s=round(getattr(result, "duration_s", None) or 0.0, 3), **extra)
+                     duration_s=round(getattr(result, "duration_s", None) or 0.0, 3),
+                     result=_result_line(getattr(result, "text", None) or ""), **extra)
 
     def _person(self, kind: str | None, minutes: float) -> dict:
         """approver_kind and active_minutes of a human line. The sandbox approver ([approval] approver)
@@ -1259,8 +1329,9 @@ class Runner:
 
     def _values(self, item: Item) -> dict:
         """Prompt values shared by every template (engine/prompts/*.md placeholders). The impact text goes to every
-        agent whose template has its slot, the fix agent's included: no routing question decides it since phase 2."""
-        _, brief, impact = self._view(item)
+        agent whose template has its slot, the fix agent's included: no routing question decides it since phase 2.
+        Only while [rules] brief-impact is in block mode: otherwise no agent gets the brief or the impact text."""
+        _, brief, impact = self._view(item) if self.config.mode("brief-impact") == "block" else (None, "", "")
         item.metrics["brief_tokens"] = math.ceil(len(brief) / 4)  # the brief.py estimate: chars / 4
         item.metrics["impact_tokens"] = math.ceil(len(impact) / 4)
         conventions = self.repo / CONVENTIONS_FILE
@@ -1487,12 +1558,6 @@ def _flagged(acted: dict[str, list[str]]) -> list[str]:
     return [f"ontofactory check {rule}: {finding}" for rule, found in acted.items() for finding in found]
 
 
-def _refuse_lane(results: Sequence, who: str) -> None:
-    if any(_result_line(r.text) == NEEDS_PROOF for r in results):
-        raise StageError(f"the {who} judged that this item changes money, approval or access logic, so the test "
-                         "lane does not fit: a person re-routes it (edit the issue, then restart from intake)")
-
-
 def _require_ok(result: object) -> object:
     if not getattr(result, "ok", True):
         raise StageError(f"engine run failed: {getattr(result, 'error', None) or _last_line(result.text)}")
@@ -1596,6 +1661,14 @@ def _read_bytes(path: Path) -> bytes | None:
     return path.read_bytes() if path.is_file() else None
 
 
+def _links(root: Path) -> list[str]:
+    """The paths under root that are symbolic links or junctions, relative to root with forward slashes; a linked
+    directory is listed, never entered."""
+    junction = getattr(os.path, "isjunction", lambda _: False)  # Python 3.12 and later
+    return sorted(Path(folder, name).relative_to(root).as_posix() for folder, dirs, files in os.walk(root)
+                  for name in (*dirs, *files) if os.path.islink(Path(folder, name)) or junction(Path(folder, name)))
+
+
 def _remove(path: Path) -> None:
     if path.is_file() or path.is_symlink():
         path.unlink()
@@ -1629,17 +1702,19 @@ def _default_github(config: Config):
 
 
 def _default_router(config: Config):
-    """The local router with config's [router] thresholds and backend and the model trained in this process
-    (policy.fresh_model): the router route lines are decided and replayed with. It reads the issue text only:
-    in replay-1, live ontology concepts did not beat placebo concepts (2 to 0 discordant pairs, p 0.5), so the
-    router takes none (experiments/replay-1/replay-1.json)."""
+    """The local router with config's [router] thresholds and backend, its [rules] modes for the lane policy, and the
+    model trained in this process (policy.fresh_model): the router route lines are decided and replayed with. It reads
+    the issue text only: in replay-1, live ontology concepts did not beat placebo concepts (2 to 0 discordant pairs,
+    p 0.5), so the router takes none (experiments/replay-1/replay-1.json). Backend rule trains no model."""
     from ontofactory.router.contract import Thresholds
-    from ontofactory.router.policy import fresh_model, route
+    from ontofactory.router.policy import ROUTE_MODES, fresh_model, route
 
     thresholds = Thresholds(config.router.act_threshold, config.router.noul_yes, config.router.noul_no)
+    modes = {rule: config.mode(rule) for rule in ROUTE_MODES}
 
     def router_fn(work_item: WorkItem, onto) -> object:
-        return route(work_item.to_dict(), (), config.router.backend, thresholds=thresholds, model=fresh_model())
+        model = None if config.router.backend == "rule" else fresh_model()
+        return route(work_item.to_dict(), (), config.router.backend, thresholds=thresholds, model=model, modes=modes)
 
     return router_fn
 

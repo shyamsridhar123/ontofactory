@@ -169,7 +169,7 @@ contracts, tests); `trace(onto, requirement_id) -> dict`.
 Question(name, type: "choice"|"noul", instructions, criteria: dict[str, str])
 Answer(name, choice: str|None, probabilities: dict[str, float], p_yes: float|None, decided: bool, backend: str)
 RoutingDecision(work_item_id, answers: dict[str, Answer], lane, work_type, load_graph: bool, abstained: bool, reasons: list[str],
-                provenance: dict, lane_source: str|None, router_lane: str|None)
+                provenance: dict, lane_source: str|None, router_lane: str|None, keyword_lane: str|None)
 ```
 
 Questions (one call per work item):
@@ -186,15 +186,26 @@ where plan adds card D0 ("Does this change alter money or access logic?") and a 
 decide moves the item to `test`; `touches_money_or_access=yes` with `lane=test` escalates to `proof`.
 The live lane is the strictest (test, proof, human) of the router's lane and `policy.keyword_lane`,
 the lean factory's rule, and `lane_source` names the part that set it: `keyword` (ties included,
-since the lean factory has that lane too), `router` or `abstention`. A router lane below the keyword
-rule's is a router downgrade, logged in shadow and never acted on until the public replay clears it.
-A plan_test agent's `RESULT: needs proof lane` moves the item to proof. The typed-fact rule (a Role
-or a Currency or Percent field among the concept hits) is not part of the policy: in replay-1 it sent
-9 of 21 labelled proof rows to test.
+since the lean factory has that lane too), `router` or `abstention`. `[rules]` turns each part on or
+off: a router lane above the keyword rule's acts while `router-escalation` (for an abstention,
+`strictest-path-abstention`) is in block mode, the default; a router lane below it is a router
+downgrade, logged in shadow (the default) and acted on only in block mode, which waits for the public
+replay to clear it. A plan_test or implement_test agent's `RESULT: needs proof lane` moves the item to
+proof, and so do R-MONEY and R-ACCESS acting in the test lane. The typed-fact rule (a Role or a Currency
+or Percent field among the concept hits) is not part of the policy. Read literally, MISSION's test lets it
+join: in replay-1 it sends heldout-008, a labelled proof row the keyword rule sends to test, to proof, and
+7 of 23 labelled test rows to proof, under half. Against the policy it would join, the strictest of the
+keyword rule and the text-only router as replay-1 recorded them, it adds nothing: that pair sends no
+labelled proof row to test, and the typed-fact rule would raise 5 rows to proof, 3 labelled test and 2
+labelled human, catching no labelled proof row. Leaving it out is a call on those marginal numbers, made
+after the results, and it is for the user to record (gates/MISSION.md or GATE_CHANGELOG.md) before the
+protocol hash is posted.
 
 Backends: `local` (default; trained on `data/routing_train.jsonl`, features = word n-grams; the
 factory passes no ontology concept hits, since live concepts did not beat placebo concepts in
-replay-1, 2 to 0 discordant pairs, p 0.5), and Microsoft-Decision-1.1 in shadow (`auto` when
+replay-1, 2 to 0 discordant pairs, p 0.5), `rule` (the lean factory's router: `policy.keyword_route`,
+the keyword lane with every answer the rule's, no model, no ontology and no service), and
+Microsoft-Decision-1.1 in shadow (`auto` when
 `ONTOFACTORY_DECISION_ENDPOINT` is set, `md1` to require it; `systemone` route, `model` =
 `ONTOFACTORY_DECISION_DEPLOYMENT`, auth from `az account get-access-token --resource
 https://cognitiveservices.azure.com` or `ONTOFACTORY_DECISION_API_KEY`). Its reply (answers with
@@ -282,35 +293,47 @@ human-lane item from intake or route is a person sending it on, so an `override`
 before the new route; a re-route that would put a planned item in the human lane fails, because the
 log could never show a person's lane before that item's first plan.
 Before the next stage starts it posts each line's sha256 as an `ontofactory/log/<item>` commit
-status; a commit GitHub lacks goes to `refs/ontofactory/<item>/<sha>` first. A stage appends all of
+status; a commit GitHub lacks goes to `refs/ontofactory/<item>/<sha>` first, and so does the commit of
+a fix line, which check 4 compares with the head a block rule failed. A stage appends all of
 its agent lines before it posts their statuses, so a status GitHub refuses costs no line; the next
 run posts every missing status before its first stage. Route lines carry the issue text as the
 router read it, the probabilities and the router's provenance (training digest, feature and rule
 versions, thresholds, a digest of the question wording, labels, concept hits (none since phase 2),
-the keyword rule's lane and the router's own lane, and under `md` a Microsoft-Decision-1.1 shadow
-reply when one was asked), the sha256 of the ontology built at the base and the directory digest of
-the untracked `.ontofactory/upstream/` snapshot (`upstream_sha256`). A router lane below the keyword
-rule's is a `router-downgrade` decision line right after the route line (`acted` false, the router's
-lane as its verdict); a plan_test agent's `RESULT: needs proof lane` is an `agent-escalation` decision
-line (`acted` true, verdict proof, the reply under `result`) before the `lane:proof` label; a person's
-no on card D0 is a human `lane` line before the `lane:test` label. Verify ends with `ontofactory check`
+the keyword rule's lane and the router's own lane, the `[rules]` modes of the lane policy, and under
+`md` a Microsoft-Decision-1.1 shadow reply when one was asked), the sha256 of the ontology built at the
+base (none for backend `rule`, which builds nothing) and the directory digest of the untracked
+`.ontofactory/upstream/` snapshot (`upstream_sha256`). A snapshot that holds a link is refused before
+any route line: the digest counts regular files only, and the mission gate's copy of the snapshot fails
+on a link that points nowhere. A router lane below the keyword
+rule's is a `router-downgrade` decision line right after the route line (`acted` true only in block
+mode, no line when off, the router's lane as its verdict); a plan_test or implement_test agent's
+`RESULT: needs proof lane` is an `agent-escalation` decision line (`acted` true, verdict proof, the
+reply under `result`) right after that agent's line, which records its `RESULT` line too, and before
+the `lane:proof` label; R-MONEY or R-ACCESS acting in the test lane is a `check-escalation` decision
+line (`acted` true, verdict proof, the rules under `checks`, the base and head they read) before the
+`lane:proof` label, and plan starts again in the proof lane, so its decision cards reach the pushed
+head; a person's no on card D0 is a human `lane` line before the `lane:test` label, and its commit
+removes `contracts.py` and `checks.json`, since decide froze nothing. Verify ends with `ontofactory check`
 (lifecycle/check.py) on base..verified head: a decision line per rule that `[rules]` does not turn off,
 with the base, the head, the rule version, the item's lane, the rule's mode, its findings and the
 digests of the code graph and the ontology it read, `acted` true exactly when a block-mode rule fired;
 then an `ontofactory/check` status on the head, success unless a line acted, naming what fired. A
-block-mode rule that fires fails verify once and hands the fix agent its findings; shadow, the default,
-acts on nothing. Verify's other decisions are lines too, `acted` true and with no head, so each goes on
+block-mode rule that fires fails verify and hands the fix agent its findings each time it fires, until
+it stops or `max_fix_attempts` run out, so no head with a failing `ontofactory/check` status is pushed;
+shadow, the default, acts on nothing. With `[tests] trusted_command` set, a run at the base needs
+`[tests] reset_command`, or verify fails on the configuration. Verify's other decisions are lines too, `acted` true and with no head, so each goes on
 the commit the item's last line went on: a `fail-to-pass` line each time the tests pass (the base, the
 tested commit, each test run with its outcome at the head and the base, and the test it names), and a
 `frozen-check` line for each change to a frozen check it judges (the path, the frozen and current
 digests, the assertion floor and the reviewer's `RESULT` line, after the reviewer's agent line). The runner routes exactly as replay
 recomputes the line (`replay.route_at`): at the base the line names, over the issue text and the
-`[router]` config of the base's tree, never the working tree, with the local model trained in the
-process (`policy.fresh_model`), never the user-level model cache. Once a route line recorded a
+`[router]` config and `[rules]` modes of the base's tree, never the working tree, with the local model
+trained in the process (`policy.fresh_model`), never the user-level model cache. Once a route line recorded a
 snapshot digest, no item routes against another snapshot, and an agent stage that changes the
 snapshot fails. Agent lines carry Copilot's token counts, premium requests, model and CLI version,
-the raw events kept under `factory-runs/events/` with their sha256, and digests of the prompt
-templates and of the brief and impact text the agent got. A call whose engine reported less than all
+the raw events kept under `factory-runs/events/` with their sha256, the reply's `RESULT` line, and digests of
+the prompt templates and of the brief and impact text the agent got (empty unless `[rules] brief-impact` is in
+block mode, the default; the check reviewer gets the brief too). A call whose engine reported less than all
 of that (a timeout, a start failure, a Copilot call that ended before its result event, any Claude
 Code call) is a failed, unmetered call with its error. The log, its
 anchor mark (`attempts.anchored`) and the events stay out of commits. `pr_checks_wait` ignores
@@ -326,16 +349,21 @@ text and labels the router read, the base and head), git objects in R, read with
 temporary directory, and R's untracked `.ontofactory/upstream/` snapshot, read in place. It never
 consults GitHub, leaves R's working tree as it was, and reads the config of the line's commit, never
 the working tree's. A route line is recomputed with `route_at`, as the runner decided it, under the
-thresholds of the base's config, and matches when the lane, its `lane_source` and the probabilities to
-4 decimals agree and so do the snapshot digest (compared first, so a changed snapshot is named as the
-cause), the thresholds, the training digest, FEATURE_VERSION, the question wording's digest and the
-rule version. The ontology digest is recorded, not compared, so a byte difference that changes no
+thresholds and `[rules]` modes of the base's config, and matches when the lane, its `lane_source` and the
+probabilities to 4 decimals agree and so do the snapshot digest (compared first, so a changed snapshot is
+named as the cause), the thresholds, the modes, the training digest, FEATURE_VERSION, the question
+wording's digest and the rule version; a line of backend `rule` is recomputed from its issue text alone.
+The ontology digest is recorded, not compared, so a byte difference that changes no
 concept hit (a build warning that names the checkout's path, say) cannot fail a matching decision. A
 router-downgrade line matches when the route line before it, recomputed, has the same router lane below
-its live lane and the same rule version; an agent-escalation line matches when its recorded reply is a
-test-lane agent's `RESULT: needs proof lane`. A check line is recomputed with `ontofactory check` on the
-base and head it names, in the lane the item's earlier lines set (a route line, an agent escalation, a
-person's lane line), and matches when the verdict and `rule_version` agree; on an empty diff only R-GUARD
+the keyword rule's, the same rule version and the same `acted` (block mode in the base's config); an
+agent-escalation line matches when the item is in the test lane and the agent line just before it is the
+named agent's call, whose recorded `RESULT` line is `RESULT: needs proof lane`; a check-escalation line
+matches when each rule it names fires on the base and head it names, recomputed in the test lane, and
+under `--graph` or `--ontology` it answers the lane those inputs give (proof, or test). A check line is
+recomputed with `ontofactory check` on the base and head it names, in the lane the item's earlier lines
+set (a route line, an escalation, a person's lane line), and matches when the verdict and `rule_version`
+agree; on an empty diff only R-GUARD
 can fire. A fail-to-pass line matches when the tests it ran are the first of the tests base..commit adds
 or changes, it stopped at the first that failed on the base or ran them all, and its verdict and named
 test follow from the outcomes it records; replay runs no test. A frozen-check line matches when the

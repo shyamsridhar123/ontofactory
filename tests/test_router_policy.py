@@ -125,6 +125,51 @@ def test_the_graph_question_is_gone_and_impact_is_always_attached():
     assert "needs_code_graph" not in d.answers and d.load_graph is True
 
 
+@pytest.mark.parametrize("item, p, modes, lane, source, router, down", [
+    # the router raises the lane only while router-escalation acts
+    (ITEM, probs(lane="proof", money=0.95), {"router-escalation": "shadow"}, "test", "keyword", "proof", None),
+    (ITEM, probs(lane="proof", money=0.95), {"router-escalation": "off"}, "test", "keyword", "proof", None),
+    (QUESTION, probs(lane="human", lane_p=0.95, money=0.05), {}, "human", "keyword", "human", None),  # a tie
+    # an abstention to proof raises the lane only while strictest-path-abstention acts
+    (ITEM, probs(lane="test", lane_p=0.6, money=0.05), {"strictest-path-abstention": "shadow"}, "test", "keyword",
+     "proof", None),
+    (ITEM, probs(lane="test", lane_p=0.6, money=0.05), {"router-escalation": "off"}, "proof", "abstention", "proof",
+     None),
+    # a router lane below the keyword rule's acts only while router-downgrade is in block mode
+    (MONEY, probs(lane="test", money=0.05), {"router-downgrade": "block"}, "test", "router", "test", "test"),
+    (MONEY, probs(lane="test", money=0.05), {"router-downgrade": "off"}, "proof", "keyword", "test", "test"),
+    (QUESTION, probs(lane="test", lane_p=0.6, money=0.05), {"router-downgrade": "block"}, "proof", "abstention",
+     "proof", "proof"),
+], ids=["escalation-shadow", "escalation-off", "tie", "abstention-shadow", "abstention-alone", "downgrade-block",
+        "downgrade-off", "abstention-downgrade-block"])
+def test_rules_modes_decide_which_part_of_the_lane_policy_acts(item, p, modes, lane, source, router, down):
+    """[rules] (gates/MISSION.md, "Live configuration"): the live lane takes the router's escalation, its abstention
+    or its downgrade only while that rule is in block mode; otherwise the keyword rule's lane stands. The route line
+    records the modes it used, which replay reads again from the base's config."""
+    d = route(p, item, modes=modes)
+    assert (d.lane, d.lane_source, d.router_lane, policy.router_downgrade(d)) == (lane, source, router, down)
+    assert d.provenance["modes"] == {**policy.ROUTE_MODES, **modes}
+    assert d.keyword_lane == d.provenance["keyword_lane"] == policy.keyword_lane(item["title"], item["body"])
+
+
+@pytest.mark.parametrize("item, lane", [(ITEM, "test"), (MONEY, "proof"), (QUESTION, "human")])
+def test_the_rule_backend_is_the_keyword_rule_with_no_model_and_no_service(item, lane, monkeypatch):
+    """Backend rule is the lean factory's router (gates/MISSION.md, check 7: LEAN route lines have backend rule): the
+    keyword lane, set by the keyword rule, every answer from the rule, and no model trained or decision service
+    asked, even when one is configured."""
+    monkeypatch.setenv(ENV_ENDPOINT, "https://example.test")
+    monkeypatch.setenv(ENV_DEPLOYMENT, "dep")
+    monkeypatch.setattr(policy, "fresh_model", lambda *a: pytest.fail("the rule backend trains no model"))
+    monkeypatch.setattr(policy, "get_local_model", lambda *a: pytest.fail("the rule backend loads no model"))
+    monkeypatch.setattr(policy.Md1Client, "from_env", classmethod(lambda cls, *a, **k: pytest.fail("no service")))
+    d = policy.route(item, backend="rule")
+    assert (d.lane, d.lane_source, d.backend, d.abstained, d.router_lane) == (lane, "keyword", "rule", False, None)
+    assert {a.backend for a in d.answers.values()} == {"rule"} and d.answers["lane"].probabilities[lane] == 1.0
+    assert d.work_type == ("question" if item is QUESTION else "feature")
+    assert (d.provenance["keyword_lane"], d.provenance["rule_version"]) == (lane, policy.RULE_VERSION)
+    assert policy.router_downgrade(d) is None and json.loads(json.dumps(d.provenance)) == d.provenance
+
+
 def test_undecided_work_type_uses_the_best_guess():
     d = route(probs(wt="incident", wt_p=0.5))
     assert d.work_type == "incident" and not d.answers["work_type"].decided

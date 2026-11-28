@@ -161,8 +161,8 @@ spec.trusted(
 # R2, R3: hooks.py runs the check before every Stock Entry submit, and its error blocks the submit.
 spec.trusted(
     "T2",
-    guards="hooks.py doc_events Stock Entry before_submit",
-    assumes="Frappe calls larkspur.stock.glue.check_adjustment before each submit, and a frappe.ValidationError raised there stops the submit",
+    guards="Stock Entry.before_submit",
+    assumes="hooks.py doc_events runs larkspur.stock.glue.check_adjustment before each Stock Entry submit, and a frappe.ValidationError raised there stops the submit",
     test="larkspur/tests/test_ex9_boundaries.py::test_submit_blocked_without_manager",
 )
 ```
@@ -179,7 +179,7 @@ Rules:
 - Put a plain-English comment above every clause and trusted entry, starting with the requirement id.
 - State each property independently of the implementation. Outside relational clauses, never call the target or copy its logic to compute the expected result: a clause that restates the code proves nothing.
 - Make every ensures clause rule something out. The factory mutates the target (flips comparisons, shifts integer constants by one, swaps and with or, removes not, swaps returned values, deletes branches), and each ensures clause must reject at least one mutant. A clause that no mutant breaks is reported as vacuous. Clauses that pin the answer at each threshold and one unit on either side catch off-by-one mutants.
-- Add `spec.trusted("T1", guards=..., assumes=..., test=...)` for every framework boundary the glue relies on (see the design rules). `guards` names the framework call, hook or field. `assumes` states the assumed behaviour in one plain sentence. `test` names the test that will check it, as "<path from the repository root>::<test function name>", placed where the repository conventions say tests live. List the same test id in build-plan.md under Empirical verification.
+- Add `spec.trusted("T1", guards=..., assumes=..., test=...)` for every framework boundary the glue relies on (see the design rules). `guards` is exactly one id of what the entry guards, in one of these forms: a framework or repository function as a dotted path (`frappe.get_roles`, `larkspur.stock.glue.check_adjustment`), a DocType (`Stock Entry`), a DocType event as DocType.event (`Stock Entry.before_submit`), or a field as DocType.fieldname (`Sales Order.additional_discount_percentage`). A check after implementation flags any other text, so put hooks, conditions and explanations in `assumes`, and write one trusted entry per id when a boundary spans several. `assumes` states the assumed behaviour in one plain sentence. `test` names the test that will check it, as "<path from the repository root>::<test function name>", placed where the repository conventions say tests live. List the same test id in build-plan.md under Empirical verification.
 - Ids are unique within the file: P for requires, C for ensures, T for trusted.
 
 # File 4: specs/{item_id}/build-plan.md

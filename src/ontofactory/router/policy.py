@@ -5,10 +5,12 @@ lane is the strictest (test, then proof, then human) of the keyword rule (keywor
 router's lane, and lane_source names the part that set it (gates/MISSION.md, phase 2). An unsure router does
 not stop the factory: an undecided lane whose top answer is not human, or an undecided money or access answer,
 abstains to proof, where plan adds decision card D0. A router lane below the keyword rule's is a router
-downgrade, which acts only in shadow. When ONTOFACTORY_DECISION_ENDPOINT is set ("auto") or backend="md1",
+downgrade, logged in shadow unless [rules] puts router-downgrade in block mode; [rules] modes turn each part of
+the policy on or off (decide). When ONTOFACTORY_DECISION_ENDPOINT is set ("auto") or backend="md1",
 Microsoft-Decision-1.1 answers too, in shadow: its reply goes into the decision's provenance and sets no lane.
-The local model trains on first use from data/routing_train.jsonl and is cached as JSON, keyed by a digest of
-the data and trainer.
+Backend "rule" is the lean factory's router: the keyword lane alone, with no model and no service
+(keyword_route). The local model trains on first use from data/routing_train.jsonl and is cached as JSON, keyed
+by a digest of the data and trainer.
 """
 from __future__ import annotations
 
@@ -20,6 +22,7 @@ from collections.abc import Iterable
 from dataclasses import asdict
 from pathlib import Path
 
+from ..config import DEFAULT_MODES
 from . import features, local
 from .contract import NOUL, Answer, Question, RoutingDecision, Thresholds, make_answer, top_label
 from .features import concept_ids, label_names
@@ -30,7 +33,7 @@ log = logging.getLogger(__name__)
 
 DATA_DIR = Path(__file__).resolve().parent / "data"
 TRAIN_PATH = DATA_DIR / "routing_train.jsonl"
-BACKENDS = ("auto", "local", "md1")
+BACKENDS = ("auto", "local", "md1", "rule")
 STATE_MAX_CHARS = 8000
 # route's own answers, which the runner posts on the issue as lane:<lane> and type:<work type>
 # (lifecycle/runner.py:205 and :249). A later route of the same issue must not read them back as input.
@@ -80,8 +83,11 @@ LABEL_SETS = {q.name: q.labels for q in QUESTIONS}
 # the factory log's route lines record both, so a replay can tell a changed question or rule from noise
 QUESTIONS_SHA256 = hashlib.sha256(
     json.dumps([asdict(q) for q in QUESTIONS], sort_keys=True).encode("utf-8")).hexdigest()
-RULE_VERSION = 2  # bump when decide() changes how the answers become a lane
+RULE_VERSION = 3  # bump when decide() changes how the answers become a lane
 RANK = {"test": 0, "proof": 1, "human": 2}  # strictness: tests only, then proof, then a person decides
+# the parts of the lane policy [rules] gives a mode, and their modes when it does not
+ESCALATION, DOWNGRADE, ABSTENTION = "router-escalation", "router-downgrade", "strictest-path-abstention"
+ROUTE_MODES = {rule: DEFAULT_MODES[rule] for rule in (ESCALATION, DOWNGRADE, ABSTENTION)}
 
 _TARGET_KEYS = ("targets", "expected", "gold", "answers", "labels")
 _ITEM_KEYS = ("work_item", "item", "input")
@@ -223,11 +229,16 @@ def _describe(a: Answer) -> str:
     return f"{a.name}: {a.choice or 'undecided'} (top {top} p={a.probabilities[top]:.2f}, {a.backend})"
 
 
-def decide(work_item_id: str, answers: dict[str, Answer], keyword: str | None = None) -> RoutingDecision:
+def decide(work_item_id: str, answers: dict[str, Answer], keyword: str | None = None,
+           modes: dict[str, str] | None = None) -> RoutingDecision:
     """The lane policy. The router's lane: an undecided lane whose top answer is human abstains to human; any
     other undecided lane, or an undecided touches_money_or_access, abstains to proof, where plan adds card D0;
     touches_money_or_access=yes escalates test to proof. Given the keyword rule's lane, the live lane is the
-    stricter of the two (RANK), and a tie is the keyword rule's: the lean factory has that lane too."""
+    stricter of the two (RANK), and a tie is the keyword rule's: the lean factory has that lane too. modes ([rules],
+    ROUTE_MODES where they say nothing) decide which part acts: a router lane above the keyword rule's sets the lane
+    only while router-escalation (strictest-path-abstention for an abstention) is in block mode, and one below it
+    only while router-downgrade is; otherwise the keyword rule's lane stands."""
+    modes = {**ROUTE_MODES, **(modes or {})}
     wt, lane_a, money = answers["work_type"], answers["lane"], answers["touches_money_or_access"]
     reasons = [_describe(a) for a in answers.values()]
     work_type = wt.choice or top_label(wt.probabilities)
@@ -246,13 +257,18 @@ def decide(work_item_id: str, answers: dict[str, Answer], keyword: str | None = 
         lane = "proof"
         reasons.append("touches_money_or_access=yes escalates lane test to proof")
     router, abstained = lane, source == "abstention"
-    if keyword is not None and RANK[keyword] >= RANK[lane]:
-        if RANK[keyword] > RANK[lane]:
-            reasons.append(f"keyword rule: {keyword}, above the router's {lane}; a router downgrade acts only in "
-                           "shadow")
-        lane, source = keyword, "keyword"
+    if keyword == lane:
+        source = "keyword"
+    elif keyword is not None:
+        rule = DOWNGRADE if RANK[keyword] > RANK[lane] else ABSTENTION if abstained else ESCALATION
+        if modes[rule] == "block":
+            reasons.append(f"{rule} acts: the router's {lane} over the keyword rule's {keyword}")
+        else:
+            reasons.append(f"keyword rule: {keyword}; the router's {lane} is a {rule}, {modes[rule]} here, and acts "
+                           "on nothing")
+            lane, source = keyword, "keyword"
     return RoutingDecision(work_item_id, answers, lane, work_type, True, abstained, reasons, lane_source=source,
-                           router_lane=router)
+                           router_lane=router, keyword_lane=keyword)
 
 
 def lane_source(decision: RoutingDecision) -> str:
@@ -262,10 +278,13 @@ def lane_source(decision: RoutingDecision) -> str:
 
 
 def router_downgrade(decision: RoutingDecision) -> str | None:
-    """The router's own lane when it is below the live lane, which the keyword rule then set: a router downgrade.
-    It acts only in shadow until the public replay clears it (gates/MISSION.md, phase 2). None otherwise."""
+    """The router's own lane when it is below the keyword rule's (the live lane, for a decision that does not name
+    the keyword rule's): a router downgrade. It acts only while [rules] router-downgrade is in block mode, and stays
+    in shadow until the public replay clears it (gates/MISSION.md, phase 2). None otherwise, and for a decision that
+    names no router lane (the rule backend's, an injected router's)."""
     router = getattr(decision, "router_lane", None)
-    return router if router is not None and RANK[router] < RANK[decision.lane] else None
+    keyword = getattr(decision, "keyword_lane", None) or decision.lane
+    return router if router is not None and RANK[router] < RANK[keyword] else None
 
 
 def keyword_lane(title: str, body: str = "") -> str:
@@ -277,19 +296,41 @@ def keyword_lane(title: str, body: str = "") -> str:
     return "proof" if {"money", "access"} & set(found) else "test"
 
 
+def keyword_route(work_item: dict) -> RoutingDecision:
+    """The lean factory's route, backend "rule": keyword_lane over the title and body, set by the keyword rule, with
+    every answer the rule's (probability 1 for its pick) and no model, ontology or decision service. The rule tells a
+    question (a title phrased as one) from other work and nothing more, so any other item is a feature."""
+    title, body = str(work_item.get("title") or ""), str(work_item.get("body") or "")
+    lane = keyword_lane(title, body)
+    words = features.words(title) + features.words(body)
+    picked = {"work_type": "question" if features.question_title(title) else "feature", "lane": lane,
+              "touches_money_or_access": "yes" if {"money", "access"} & set(features.flags(words)) else "no"}
+    answers = {q.name: make_answer(q, {label: float(label == picked[q.name]) for label in q.labels}, "rule")
+               for q in QUESTIONS}
+    decision = RoutingDecision(str(work_item.get("id", "")), answers, lane, picked["work_type"], True, False,
+                               [f"keyword rule: {lane} (backend rule: no model and no ontology)"],
+                               lane_source="keyword", keyword_lane=lane)
+    decision.provenance = {"rule_version": RULE_VERSION, "labels": work_item.get("labels") or [], "concepts": [],
+                           "answered_by": dict.fromkeys(answers, "rule"), "keyword_lane": lane, "router_lane": None}
+    return decision
+
+
 def route(work_item: dict, concept_hits: Iterable = (), backend: str = "auto", *,
           thresholds: Thresholds | None = None, model: LocalModel | None = None,
           model_path: str | os.PathLike | None = None,
-          client: Md1Client | None = None) -> RoutingDecision:
+          client: Md1Client | None = None, modes: dict[str, str] | None = None) -> RoutingDecision:
     """Route one work item (dict with id, title, body, labels) given its ontology concept hits (ids or (id,
     score) pairs; the factory passes none, since live concepts did not beat placebo ones in replay-1). Labels
     that carry an earlier route's answer (ANSWER_LABELS) are ignored. The local model answers every question;
-    a decision service answers in shadow. The decision's provenance records what replay needs to recompute it,
-    and under "md" the service's reply (Md1Client.ask), which no lane reads."""
+    a decision service answers in shadow; modes are the [rules] modes of the lane policy's parts (decide). The
+    decision's provenance records what replay needs to recompute it, and under "md" the service's reply
+    (Md1Client.ask), which no lane reads. Backend "rule" is keyword_route."""
     if backend not in BACKENDS:
         raise ValueError(f"backend must be one of {BACKENDS}, got {backend!r}")
     work_item = {**work_item, "labels": [label for label in label_names(work_item.get("labels"))
                                          if not label.lower().startswith(ANSWER_LABELS)]}
+    if backend == "rule":
+        return keyword_route(work_item)
     thresholds = thresholds or Thresholds()
     hits = list(concept_hits)
     concepts = concept_ids(hits)
@@ -305,13 +346,14 @@ def route(work_item: dict, concept_hits: Iterable = (), backend: str = "auto", *
     predicted = used.predict_proba(work_item, concepts)
     answers = {q.name: make_answer(q, predicted[q.name], "local", thresholds) for q in QUESTIONS}
     keyword = keyword_lane(str(work_item.get("title") or ""), str(work_item.get("body") or ""))
-    decision = decide(str(work_item.get("id", "")), answers, keyword)
+    modes = {**ROUTE_MODES, **(modes or {})}
+    decision = decide(str(work_item.get("id", "")), answers, keyword, modes)
     decision.provenance = {
         "rule_version": RULE_VERSION, "feature_version": features.FEATURE_VERSION,
         "train_sha256": getattr(used, "meta", {}).get("train_digest"), "questions_sha256": QUESTIONS_SHA256,
         "thresholds": asdict(thresholds), "labels": work_item["labels"],
         "concepts": [h if isinstance(h, str) else list(h) for h in hits],
         "answered_by": dict.fromkeys(answers, "local"), "keyword_lane": keyword, "router_lane": decision.router_lane,
-        **({"md": shadow} if shadow is not None else {}),
+        "modes": modes, **({"md": shadow} if shadow is not None else {}),
     }
     return decision

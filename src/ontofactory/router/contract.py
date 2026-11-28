@@ -92,10 +92,11 @@ class RoutingDecision:
     provenance: dict = field(default_factory=dict)  # what replay needs to recompute it (policy.route fills it)
     lane_source: str | None = None  # the part of the lane policy that set the lane (policy.lane_source)
     router_lane: str | None = None  # the router's own lane, before the keyword rule (policy.decide)
+    keyword_lane: str | None = None  # the keyword rule's lane (policy.keyword_lane), when the policy read it
 
     @property
     def backend(self) -> str:
-        """'local' or 'md1' when every answer came from one backend, else 'mixed'."""
+        """'local', 'md1' or 'rule' when every answer came from one backend, else 'mixed'."""
         used = {a.backend for a in self.answers.values()}
         return next(iter(used)) if len(used) == 1 else "mixed"
 
