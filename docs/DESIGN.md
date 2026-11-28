@@ -12,11 +12,13 @@ These come from the user's own measurements (TokenMaster, ATV-FDE) and the resea
 
 1. Graph context helps on multi-hop and impact questions and can cost more on short lookups
    (Express: grep 15/15, graphify arm +78.8% cost; Django multi-hop: -72% input tokens, confounded
-   with a prompt nudge). So the router decides per work item whether to load graph context.
+   with a prompt nudge). So the router once decided per work item whether to load graph context.
+   Phase 2 dropped that question: it was undecided on 4 of 4 real items, and undecided meant load.
+   Impact text is now always attached, nearest first by hop count, within 400 tokens.
 2. A compact brief built from the code graph reached the prompt and cut tokens 15.3%
    (pre-registered, 96 sessions). So the ontology feeds a short brief into the plan, implement,
    review and fix prompts (fix.md has no slot for it, so the runner appends it to the fix prompt as
-   a section of its own; the fix prompt gets no impact list).
+   a section of its own; fix.md has an impact slot since phase 2).
 3. Stateless per-turn routing made unneeded mid-session changes and failed certification.
    So routing runs once per work item at stage boundaries and the decision is stored.
 4. ATV-FDE v1: 776 green tests while the ontology never reached the prompt and actions never ran.
@@ -74,8 +76,8 @@ src/ontofactory/
     contract.py       typed questions (choice, noul), answers with probabilities, thresholds, abstain
     features.py       text + ontology features
     local.py          stdlib multinomial logistic regression + temperature scaling; train/predict/save
-    md1.py            Microsoft-Decision systemone backend (Entra via az CLI or api-key), per-question fallback
-    policy.py         SDLC questions, lanes, thresholds; route(work_item, ontology) -> RoutingDecision
+    md1.py            Microsoft-Decision-1.1 systemone backend (Entra via az CLI or api-key), shadow only
+    policy.py         SDLC questions, the lane policy, thresholds; route(work_item, concepts) -> RoutingDecision
     eval.py           accuracy, macro-F1, ECE, abstain rate on a held-out file; replay of any lane policy
                       with unsafe misses (Wilson 95%), human stops and exact McNemar pairs
     data/routing_train.jsonl, routing_heldout.jsonl
@@ -155,24 +157,38 @@ contracts, tests); `trace(onto, requirement_id) -> dict`.
 ```python
 Question(name, type: "choice"|"noul", instructions, criteria: dict[str, str])
 Answer(name, choice: str|None, probabilities: dict[str, float], p_yes: float|None, decided: bool, backend: str)
-RoutingDecision(work_item_id, answers: dict[str, Answer], lane, work_type, load_graph: bool, abstained: bool, reasons: list[str])
+RoutingDecision(work_item_id, answers: dict[str, Answer], lane, work_type, load_graph: bool, abstained: bool, reasons: list[str],
+                provenance: dict, lane_source: str|None, router_lane: str|None)
 ```
 
 Questions (one call per work item):
 - `work_type` choice: feature, bug, incident, question, chore
 - `lane` choice: proof (money, approvals, pricing, permissions logic), test (ordinary change), human (needs a person: policy, ambiguity, no code)
-- `needs_code_graph` noul: change needs cross-module impact analysis
 - `touches_money_or_access` noul
 
-Thresholds (config, defaults): choice decided when top p >= 0.70; noul yes >= 0.80, no <= 0.20,
-else undecided. Any undecided `lane`, or `touches_money_or_access` undecided, gives `lane=human`
-(abstain). `touches_money_or_access=yes` with `lane=test` escalates to `proof`.
+`needs_code_graph` left in phase 2 (undecided on 4 of 4 real items), so `load_graph` is always true.
 
-Backends: `local` (default; trained on `data/routing_train.jsonl`, features = word n-grams +
-ontology concept hits), `md1` (when `ONTOFACTORY_DECISION_ENDPOINT` is set; `systemone` route,
-`model` = `ONTOFACTORY_DECISION_DEPLOYMENT`, auth from `az account get-access-token --resource
-https://cognitiveservices.azure.com` or `ONTOFACTORY_DECISION_API_KEY`; on error or timeout each
-question falls back to `local` and the answer records `backend`).
+Thresholds (config, defaults): choice decided when top p >= 0.70; noul yes >= 0.80, no <= 0.20,
+else undecided. The router's lane: an undecided `lane` whose top answer is human abstains to
+`human`; any other undecided `lane`, or an undecided `touches_money_or_access`, abstains to `proof`,
+where plan adds card D0 ("Does this change alter money or access logic?") and a person's no at
+decide moves the item to `test`; `touches_money_or_access=yes` with `lane=test` escalates to `proof`.
+The live lane is the strictest (test, proof, human) of the router's lane and `policy.keyword_lane`,
+the lean factory's rule, and `lane_source` names the part that set it: `keyword` (ties included,
+since the lean factory has that lane too), `router` or `abstention`. A router lane below the keyword
+rule's is a router downgrade, logged in shadow and never acted on until the public replay clears it.
+A plan_test agent's `RESULT: needs proof lane` moves the item to proof. The typed-fact rule (a Role
+or a Currency or Percent field among the concept hits) is not part of the policy: in replay-1 it sent
+9 of 21 labelled proof rows to test.
+
+Backends: `local` (default; trained on `data/routing_train.jsonl`, features = word n-grams; the
+factory passes no ontology concept hits, since live concepts did not beat placebo concepts in
+replay-1, 2 to 0 discordant pairs, p 0.5), and Microsoft-Decision-1.1 in shadow (`auto` when
+`ONTOFACTORY_DECISION_ENDPOINT` is set, `md1` to require it; `systemone` route, `model` =
+`ONTOFACTORY_DECISION_DEPLOYMENT`, auth from `az account get-access-token --resource
+https://cognitiveservices.azure.com` or `ONTOFACTORY_DECISION_API_KEY`). Its reply (answers with
+noul criteria keyed true and false, each choice answer's confidence, the model the reply names, or
+the HTTP status and the service's error code) goes into the decision's provenance and sets no lane.
 
 The router ignores `lane:` and `type:` labels on the issue: route posts its own answers there, and
 routing the issue again must not read them back.
@@ -253,17 +269,23 @@ status; a commit GitHub lacks goes to `refs/ontofactory/<item>/<sha>` first. A s
 its agent lines before it posts their statuses, so a status GitHub refuses costs no line; the next
 run posts every missing status before its first stage. Route lines carry the issue text as the
 router read it, the probabilities and the router's provenance (training digest, feature and rule
-versions, thresholds, a digest of the question wording, labels and concept hits), the sha256 of the
-ontology the router read and the directory digest of the untracked `.ontofactory/upstream/` snapshot
-(`upstream_sha256`). The runner routes exactly as replay recomputes the line (`replay.route_at`): at
-the base the line names, over the ontology and the `[router]` config of the base's tree, never the
-working tree, with the local model trained in the process (`policy.fresh_model`), never the
-user-level model cache. Once a route line recorded a snapshot digest, no item routes against another
-snapshot, and an agent stage that changes the snapshot fails. Agent lines carry Copilot's token
-counts, premium requests, model and CLI version, the raw events kept under `factory-runs/events/`
-with their sha256, and digests of the prompt templates and of the brief the agent got. A call whose
-engine reported less than all of that (a timeout, a start failure, a Copilot call that ended before
-its result event, any Claude Code call) is a failed, unmetered call with its error. The log, its
+versions, thresholds, a digest of the question wording, labels, concept hits (none since phase 2),
+the keyword rule's lane and the router's own lane, and under `md` a Microsoft-Decision-1.1 shadow
+reply when one was asked), the sha256 of the ontology built at the base and the directory digest of
+the untracked `.ontofactory/upstream/` snapshot (`upstream_sha256`). A router lane below the keyword
+rule's is a `router-downgrade` decision line right after the route line (`acted` false, the router's
+lane as its verdict); a plan_test agent's `RESULT: needs proof lane` is an `agent-escalation` decision
+line (`acted` true, verdict proof, the reply under `result`) before the `lane:proof` label; a person's
+no on card D0 is a human `lane` line before the `lane:test` label. The runner routes exactly as replay
+recomputes the line (`replay.route_at`): at the base the line names, over the issue text and the
+`[router]` config of the base's tree, never the working tree, with the local model trained in the
+process (`policy.fresh_model`), never the user-level model cache. Once a route line recorded a
+snapshot digest, no item routes against another snapshot, and an agent stage that changes the
+snapshot fails. Agent lines carry Copilot's token counts, premium requests, model and CLI version,
+the raw events kept under `factory-runs/events/` with their sha256, and digests of the prompt
+templates and of the brief and impact text the agent got. A call whose engine reported less than all
+of that (a timeout, a start failure, a Copilot call that ended before its result event, any Claude
+Code call) is a failed, unmetered call with its error. The log, its
 anchor mark (`attempts.anchored`) and the events stay out of commits. `pr_checks_wait` ignores
 `ontofactory/` and `mission-gate/` statuses, waits for an Actions check run and for the PR head to
 be the head of the item's last push line, which is the head the ci line names; a wait that times out
@@ -282,7 +304,10 @@ thresholds of the base's config, and matches when the lane, its `lane_source` an
 cause), the thresholds, the training digest, FEATURE_VERSION, the question wording's digest and the
 rule version. The ontology digest is recorded, not compared, so a byte difference that changes no
 concept hit (a build warning that names the checkout's path, say) cannot fail a matching decision. A
-check line matches when the verdict and `rule_version` agree. This
+router-downgrade line matches when the route line before it, recomputed, has the same router lane below
+its live lane and the same rule version; an agent-escalation line matches when its recorded reply is a
+test-lane agent's `RESULT: needs proof lane`. A check line matches when the verdict and `rule_version`
+agree. This
 commit has no `ontofactory check`, so it recomputes only an empty diff, where B1, B2, B3, R-COPY,
 R-MONEY and R-ACCESS pass, and reports every other check line, a line from the `md` backend and any
 other rule as MISMATCH. `--lean` prints `<seq> <verdict>` of the lean factory instead:

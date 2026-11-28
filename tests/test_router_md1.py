@@ -1,3 +1,4 @@
+import io
 import json
 import logging
 import subprocess
@@ -51,8 +52,10 @@ class FakeRun:
         return subprocess.CompletedProcess(argv, self.returncode, self.stdout, self.stderr)
 
 
-GOOD = {"answers": {"lane": {"choice": "proof", "probabilities": {"proof": 0.9, "test": 0.08, "human": 0.02}},
-                    "touches_money_or_access": {"noul": 0.93}}}
+GOOD = {"model": "microsoft-decision-1.1", "usage": {"input_tokens": 90, "output_tokens": 4},
+        "answers": {"lane": {"type": "choice", "choice": "proof", "probabilities": {"proof": 0.9, "test": 0.08, "human": 0.02},
+                             "confidence": 0.81},
+                    "touches_money_or_access": {"type": "noul", "noul": 0.93}}}
 
 
 def client(urlopen, api_key=None, run=None, which=lambda name: "C:/az/az.cmd"):
@@ -61,9 +64,12 @@ def client(urlopen, api_key=None, run=None, which=lambda name: "C:/az/az.cmd"):
 
 
 def test_api_key_request_shape():
+    """The Decision-1.1 request (Microsoft Learn, "Deploy and use Microsoft-Decision-1.1"): a noul question's
+    criteria are keyed true and false, a choice question's by its options."""
     fake, run = FakeUrlopen(GOOD), FakeRun()
-    got, error = client(fake, api_key="k-1", run=run).ask("state text", QUESTIONS)
-    assert error is None
+    reply = client(fake, api_key="k-1", run=run).ask("state text", QUESTIONS)
+    got = reply["answers"]
+    assert reply["error"] is None
     assert got["lane"] == pytest.approx({"proof": 0.9, "test": 0.08, "human": 0.02})
     assert got["touches_money_or_access"] == pytest.approx({"yes": 0.93, "no": 0.07})
     req, timeout = fake.calls[0]
@@ -74,15 +80,40 @@ def test_api_key_request_shape():
     assert body["model"] == "decision-1" and body["state"] == "state text"
     assert body["questions"]["lane"] == {"type": "choice", "instructions": "Pick a lane.",
                                          "criteria": {"proof": "p", "test": "t", "human": "h"}}
-    assert body["questions"]["touches_money_or_access"]["type"] == "noul"
+    assert body["questions"]["touches_money_or_access"] == {"type": "noul", "instructions": "Money?",
+                                                            "criteria": {"true": "y", "false": "n"}}
     assert run.calls == []
+
+
+def test_a_reply_keeps_the_confidence_and_names_the_model_behind_the_deployment():
+    """The request names the deployment; the reply's model field names the model that answered."""
+    reply = client(FakeUrlopen(GOOD), api_key="k").ask("s", QUESTIONS)
+    assert reply["model"] == "microsoft-decision-1.1"
+    assert reply["confidence"] == {"lane": 0.81}  # a noul answer has a probability and no confidence
+    assert json.loads(json.dumps(reply)) == reply  # it goes on the route line as it is
+
+
+def test_a_non_2xx_reply_names_the_service_error_code_and_never_the_credential(capsys, caplog):
+    """The service says why it refused in the response body (401: a missing or expired credential, 403: no
+    access to the deployment). Its code is logged and kept; the message, which may echo a header, is not."""
+    body = json.dumps({"error": {"code": "PermissionDenied", "message": f"principal with Bearer {TOKEN} lacks access"}})
+    http = urllib.error.HTTPError("https://example.test", 403, "Forbidden", {}, io.BytesIO(body.encode()))
+    with caplog.at_level(logging.DEBUG):
+        reply = client(FakeUrlopen(error=http)).ask("s", QUESTIONS)
+    assert set(reply["answers"].values()) == {None} and reply["error"] == "HTTPError 403 PermissionDenied"
+    assert "PermissionDenied" in caplog.text
+    assert TOKEN not in capsys.readouterr().out + caplog.text + json.dumps(reply)
+    for odd in (json.dumps({"error": {"code": f"Bearer {TOKEN}"}}), "<html>gateway</html>", ""):
+        http = urllib.error.HTTPError("https://example.test", 401, "Unauthorized", {}, io.BytesIO(odd.encode()))
+        reply = client(FakeUrlopen(error=http)).ask("s", QUESTIONS)
+        assert reply["error"] == "HTTPError 401" and TOKEN not in caplog.text  # only a plain code is kept
 
 
 def test_entra_token_from_az_cli(capsys, caplog):
     fake, run = FakeUrlopen(GOOD), FakeRun()
     with caplog.at_level(logging.DEBUG):
-        _, error = client(fake, run=run).ask("s", QUESTIONS)
-    assert error is None
+        reply = client(fake, run=run).ask("s", QUESTIONS)
+    assert reply["error"] is None
     argv, kw = run.calls[0]
     assert argv == ["C:/az/az.cmd", "account", "get-access-token", "--resource",
                     "https://cognitiveservices.azure.com", "--query", "accessToken", "-o", "tsv"]
@@ -94,9 +125,9 @@ def test_entra_token_from_az_cli(capsys, caplog):
 def test_failure_never_leaks_the_token(capsys, caplog):
     leaky = RuntimeError(f"proxy echoed header Bearer {TOKEN}")
     with caplog.at_level(logging.DEBUG):
-        got, error = client(FakeUrlopen(error=leaky)).ask("s", QUESTIONS)
-    assert got == {"lane": None, "touches_money_or_access": None}
-    assert error == "RuntimeError"  # the type only: exception text can echo headers
+        reply = client(FakeUrlopen(error=leaky)).ask("s", QUESTIONS)
+    assert reply == {"answers": {"lane": None, "touches_money_or_access": None}, "confidence": {}, "model": None,
+                     "error": "RuntimeError"}  # the type only: exception text can echo headers
     assert TOKEN not in capsys.readouterr().out + caplog.text
     assert "md1 call failed" in caplog.text and "Bearer ***" in caplog.text
 
@@ -106,9 +137,9 @@ def test_a_key_with_a_line_break_never_reaches_the_error_or_the_log_through_real
     key = "SEKRET-KEY-123"
     real = Md1Client("https://127.0.0.1:9", "dep", api_key=key + ending, timeout=1)  # the real opener
     with caplog.at_level(logging.DEBUG):
-        got, error = real.ask("s", QUESTIONS)
-    assert set(got.values()) == {None} and error == "ValueError"  # http.client refuses the header
-    assert key not in error + capsys.readouterr().err + caplog.text
+        reply = real.ask("s", QUESTIONS)
+    assert set(reply["answers"].values()) == {None} and reply["error"] == "ValueError"  # http.client refuses it
+    assert key not in reply["error"] + capsys.readouterr().err + caplog.text
     assert "Invalid header value" in caplog.text
     with pytest.raises(ValueError, match="control character") as raised:
         Md1Client.from_env({md1.ENV_ENDPOINT: "https://x.test", md1.ENV_DEPLOYMENT: "d",
@@ -145,31 +176,31 @@ def test_a_redirect_is_a_failure_and_the_key_stays_with_the_first_host():
     for server in (target, first):
         threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        got, error = Md1Client(f"http://127.0.0.1:{first.server_port}", "dep", api_key="SEKRET-KEY-123",
-                               timeout=5).ask("s", QUESTIONS)
+        reply = Md1Client(f"http://127.0.0.1:{first.server_port}", "dep", api_key="SEKRET-KEY-123",
+                          timeout=5).ask("s", QUESTIONS)
     finally:
         for server in (target, first):
             server.shutdown()
             server.server_close()
-    assert set(got.values()) == {None} and error == "HTTPError 302"
+    assert set(reply["answers"].values()) == {None} and reply["error"] == "HTTPError 302"
     assert seen == []
 
 
 def test_http_error_and_timeout_fall_back():
     http = urllib.error.HTTPError("https://example.test", 401, "Unauthorized", {}, None)
-    got, error = client(FakeUrlopen(error=http), api_key="k").ask("s", QUESTIONS)
-    assert set(got.values()) == {None} and error == "HTTPError 401"
-    got, error = client(FakeUrlopen(error=TimeoutError("timed out")), api_key="k").ask("s", QUESTIONS)
-    assert set(got.values()) == {None} and error == "TimeoutError"
+    reply = client(FakeUrlopen(error=http), api_key="k").ask("s", QUESTIONS)
+    assert set(reply["answers"].values()) == {None} and reply["error"] == "HTTPError 401"
+    reply = client(FakeUrlopen(error=TimeoutError("timed out")), api_key="k").ask("s", QUESTIONS)
+    assert set(reply["answers"].values()) == {None} and reply["error"] == "TimeoutError"
 
 
 def test_az_missing_or_failing(caplog):
-    got, error = client(FakeUrlopen(GOOD), which=lambda name: None).ask("s", QUESTIONS)
-    assert set(got.values()) == {None} and "az" in error
+    reply = client(FakeUrlopen(GOOD), which=lambda name: None).ask("s", QUESTIONS)
+    assert set(reply["answers"].values()) == {None} and "az" in reply["error"]
     run = FakeRun(stdout="", returncode=1, stderr="ERROR: Please run 'az login' to setup account.\nmore")
     with caplog.at_level(logging.WARNING):
-        got, error = client(FakeUrlopen(GOOD), run=run).ask("s", QUESTIONS)
-    assert set(got.values()) == {None} and error == "Md1Error: az get-access-token exited 1"
+        reply = client(FakeUrlopen(GOOD), run=run).ask("s", QUESTIONS)
+    assert set(reply["answers"].values()) == {None} and reply["error"] == "Md1Error: az get-access-token exited 1"
     assert "az login" in caplog.text and "more" not in caplog.text  # az's words stay in the local log
 
 
@@ -180,10 +211,10 @@ def test_credential_errors_are_md1_errors():
 
 def test_missing_and_malformed_answers_are_none():
     payload = {"answers": {"lane": {"choice": "proof"}}}
-    got, error = client(FakeUrlopen(payload), api_key="k").ask("s", QUESTIONS)
-    assert error is None and got == {"lane": None, "touches_money_or_access": None}
-    got, error = client(FakeUrlopen({"nothing": 1}), api_key="k").ask("s", QUESTIONS)
-    assert set(got.values()) == {None} and "answers" in error
+    reply = client(FakeUrlopen(payload), api_key="k").ask("s", QUESTIONS)
+    assert reply["error"] is None and reply["answers"] == {"lane": None, "touches_money_or_access": None}
+    reply = client(FakeUrlopen({"nothing": 1}), api_key="k").ask("s", QUESTIONS)
+    assert set(reply["answers"].values()) == {None} and "answers" in reply["error"]
 
 
 @pytest.mark.parametrize("raw", [

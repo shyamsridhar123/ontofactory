@@ -170,36 +170,54 @@ def neighbors(onto: Ontology, node_id: str, rel: str | None = None) -> list[str]
 def impact(onto: Ontology, node_id: str, depth: int = 3) -> dict:
     """What a change to node_id reaches: symbols involved (the node or the symbols touching it), their
     callers up to `depth` hops, the DocTypes and fields they touch, and the contracts, requirements and
-    tests that constrain or check them. Works for Symbol, DocType, Field, Contract and Requirement."""
+    tests that constrain or check them. Works for Symbol, DocType, Field, Contract and Requirement.
+    Each list is ordered by hop count, the nearest first (a symbol's own hop, or the hop of the nearest
+    symbol, field, DocType or contract that reaches it), then by id."""
     node = onto.get(node_id)
     if node is None:
         raise KeyError(node_id)
     seeds = _seed_symbols(onto, node)
-    callers = _callers(onto, seeds, depth)
-    scope = seeds | callers
-    doctypes = {node_id} if node["cls"] == "DocType" else set()
-    fields = {node_id} if node["cls"] == "Field" else set()
-    for sym in scope:
+    hop = {**_callers(onto, seeds, depth), **dict.fromkeys(seeds, 0)}  # symbol -> hops from the node
+    doctypes = {node_id: 0} if node["cls"] == "DocType" else {}
+    fields = {node_id: 0} if node["cls"] == "Field" else {}
+    contracts = {node_id: 0} if node["cls"] == "Contract" else {}
+    for sym, h in hop.items():
         for e in onto.out(sym):
             if e["rel"] == "implements":
-                doctypes.add(e["dst"])
+                _near(doctypes, [e["dst"]], h)
             elif e["rel"] == "handles":
-                doctypes.update(x["dst"] for x in onto.out(e["dst"], "on"))
+                _near(doctypes, [x["dst"] for x in onto.out(e["dst"], "on")], h)
             elif e["rel"] in ("readsField", "writesField"):
-                fields.add(e["dst"])
-    doctypes |= {e["src"] for f in fields for e in onto.inn(f, "hasField")}
-    contracts = {e["src"] for s in scope for e in onto.inn(s, "constrains")}
-    contracts |= {node_id} if node["cls"] == "Contract" else set()
-    contracts |= {e["dst"] for e in onto.out(node_id, "refinedBy")}
-    requirements = {e["src"] for c in contracts for e in onto.inn(c, "refinedBy")}
-    requirements |= {e["src"] for x in doctypes | fields for e in onto.inn(x, "concerns")}
-    trusted = {e["src"] for s in scope for e in onto.inn(s, "guards")}
-    tests = {e["src"] for x in contracts | trusted for e in onto.inn(x, "verifies")}
+                _near(fields, [e["dst"]], h)
+        _near(contracts, [e["src"] for e in onto.inn(sym, "constrains")], h)
+    for f, h in list(fields.items()):
+        _near(doctypes, [e["src"] for e in onto.inn(f, "hasField")], h)
+    _near(contracts, [e["dst"] for e in onto.out(node_id, "refinedBy")], 0)
+    requirements: dict[str, int] = {}
+    for x, h in [*contracts.items(), *doctypes.items(), *fields.items()]:
+        _near(requirements, [e["src"] for e in onto.inn(x, "refinedBy" if x in contracts else "concerns")], h)
+    trusted: dict[str, int] = {}
+    for sym, h in hop.items():
+        _near(trusted, [e["src"] for e in onto.inn(sym, "guards")], h)
+    tests: dict[str, int] = {}
+    for x, h in [*contracts.items(), *trusted.items()]:
+        _near(tests, [e["src"] for e in onto.inn(x, "verifies")], h)
     return {
-        "node": node_id, "callers": sorted(callers), "symbols": sorted(scope), "doctypes": sorted(doctypes),
-        "fields": sorted(fields), "requirements": sorted(requirements), "contracts": sorted(contracts),
-        "tests": sorted(tests),
+        "node": node_id, "callers": _nearest({s: h for s, h in hop.items() if s not in seeds}),
+        "symbols": _nearest(hop), "doctypes": _nearest(doctypes), "fields": _nearest(fields),
+        "requirements": _nearest(requirements), "contracts": _nearest(contracts), "tests": _nearest(tests),
     }
+
+
+def _near(found: dict[str, int], ids: list[str], hops: int) -> None:
+    """Record each id at hops unless it was already reached in fewer."""
+    for x in ids:
+        if hops < found.get(x, hops + 1):
+            found[x] = hops
+
+
+def _nearest(found: dict[str, int]) -> list[str]:
+    return sorted(found, key=lambda x: (found[x], x))
 
 
 def _seed_symbols(onto: Ontology, node: dict) -> set[str]:
@@ -221,16 +239,17 @@ def _seed_symbols(onto: Ontology, node: dict) -> set[str]:
     return set()
 
 
-def _callers(onto: Ontology, seeds: set[str], depth: int) -> set[str]:
-    """Callers over confirmed calls edges only: an unchecked edge never reaches a prompt as fact."""
-    found: set[str] = set()
+def _callers(onto: Ontology, seeds: set[str], depth: int) -> dict[str, int]:
+    """Callers over confirmed calls edges only, each with its hop count: an unchecked edge never reaches a
+    prompt as fact."""
+    found: dict[str, int] = {}
     frontier = set(seeds)
-    for _ in range(max(0, depth)):
+    for hops in range(1, max(0, depth) + 1):
         frontier = {e["src"] for s in frontier for e in onto.inn(s, "calls")
-                    if e["status"] in ("confirmed", "certified")} - found - seeds
+                    if e["status"] in ("confirmed", "certified")} - found.keys() - seeds
         if not frontier:
             break
-        found |= frontier
+        found.update(dict.fromkeys(frontier, hops))
     return found
 
 

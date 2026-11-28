@@ -171,7 +171,7 @@ TEMPLATE_FIELDS = {
     "review_overpromise": {"item_id", "issue_title", "ontology_brief", "impact"},
     "implement": {"item_id", "issue_title", "ontology_brief", "impact", "repo_conventions"},
     "implement_test": {"item_id", "issue_title", "ontology_brief", "impact", "repo_conventions"},
-    "fix": {"item_id", "counterexamples", "surviving_mutants", "failing_tests", "repo_conventions"},
+    "fix": {"item_id", "counterexamples", "surviving_mutants", "failing_tests", "repo_conventions", "impact"},
 }
 
 

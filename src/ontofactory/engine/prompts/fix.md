@@ -20,6 +20,12 @@ Trusted-boundary tests, smoke scenarios or repository tests that failed, with th
 
 An empty section means nothing of that kind was found.
 
+# Context
+
+Impact analysis (callers, DocTypes, requirements, contracts and tests reachable from the code this item touches, nearest first):
+
+{impact}
+
 # Repository conventions
 
 {repo_conventions}

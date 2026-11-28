@@ -86,6 +86,26 @@ def test_impact_never_follows_an_unchecked_calls_edge(onto):
     assert impact(onto, POLICY)["callers"] == [H + "check_discount"]
 
 
+def test_impact_lists_the_nearest_first_by_hop_count_not_by_name():
+    """The runner cuts impact text to a token budget, so each list must start with what a change reaches first:
+    an alphabetical sort kept a.far and dropped z.near (gates/MISSION.md, phase 2)."""
+    onto = Ontology()
+    for nid in ("Symbol:m.seed", "Symbol:z.near", "Symbol:a.far", "Field:A.alpha", "Field:Z.zeta", "DocType:A",
+                "DocType:Z"):
+        onto.add_node(nid)
+    onto.add_edge("Symbol:z.near", "calls", "Symbol:m.seed")
+    onto.add_edge("Symbol:a.far", "calls", "Symbol:z.near")
+    onto.add_edge("Symbol:a.far", "readsField", "Field:A.alpha")
+    onto.add_edge("Symbol:z.near", "writesField", "Field:Z.zeta")
+    onto.add_edge("DocType:A", "hasField", "Field:A.alpha")
+    onto.add_edge("DocType:Z", "hasField", "Field:Z.zeta")
+    result = impact(onto, "Symbol:m.seed")
+    assert result["callers"] == ["Symbol:z.near", "Symbol:a.far"]
+    assert result["symbols"] == ["Symbol:m.seed", "Symbol:z.near", "Symbol:a.far"]
+    assert result["fields"] == ["Field:Z.zeta", "Field:A.alpha"]
+    assert result["doctypes"] == ["DocType:Z", "DocType:A"]
+
+
 def test_impact_of_a_doctype_and_a_field(onto):
     result = impact(onto, "DocType:Field Order")
     assert result["symbols"] == [

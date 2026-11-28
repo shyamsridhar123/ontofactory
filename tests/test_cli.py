@@ -161,8 +161,7 @@ def test_route_prints_the_decision_and_the_ontology_concepts(app_repo, capsys):
     code, out, _ = cli(capsys, "route", "--repo", app_repo, "--id", "FO-2", text)
     lines = out.splitlines()
     assert code == 0 and lines[0].startswith("FO-2: lane ") and lines[0].endswith("backend local")
-    assert [line.split(":")[0].strip() for line in lines[1:5]] == [
-        "work_type", "lane", "needs_code_graph", "touches_money_or_access"]
+    assert [line.split(":")[0].strip() for line in lines[1:4]] == ["work_type", "lane", "touches_money_or_access"]
     assert "DocType:Field Order" in out and "reasons:" in out
 
     code, out, _ = cli(capsys, "route", "--repo", app_repo, "--json", text)
@@ -170,6 +169,7 @@ def test_route_prints_the_decision_and_the_ontology_concepts(app_repo, capsys):
     assert set(data["route"]) == {"lane", "work_type", "load_graph", "abstained", "backend", "probabilities"}
     assert data["route"]["lane"] in ("proof", "test", "human") and data["route"]["backend"] == "local"
     assert any(hit[0] == "DocType:Field Order" for hit in data["concepts"])
+    assert data["decision"]["provenance"]["concepts"] == []  # matched for the brief; the router reads text only
 
 
 # ---------------------------------------------------------------- proof

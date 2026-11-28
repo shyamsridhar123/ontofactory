@@ -9,6 +9,11 @@ Lanes. A proof-lane item takes the PDD path: plan writes intent, decision cards 
 decide waits until a person answers every card and freezes the spec; verify proves it. A
 test-lane item (an ordinary change) gets a short plan, no cards (decide is skipped), and a
 verify that runs the repository tests and says in the receipt that no proof was attempted.
+The lane is the strictest of the keyword rule and the router (router/policy.py). When the router
+abstained to the proof lane, plan adds card D0, "Does this change alter money or access logic?",
+and a person's no at decide moves the item to the test lane. When the plan_test agent answers
+`RESULT: needs proof lane`, the item moves to the proof lane and plans there, and the log keeps
+the disagreement as an agent-escalation line.
 
 Agent stages are fenced. Issue text reaches a prompt only as quoted data. After each agent run
 the runner restores, and fails the stage on, any path that stage may not change: the planning
@@ -28,9 +33,10 @@ each line's sha256 is posted as an ontofactory/log/<item> commit status on the l
 until the item pushes, then the pushed head. Agent lines are written after the stage's path guard ran, so
 the guard restores and fails any change an agent makes to the log, and the runner refuses to append to a log
 whose chain is broken or whose last line is not the one it wrote. A route line is decided the way replay
-recomputes it (lifecycle/replay.route_at: the ontology and router config of the base's tree and a model
+recomputes it (lifecycle/replay.route_at: the router config of the base's tree, the issue text and a model
 trained in this process) and records the digest of the untracked .ontofactory/upstream/ snapshot, which may
-not change once a line recorded it.
+not change once a line recorded it. A router lane below the keyword rule's is a router-downgrade line after
+the route line, acted false: downgrades act only in shadow.
 
 Dependencies are injected; None wires the default named on the right:
   engine.run(prompt, cwd=, allowed_tools=, max_turns=, timeout=) -> result with text, usage,
@@ -101,12 +107,29 @@ CODE_TOOLS = ["Read", "Grep", "Glob", "Edit", "Write", "Bash(python -m pytest:*)
 PROMPT_TOOLS = {"plan": PLAN_TOOLS, "plan_test": PLAN_TOOLS, "review_intent": REVIEW_TOOLS,
                 "review_overpromise": REVIEW_TOOLS}
 PROTECTED = (".ontofactory/", ".claude/", ".github/", ".gitattributes", ".gitmodules")  # beside specs/ and the record
-NO_IMPACT = "Not loaded: the router judged that this item needs no cross-module impact analysis."
 NO_CONVENTIONS = f"No {CONVENTIONS_FILE.as_posix()} in this repository: follow the existing code and tests."
 PLAN_PROMPTS = ("plan", "review_intent", "review_overpromise")
 FIX_REQUIRED = ("ontology_brief", "uncovered_requirements", "vacuous_clauses")  # fix.md has no slot for these
 SUITE = ("-m", "pytest", "-q", "-p", "no:cacheprovider", "--color=no")  # the default repository tests
 NEEDS_PROOF = "RESULT: needs proof lane"
+IMPACT_MAX_TOKENS = 400  # the brief's budget too (brief.py), estimated as characters / 4
+# decision lines the lane policy writes besides route lines (gates/MISSION.md, phase 2), each recomputed by replay
+DOWNGRADE = "router-downgrade"  # the router's lane below the keyword rule's: shadow only, acted false
+ESCALATION, ESCALATION_VERSION = "agent-escalation", 1  # a test-lane agent's NEEDS_PROOF moves the item to proof
+D0_CARD = """## D0: Does this change alter money or access logic?
+
+Source: router abstention
+Why it matters: the router could not tell whether this change alters money or access logic, so the item took the strictest path, the proof lane. If it alters neither, the item moves to the test lane.
+
+Context: the router's lane, or its answer to whether the change can alter an amount of money or who can see or do what, did not reach its threshold. The route comment on the issue shows the probabilities.
+
+Options:
+- A. Yes: it alters money or access logic (recommended while unsure). Consequence: the item stays in the proof lane, and every card needs an answer.
+- B. No: it alters neither. Consequence: the item moves to the test lane, with the repository tests and no formal spec, and the other cards need no answer.
+
+Answer:
+Approved by:
+"""
 _CLEAN = object()  # a path git does not report as changed
 _UNLOGGED_ROUTE = ("{item} was routed before the factory log had a line for it, so no route line names its issue: "
                    "restart it from intake (--restart-from intake), which logs a route line before any lane label, "
@@ -296,7 +319,10 @@ class Runner:
         return "passed", f"read {wi.issue_url}: {wi.title!r}, {len(wi.body)} chars, labels: {labels}"
 
     def _route(self, item: Item) -> tuple[str, str]:
-        """Route the issue as replay recomputes the line: at the base the line names, over the text it records."""
+        """Route the issue as replay recomputes the line: at the base the line names, over the text it records. A
+        router lane below the keyword rule's gets a router-downgrade line of its own, which acts on nothing."""
+        from ..router.policy import lane_source, router_downgrade
+
         wi = self._work_item(item)
         text = f"{wi.title}\n\n{wi.body}".replace("\r\n", "\n")  # as the router reads it, factory labels left out
         base, upstream = self._base(item), self._pinned_upstream()
@@ -315,26 +341,62 @@ class Runner:
             item.type = decision.work_type
         # before the lane label, which must come after its line
         self._route_line(item, wi, decision, text, base, upstream_sha256=upstream, **read)
+        downgrade = router_downgrade(decision)
+        if downgrade:
+            self._log(item, "decision", rule=DOWNGRADE, verdict=downgrade, acted=False, base=base, lane=decision.lane,
+                      rule_version=decision.provenance.get("rule_version"))
         self.github.issue_comment(item.issue_url, _route_comment(item, getattr(decision, "reasons", [])))
         self.github.issue_add_labels(item.issue_url, [f"lane:{item.route['lane']}", f"type:{item.type}"])
         r = item.route
         stop = "; human lane, the factory stops here" if r["lane"] == "human" else ""
-        return "passed", (f"lane {r['lane']}, work type {r['work_type']}, load_graph {r['load_graph']}, "
-                          f"abstained {r['abstained']}, backend {r['backend']}; comment and labels posted{stop}")
+        shadow = f"; router downgrade to {downgrade} logged in shadow" if downgrade else ""
+        return "passed", (f"lane {r['lane']} (set by {lane_source(decision)}), work type {r['work_type']}, "
+                          f"abstained {r['abstained']}, backend {r['backend']}; comment and labels posted{shadow}{stop}")
 
     def _plan(self, item: Item) -> tuple[str, str]:
+        """The planning agents of the item's lane. A plan_test agent that answers NEEDS_PROOF moves the item to the
+        proof lane (an acted agent-escalation line) and the proof-lane agents plan it. An item in the proof lane
+        because the router abstained gets card D0, which asks a person whether it changes money or access logic."""
+        from ..pdd.intent import parse_cards
+
         branch = self._checkout(item)
         wi = self._work_item(item)
         if item.metrics.get("issue_sha") not in (None, _issue_sha(wi)):
             raise StageError(f"{item.issue_url} changed since intake read it: rerun with --restart-from intake "
                              "to plan from the new text")
-        lane = self._lane(item)
-        prompts, required = (PLAN_PROMPTS, SPEC_FILES) if lane == "proof" else (("plan_test",), TEST_LANE_FILES)
+        lane, note = self._lane(item), ""
         values = {**self._values(item), **_issue_values(wi)}
+        prompts = PLAN_PROMPTS if lane == "proof" else ("plan_test",)
+        results, cleared = self._planning(item, prompts, values)
+        if lane == "test" and _result_line(results[0].text) == NEEDS_PROOF:
+            self._escalate(item, "plan_test")
+            lane, prompts, note = "proof", PLAN_PROMPTS, "; the plan_test agent asked for the proof lane and got it"
+            results, cleared = self._planning(item, prompts, values)
+        required = SPEC_FILES if lane == "proof" else TEST_LANE_FILES
+        missing = [name for name in required if not (self._spec_dir(item) / name).is_file()]
+        if missing:
+            raise StageError(f"plan did not write {', '.join(missing)} in {self._spec_rel(item)}")
+        cards_file = self._spec_dir(item) / CARDS_FILE
+        if lane == "proof" and self._abstained(item) and not any(
+                c.number == 0 for c in parse_cards(cards_file.read_text(encoding="utf-8"))):
+            text = cards_file.read_text(encoding="utf-8").rstrip("\n")
+            cards_file.write_text(f"{text}\n\n{D0_CARD}", encoding="utf-8", newline="\n")
+            note += "; added card D0, since the router abstained to the proof lane"
+        sha = self._commit(f"{item.id}: plan, intent and decision cards" if lane == "proof"
+                           else f"{item.id}: plan (test lane)")
+        self._refresh_view(item)  # implement and fix get a brief that knows this item's spec
+        said = "; ".join(f"{name}: {_last_line(r.text)}" for name, r in zip(prompts, results))
+        if cleared:
+            note += f"; emptied the answers and approvers agents wrote on {_cards(cleared)}"
+        return "passed", f"{branch} commit {sha}; {lane} lane; brief {item.metrics['brief_tokens']} tokens; {said}{note}"
+
+    def _planning(self, item: Item, prompts: Sequence[str], values: dict) -> tuple[list, list[int]]:
+        """Run planning agents in order (a failed call ends the run, so the later agents do not run), then guard what
+        they changed and log their calls. Returns their results and the cards whose agent answers were emptied."""
         cards = self._cards_bytes(item)
         before, upstream, calls = self._snapshot(), upstream_digest(self.repo), []
         try:
-            for name in prompts:  # a failed call ends the stage, so the later agents do not run
+            for name in prompts:
                 prompt, brief = self._render(name, values)
                 calls.append((name, brief, self._call(item, prompt, PROMPT_TOOLS[name])))
                 if not getattr(calls[-1][2], "ok", True):
@@ -342,17 +404,25 @@ class Runner:
         finally:  # a failed agent run is checked too: what it left behind must not reach the next run
             _, cleared = self._settle(item, "planning agents", before, upstream, cards, calls,
                                       allowed=[f"{self._spec_rel(item)}/"])
-        results = [_require_ok(result) for _, _, result in calls]
-        _refuse_lane(results, "planning agent")
-        missing = [name for name in required if not (self._spec_dir(item) / name).is_file()]
-        if missing:
-            raise StageError(f"plan did not write {', '.join(missing)} in {self._spec_rel(item)}")
-        sha = self._commit(f"{item.id}: plan, intent and decision cards" if lane == "proof"
-                           else f"{item.id}: plan (test lane)")
-        self._refresh_view(item)  # implement and fix get a brief that knows this item's spec
-        said = "; ".join(f"{name}: {_last_line(r.text)}" for name, r in zip(prompts, results))
-        note = f"; emptied the answers and approvers agents wrote on {_cards(cleared)}" if cleared else ""
-        return "passed", f"{branch} commit {sha}; {lane} lane; brief {item.metrics['brief_tokens']} tokens; {said}{note}"
+        return [_require_ok(result) for _, _, result in calls], cleared
+
+    def _escalate(self, item: Item, role: str) -> None:
+        """A test-lane agent judged that the work changes money, approval or access logic: the item moves to the
+        proof lane. The disagreement is a decision line, before the lane:proof label as check 4 reads labels."""
+        self._log(item, "decision", rule=ESCALATION, verdict="proof", acted=True, rule_version=ESCALATION_VERSION,
+                  role=role, from_lane="test", result=NEEDS_PROOF)
+        item.route.update(lane="proof", router_lane=item.route.get("router_lane") or "test", escalated_by=role)
+        self.github.issue_comment(item.issue_url, f"The {role} agent judged that {item.id} changes money, approval or "
+                                                  "access logic, so the factory moved it from the test lane to the "
+                                                  "proof lane.")
+        self.github.issue_add_labels(item.issue_url, ["lane:proof"])
+
+    def _abstained(self, item: Item) -> bool:
+        """The item is in the proof lane because the router abstained there: its last lane line is a route line
+        with verdict proof and lane_source abstention (an agent's escalation since then is a lane of its own)."""
+        lines = [r for r in self._lines(item.id) if r["kind"] == "decision" and r["rule"] in ("route", ESCALATION)]
+        return (self._lane(item) == "proof" and bool(lines) and lines[-1]["rule"] == "route"
+                and (lines[-1]["verdict"], lines[-1]["lane_source"]) == ("proof", "abstention"))
 
     def _decide(self, item: Item) -> tuple[str, str]:
         from ..pdd.intent import parse_cards
@@ -362,6 +432,10 @@ class Runner:
         if lane != "proof":
             return "skipped", f"{lane} lane: no formal spec and no decision cards; a person reviews the pull request"
         spec_dir = self._spec_dir(item)
+        if self._abstained(item):
+            d0 = self._card_d0(item, spec_dir)
+            if d0 is not None:
+                return d0
         problems = self.prover.validate_cards(spec_dir)
         if problems:
             return "waiting", f"{len(problems)} decision card(s) need an answer and an approver: " + "; ".join(problems)
@@ -386,6 +460,37 @@ class Runner:
         simulated = "; approvals in this sandbox are simulated" if self.config.approval.approver else ""
         return "passed", (f"every decision card answered; approved by {names}{simulated}; spec frozen at "
                           f"{frozen[:12]}" + (f"; commit {sha}" if sha else ""))
+
+    def _card_d0(self, item: Item, spec_dir: Path) -> tuple[str, str] | None:
+        """Card D0 of an item the router abstained to proof on. Answered no by an approver, it moves the item to the
+        test lane (a person's lane line, then the lane:test label) and decide passes without the other cards; an
+        answer other than yes or no waits. None: yes, or not answered yet, so every card goes to validate_cards."""
+        from ..pdd.intent import parse_cards
+
+        path = spec_dir / CARDS_FILE
+        d0 = next((c for c in parse_cards(path.read_text(encoding="utf-8") if path.is_file() else "")
+                   if c.number == 0), None)
+        approvers = self.config.approval.card_approvers
+        if d0 is None or not (d0.answered and d0.approved) or (approvers and not _approver_ok(d0.approved_by,
+                                                                                              approvers)):
+            return None
+        word = (re.findall(r"[a-z]+", d0.answer.lower()) or [""])[0]
+        if word in ("yes", "a"):
+            return None
+        if word not in ("no", "b"):
+            return "waiting", f"card D0 needs the answer yes (A) or no (B), not {_clip(d0.answer.strip(), 80)!r}"
+        by = " ".join(d0.approved_by.split())
+        item.route.update(lane="test", router_lane=item.route.get("router_lane") or "proof", routed_by=by)
+        # a test-lane item has no formal spec; `prove --ci` would otherwise fail its CI on the cards left open
+        (spec_dir / "contracts.py").unlink(missing_ok=True)
+        sha = self._commit(f"{item.id}: decision card D0 answered no, test lane")
+        self._log(item, "human", action="lane", **(self._human or self._person(None, 0.0)), lane="test", cards=[0],
+                  by=by)
+        self.github.issue_comment(item.issue_url, f"{by} answered decision card D0: {item.id} alters no money or "
+                                                  "access logic, so it moves to the test lane.")
+        self.github.issue_add_labels(item.issue_url, ["lane:test"])
+        return "passed", (f"card D0 answered no by {by}: the item moved to the test lane, so no other card needs an "
+                          "answer" + (f"; commit {sha}" if sha else ""))
 
     def _implement(self, item: Item) -> tuple[str, str]:
         branch = self._checkout(item)
@@ -942,16 +1047,18 @@ class Runner:
         getattr(self.ontology_fn, "refresh", lambda: None)()
 
     def _values(self, item: Item) -> dict:
-        """Prompt values shared by every template (engine/prompts/*.md placeholders)."""
+        """Prompt values shared by every template (engine/prompts/*.md placeholders). The impact text goes to every
+        agent whose template has its slot, the fix agent's included: no routing question decides it since phase 2."""
         _, brief, impact = self._view(item)
         item.metrics["brief_tokens"] = math.ceil(len(brief) / 4)  # the brief.py estimate: chars / 4
+        item.metrics["impact_tokens"] = math.ceil(len(impact) / 4)
         conventions = self.repo / CONVENTIONS_FILE
         rules = conventions.read_text(encoding="utf-8") if conventions.is_file() else NO_CONVENTIONS
         return {
             "item_id": item.id,
             "issue_title": _quoted(item.title),
             "ontology_brief": brief,
-            "impact": impact if (item.route or {}).get("load_graph") else NO_IMPACT,
+            "impact": impact,
             "repo_conventions": rules.rstrip() + "\n\n" + self._protected_note(item),
         }
 
@@ -1139,8 +1246,7 @@ def _order(item: Item) -> tuple[str, ...]:
 
 def _route_comment(item: Item, reasons: Sequence[str]) -> str:
     r = item.route
-    lines = [f"ontofactory routed {item.id}: lane {r['lane']}, work type {item.type}, code graph "
-             f"{'loaded' if r['load_graph'] else 'not loaded'}, backend {r['backend']}"
+    lines = [f"ontofactory routed {item.id}: lane {r['lane']}, work type {item.type}, backend {r['backend']}"
              + (", abstained" if r["abstained"] else "") + ".", "", "Probabilities:"]
     for name, probs in r["probabilities"].items():
         lines.append(f"- {name}: " + ", ".join(f"{k} {v:.2f}" for k, v in sorted(probs.items(), key=lambda kv: -kv[1])))
@@ -1302,16 +1408,16 @@ def _default_github(config: Config):
 
 def _default_router(config: Config):
     """The local router with config's [router] thresholds and backend and the model trained in this process
-    (policy.fresh_model): the router route lines are decided and replayed with."""
-    from ontofactory.ontology.query import concepts_for_text
+    (policy.fresh_model): the router route lines are decided and replayed with. It reads the issue text only:
+    in replay-1, live ontology concepts did not beat placebo concepts (2 to 0 discordant pairs, p 0.5), so the
+    router takes none (experiments/replay-1/replay-1.json)."""
     from ontofactory.router.contract import Thresholds
     from ontofactory.router.policy import fresh_model, route
 
     thresholds = Thresholds(config.router.act_threshold, config.router.noul_yes, config.router.noul_no)
 
     def router_fn(work_item: WorkItem, onto) -> object:
-        hits = concepts_for_text(onto, work_item.text) if onto is not None else []
-        return route(work_item.to_dict(), hits, config.router.backend, thresholds=thresholds, model=fresh_model())
+        return route(work_item.to_dict(), (), config.router.backend, thresholds=thresholds, model=fresh_model())
 
     return router_fn
 
@@ -1357,12 +1463,27 @@ def repo_code_graph(repo: Path, config: Config, backend: str = "auto"):
     return graph
 
 
-def _impact_text(reports: list[dict]) -> str:
-    lines = []
-    for report in reports:
-        parts = [f"{key} {', '.join(values[:8])}" for key, values in report.items() if key != "node" and values]
-        lines.append(f"- {report['node']}: " + ("; ".join(parts) or "nothing else reachable"))
-    return "\n".join(lines) or "No ontology concept matched this item."
+def _impact_text(reports: list[dict], max_tokens: int = IMPACT_MAX_TOKENS) -> str:
+    """One line per concept. Each list is in hop order (ontology.impact), and the text keeps the first n ids of
+    every list for the largest n that fits max_tokens (characters / 4); a cut list says how many it left out."""
+    if not reports:
+        return "No ontology concept matched this item."
+
+    def text(n: int) -> str:
+        lines = []
+        for report in reports:
+            parts = [f"{key} " + ", ".join(values[:n] + ([f"{len(values) - n} more"] if len(values) > n else []))
+                     for key, values in report.items() if key != "node" and values]
+            lines.append(f"- {report['node']}: " + ("; ".join(parts) or "nothing else reachable"))
+        return "\n".join(lines)
+
+    budget, best = max_tokens * 4, text(0)
+    # ponytail: renders once per n, fine for three concepts; bisect n if reports grow long
+    for n in range(1, max((len(v) for r in reports for k, v in r.items() if k != "node"), default=0) + 1):
+        if len(candidate := text(n)) > budget:
+            break
+        best = candidate
+    return _clip(best, budget)
 
 
 class PddProver:

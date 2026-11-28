@@ -1,17 +1,24 @@
-"""Microsoft-Decision `systemone` backend: one POST per work item, per-question fallback.
+"""Microsoft-Decision-1.1 `systemone` backend: one POST per work item, answers kept in shadow.
+
+The request and reply follow Microsoft Learn's "Deploy and use Microsoft-Decision-1.1 in Microsoft Foundry":
+`model` is the deployment name, a noul question's criteria are keyed true and false, a noul answer is a
+probability under `noul`, a choice answer has `probabilities` over its options and a `confidence`, and the
+reply's own `model` names the model behind the deployment. policy.route records the reply and acts on none of
+it until the service clears a bar in shadow (gates/MISSION.md, phase 2).
 
 Auth is an `api-key` header when ONTOFACTORY_DECISION_API_KEY is set, else an Entra bearer
 token from `az account get-access-token`. The credential is never logged, printed or put in
 an error message, and never follows a redirect: the endpoint must be https and a 3xx reply
-is a failure. Any failure, or a missing or malformed answer, yields None for that question so
-the policy can fall back to the local model. The error ask() returns names only the exception
-type (and the HTTP status); the details go to the log with every form of the secret redacted.
+is a failure. Any failure, or a missing or malformed answer, yields None for that question.
+The error ask() returns names only the exception type, the HTTP status and the service's own error
+code from a non-2xx body; the details go to the log with every form of the secret redacted.
 """
 from __future__ import annotations
 
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import urllib.error
@@ -31,6 +38,8 @@ ENV_ENDPOINT = "ONTOFACTORY_DECISION_ENDPOINT"
 ENV_DEPLOYMENT = "ONTOFACTORY_DECISION_DEPLOYMENT"
 ENV_API_KEY = "ONTOFACTORY_DECISION_API_KEY"
 ENV_TIMEOUT = "ONTOFACTORY_DECISION_TIMEOUT"
+NOUL_KEYS = {"yes": "true", "no": "false"}  # Decision-1.1 keys a noul question's criteria true and false
+_CODE = re.compile(r"[A-Za-z][\w.-]{0,63}")  # a service error code such as PermissionDenied, never free text
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -128,13 +137,14 @@ class Md1Client:
     def payload(self, state: str, questions: Sequence[Question]) -> dict:
         return {"model": self.deployment, "state": state,
                 "questions": {q.name: {"type": q.type, "instructions": q.instructions,
-                                       "criteria": dict(q.criteria)} for q in questions}}
+                                       "criteria": {k if q.type == CHOICE else NOUL_KEYS.get(k, k): v
+                                                    for k, v in q.criteria.items()}} for q in questions}}
 
-    def ask(self, state: str, questions: Sequence[Question]
-            ) -> tuple[dict[str, dict[str, float] | None], str | None]:
-        """Probabilities per question name (None where unusable) and an error string when the
-        call as a whole failed."""
-        empty: dict[str, dict[str, float] | None] = {q.name: None for q in questions}
+    def ask(self, state: str, questions: Sequence[Question]) -> dict:
+        """The reply as the route line keeps it: "answers", probabilities per question name (None where unusable);
+        "confidence", the service's confidence per question that gave one; "model", the model the reply names;
+        and "error", what failed (None when the call worked), never holding the credential."""
+        reply: dict = {"answers": {q.name: None for q in questions}, "confidence": {}, "model": None, "error": None}
         secret = ""
         try:
             header, secret = self._credential()
@@ -145,13 +155,40 @@ class Md1Client:
                 headers={"Content-Type": "application/json", header: value})
             with self.urlopen(req, timeout=self.timeout) as resp:
                 body = json.loads(resp.read().decode("utf-8"))
-        except Exception as e:  # noqa: BLE001 - every failure means local fallback
-            log.warning("md1 call failed; local fallback: %s", _redact(f"{type(e).__name__}: {e}", secret)[:300])
-            return empty, _brief(e)
+        except Exception as e:  # noqa: BLE001 - every failure leaves the shadow answers empty
+            code = _service_code(e, secret)
+            log.warning("md1 call failed (shadow only): %s%s", _redact(f"{type(e).__name__}: {e}", secret)[:300],
+                        f"; service error code {code}" if code else "")
+            reply["error"] = _brief(e) + (f" {code}" if code else "")
+            return reply
+        if isinstance(body, dict) and isinstance(body.get("model"), str):
+            reply["model"] = body["model"]
         answers = body.get("answers") if isinstance(body, dict) else None
         if not isinstance(answers, dict):
-            return empty, "md1 response has no 'answers' object"
-        return {q.name: parse_answer(q, answers.get(q.name)) for q in questions}, None
+            reply["error"] = "md1 response has no 'answers' object"
+            return reply
+        for q in questions:
+            raw = answers.get(q.name)
+            reply["answers"][q.name] = parse_answer(q, raw)
+            confidence = _prob(raw.get("confidence")) if isinstance(raw, dict) else None
+            if confidence is not None:
+                reply["confidence"][q.name] = confidence
+        return reply
+
+
+def _service_code(e: BaseException, secret: str) -> str | None:
+    """The service's own error code from a non-2xx body ({"error": {"code": ...}} or a top-level code), when it is
+    a plain token. Never the message, which can echo a request header, and never anything that held the secret."""
+    if not isinstance(e, urllib.error.HTTPError):
+        return None
+    try:
+        body = json.loads(e.read().decode("utf-8", "replace"))
+    except Exception:  # noqa: BLE001 - no body, or not JSON
+        return None
+    err = body.get("error") if isinstance(body, dict) else None
+    code = (err if isinstance(err, dict) else body if isinstance(body, dict) else {}).get("code")
+    code = _redact(code, secret) if isinstance(code, str) else ""
+    return code if _CODE.fullmatch(code) else None
 
 
 def _brief(e: BaseException) -> str:

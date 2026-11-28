@@ -75,7 +75,7 @@ def parser() -> argparse.ArgumentParser:
     p = command("ontology", cmd_ontology, "build .ontofactory/ontology.json, or print its stats or problems")
     p.add_argument("action", choices=("build", "stats", "validate"))
 
-    p = command("route", cmd_route, "route a work item: lane, work type, code graph context")
+    p = command("route", cmd_route, "route a work item: the lane the factory would take, and the work type")
     p.add_argument("title", nargs="+", help="the issue title, or its whole text")
     p.add_argument("--body", default="", help="the issue body")
     p.add_argument("--label", action="append", default=[], help="an issue label (repeatable)")
@@ -214,19 +214,20 @@ def cmd_route(args, repo: Path, config) -> int:
     from .router.policy import route
 
     item = WorkItem(args.id, " ".join(args.title), args.body, list(args.label))
-    hits = concepts_for_text(_ontology(repo, config), item.text)
+    hits = concepts_for_text(_ontology(repo, config), item.text)  # shown for the brief; the router reads text only
     thresholds = Thresholds(config.router.act_threshold, config.router.noul_yes, config.router.noul_no)
-    decision = route(item.to_dict(), hits, args.backend or config.router.backend, thresholds=thresholds)
+    decision = route(item.to_dict(), (), args.backend or config.router.backend, thresholds=thresholds)
     record = decision.route_record()
     if args.json:
         print(json.dumps({"route": record, "decision": decision.to_dict(), "concepts": hits}, indent=2))
         return 0
-    print(f"{item.id}: lane {record['lane']}, work type {record['work_type']}, load_graph {record['load_graph']}, "
+    print(f"{item.id}: lane {record['lane']} (set by {decision.lane_source}), work type {record['work_type']}, "
           f"abstained {record['abstained']}, backend {record['backend']}")
     for name, answer in decision.answers.items():
         probs = ", ".join(f"{k} {v:.2f}" for k, v in sorted(answer.probabilities.items(), key=lambda kv: -kv[1]))
         print(f"  {name}: {answer.choice or 'undecided'} ({probs})")
-    print("concepts: " + (", ".join(f"{nid} {score:.2f}" for nid, score in hits) or "none matched"))
+    print("concepts (brief only, not a router input): "
+          + (", ".join(f"{nid} {score:.2f}" for nid, score in hits) or "none matched"))
     print("reasons:")
     for reason in decision.reasons:
         print(f"  - {reason}")

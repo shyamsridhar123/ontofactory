@@ -5,15 +5,17 @@ git objects in --repo and from the untracked <repo>/.ontofactory/upstream/ snaps
 repository through `git archive` into a temporary directory, so the --repo working tree stays as it was, and it
 never consults GitHub or any other remote service.
 
-The runner routes with route_at, the function replay recomputes route lines with: the ontology and the [router]
-config of the base's tree, the snapshot read in place, and the local model trained in this process. A route line
-matches when the lane, its lane_source and the router probabilities to 4 decimals are the same, and so are what
-they rest on: the snapshot's digest (compared first, so a changed snapshot is named as the cause), the
-thresholds of the base's config, the training digest, FEATURE_VERSION, the question wording's digest and the
-rule version. A check line matches when the verdict and rule_version are. This commit has no `ontofactory
-check`, so the only check verdict it can recompute is an empty diff (head equal to base), on which B1, B2, B3,
-R-COPY, R-MONEY and R-ACCESS pass. Every other line it cannot recompute is a MISMATCH, and under --graph or
---ontology an ERROR.
+The runner routes with route_at, the function replay recomputes route lines with: the [router] config of the
+base's tree, the snapshot read in place, and the local model trained in this process, over the issue text alone.
+A route line matches when the lane, its lane_source and the router probabilities to 4 decimals are the same, and
+so are what they rest on: the snapshot's digest (compared first, so a changed snapshot is named as the cause),
+the thresholds of the base's config, the training digest, FEATURE_VERSION, the question wording's digest and the
+rule version. A router-downgrade line matches when the route line before it, recomputed, has a router lane below
+its live lane, the downgrade's verdict, and the same rule version. An agent-escalation line matches when the reply
+it records is a test-lane agent's NEEDS_PROOF, which moves the item to proof. A check line matches when the
+verdict and rule_version are. This commit has no `ontofactory check`, so the only check verdict it can recompute
+is an empty diff (head equal to base), on which B1, B2, B3, R-COPY, R-MONEY and R-ACCESS pass. Every other line
+it cannot recompute is a MISMATCH, and under --graph or --ontology an ERROR.
 """
 
 from __future__ import annotations
@@ -29,7 +31,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from ..config import load_config
-from ..router.policy import keyword_lane, lane_source
+from ..router.policy import keyword_lane, lane_source, router_downgrade
 from . import attempts
 from .model import WorkItem, route_record
 
@@ -52,8 +54,8 @@ def replay(repo: str | Path, record: str | Path, item: str, at: str, *, lean: bo
     as a changed verdict."""
     if not Path(record).is_file():
         raise FileNotFoundError(f"no factory log at {record}")
-    lines = [rec for rec, _ in attempts.read(record)
-             if rec.get("item") == item and rec.get("kind") == "decision" and rec.get("ontofactory_commit") == at]
+    mine = [rec for rec, _ in attempts.read(record) if rec.get("item") == item]
+    lines = [rec for rec in mine if rec.get("kind") == "decision" and rec.get("ontofactory_commit") == at]
     out, code = [], 0
     with tempfile.TemporaryDirectory(prefix="ontofactory-replay-", ignore_cleanup_errors=True) as tmp:
         inputs = Inputs(repo, tmp, graph, ontology)
@@ -62,12 +64,14 @@ def replay(repo: str | Path, record: str | Path, item: str, at: str, *, lean: bo
             if lean:
                 out.append(f"{seq} {lean_verdict(rec)}")
                 continue
-            got = recompute(rec, inputs)
+            route = next((r for r in reversed(mine) if r["seq"] < seq and r.get("kind") == "decision"
+                          and r.get("rule") == "route"), None)
+            got = recompute(rec, inputs, route)
             if (graph or ontology) and isinstance(got, str):
                 out.append(f"{seq} ERROR {got}")
                 code = 1
             elif graph or ontology:
-                used = inputs.at(rec.get("head") or rec.get("base"))
+                used = inputs.at(rec.get("head") or rec.get("base") or rec["sha"])
                 out.append(f"{seq} {got['verdict']} graph={used.graph_sha256} ontology={used.ontology_sha256}")
             else:
                 found = [got] if isinstance(got, str) else differences(got, rec)
@@ -76,11 +80,25 @@ def replay(repo: str | Path, record: str | Path, item: str, at: str, *, lean: bo
     return out, code
 
 
-def recompute(rec: dict, inputs: Inputs) -> dict | str:
-    """The fields replay compares, recomputed, or why this commit cannot recompute the line."""
+def recompute(rec: dict, inputs: Inputs, route: dict | None = None) -> dict | str:
+    """The fields replay compares, recomputed, or why this commit cannot recompute the line. route: the item's
+    route line before rec, which a router-downgrade line is recomputed from."""
+    from .runner import DOWNGRADE, ESCALATION, ESCALATION_VERSION, NEEDS_PROOF
+
     rule = rec.get("rule")
     if rule == "route":
         return _route(rec, inputs)
+    if rule == DOWNGRADE:
+        if route is None or route.get("backend") != "local":
+            return f"{DOWNGRADE}: no route line of the local backend before it"
+        decision = _decision(route, inputs)
+        lane = router_downgrade(decision)
+        return ({"verdict": lane, "rule_version": decision.provenance["rule_version"]} if lane
+                else f"{DOWNGRADE}: the route line before it, recomputed, has no router lane below its live lane")
+    if rule == ESCALATION:  # a test-lane agent's NEEDS_PROOF moves the item to proof
+        return ({"verdict": "proof", "rule_version": ESCALATION_VERSION}
+                if (rec.get("from_lane"), rec.get("result")) == ("test", NEEDS_PROOF)
+                else f"{ESCALATION}: the recorded reply asks for no lane switch from the test lane")
     if rule in EMPTY_DIFF_RULES and rec.get("head") is not None and rec.get("head") == rec.get("base"):
         return {"verdict": "pass", "rule_version": CHECK_RULE_VERSION}
     if rule in CHECK_RULES:
@@ -97,11 +115,16 @@ def _route(rec: dict, inputs: Inputs) -> dict | str:
         return {"verdict": keyword_lane(title, body), "lane_source": "keyword"}
     if backend != "local":
         return f"backend {backend}: replay recomputes local and rule lines and calls no remote service"
-    decision, _ = route_at(inputs, rec["base"], rec["item"], rec["issue_text"], rec.get("labels") or [], "local")
+    decision = _decision(rec, inputs)
     prov = decision.provenance
     return {"upstream_sha256": inputs.upstream_sha256, **{key: prov[key] for key in ROUTE_INPUTS},
             "verdict": decision.lane, "lane_source": lane_source(decision),
             "probabilities": route_record(decision)["probabilities"]}
+
+
+def _decision(rec: dict, inputs: Inputs):
+    """The local router's decision for a route line, made as the runner made it."""
+    return route_at(inputs, rec["base"], rec["item"], rec["issue_text"], rec.get("labels") or [], "local")[0]
 
 
 def route_at(inputs: Inputs, base: str, item_id: str, issue_text: str, labels, backend: str | None = None):

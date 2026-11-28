@@ -12,7 +12,7 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 
 CONFIG_FILE = Path(".ontofactory") / "config.toml"
-ROUTER_BACKENDS = ("auto", "local", "md1")  # auto: md1 when ONTOFACTORY_DECISION_ENDPOINT is set
+ROUTER_BACKENDS = ("auto", "local", "md1")  # auto: Microsoft-Decision-1.1 in shadow when its endpoint is set
 
 
 class ConfigError(ValueError):

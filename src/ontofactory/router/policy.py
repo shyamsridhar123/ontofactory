@@ -1,10 +1,14 @@
-"""SDLC routing policy: the four questions, thresholds, escalation and backend choice.
+"""SDLC routing policy: the three questions, thresholds, the lane policy and backend choice.
 
-route() runs once per work item at a stage boundary. The local model answers by default.
-When ONTOFACTORY_DECISION_ENDPOINT is set ("auto") or backend="md1", the Microsoft-Decision
-service answers first and every question it cannot answer falls back to the local model; each
-Answer records the backend that produced it. The local model trains on first use from
-data/routing_train.jsonl and is cached as JSON, keyed by a digest of the data and trainer.
+route() runs once per work item at a stage boundary, and the local model answers every question. The live
+lane is the strictest (test, then proof, then human) of the keyword rule (keyword_lane) and the local
+router's lane, and lane_source names the part that set it (gates/MISSION.md, phase 2). An unsure router does
+not stop the factory: an undecided lane whose top answer is not human, or an undecided money or access answer,
+abstains to proof, where plan adds decision card D0. A router lane below the keyword rule's is a router
+downgrade, which acts only in shadow. When ONTOFACTORY_DECISION_ENDPOINT is set ("auto") or backend="md1",
+Microsoft-Decision-1.1 answers too, in shadow: its reply goes into the decision's provenance and sets no lane.
+The local model trains on first use from data/routing_train.jsonl and is cached as JSON, keyed by a digest of
+the data and trainer.
 """
 from __future__ import annotations
 
@@ -60,15 +64,6 @@ LANE = Question("lane", "choice", "Which delivery lane should this work item tak
              "task, a data fix, a vendor or legal matter), or an incident that needs coordination.",
 })
 
-NEEDS_CODE_GRAPH = Question("needs_code_graph", "noul", "Does this work item need cross-module "
-                            "impact analysis over the code graph (callers, dependents, schema users) "
-                            "before it can be done safely?", {
-    "yes": "It changes or asks about a shared function, a DocType, schema or field used in several "
-           "places, hooks or events, a rename or upgrade that crosses modules, or a failure whose "
-           "cause may sit in another module.",
-    "no": "It is local to one file, screen, template, report or config value, or needs no code.",
-})
-
 TOUCHES_MONEY_OR_ACCESS = Question("touches_money_or_access", "noul", "Can the requested change "
                                    "alter an amount of money or who can see or do what?", {
     "yes": "It can change prices, discounts, taxes, totals, rounding, payments, refunds, credit, "
@@ -79,12 +74,14 @@ TOUCHES_MONEY_OR_ACCESS = Question("touches_money_or_access", "noul", "Can the r
           "cache folder.",
 })
 
-QUESTIONS = (WORK_TYPE, LANE, NEEDS_CODE_GRAPH, TOUCHES_MONEY_OR_ACCESS)
+# needs_code_graph left in phase 2: it was undecided on 4 of 4 real items, and impact text is now always attached
+QUESTIONS = (WORK_TYPE, LANE, TOUCHES_MONEY_OR_ACCESS)
 LABEL_SETS = {q.name: q.labels for q in QUESTIONS}
 # the factory log's route lines record both, so a replay can tell a changed question or rule from noise
 QUESTIONS_SHA256 = hashlib.sha256(
     json.dumps([asdict(q) for q in QUESTIONS], sort_keys=True).encode("utf-8")).hexdigest()
-RULE_VERSION = 1  # bump when decide() changes how the answers become a lane
+RULE_VERSION = 2  # bump when decide() changes how the answers become a lane
+RANK = {"test": 0, "proof": 1, "human": 2}  # strictness: tests only, then proof, then a person decides
 
 _TARGET_KEYS = ("targets", "expected", "gold", "answers", "labels")
 _ITEM_KEYS = ("work_item", "item", "input")
@@ -226,34 +223,49 @@ def _describe(a: Answer) -> str:
     return f"{a.name}: {a.choice or 'undecided'} (top {top} p={a.probabilities[top]:.2f}, {a.backend})"
 
 
-def decide(work_item_id: str, answers: dict[str, Answer]) -> RoutingDecision:
-    """Apply the DESIGN.md rules: an undecided lane or an undecided touches_money_or_access
-    abstains to `human`; touches_money_or_access=yes escalates `test` to `proof`."""
-    wt, lane_a = answers["work_type"], answers["lane"]
-    graph, money = answers["needs_code_graph"], answers["touches_money_or_access"]
+def decide(work_item_id: str, answers: dict[str, Answer], keyword: str | None = None) -> RoutingDecision:
+    """The lane policy. The router's lane: an undecided lane whose top answer is human abstains to human; any
+    other undecided lane, or an undecided touches_money_or_access, abstains to proof, where plan adds card D0;
+    touches_money_or_access=yes escalates test to proof. Given the keyword rule's lane, the live lane is the
+    stricter of the two (RANK), and a tie is the keyword rule's: the lean factory has that lane too."""
+    wt, lane_a, money = answers["work_type"], answers["lane"], answers["touches_money_or_access"]
     reasons = [_describe(a) for a in answers.values()]
     work_type = wt.choice or top_label(wt.probabilities)
     if not wt.decided:
         reasons.append(f"work_type undecided; using best guess {work_type}")
-    lane, abstained = lane_a.choice, False
-    if not lane_a.decided:
-        lane, abstained = "human", True
-        reasons.append("lane undecided; abstain to human")
-    if not money.decided:
-        lane, abstained = "human", True
-        reasons.append("touches_money_or_access undecided; abstain to human")
+    lane, source = lane_a.choice or top_label(lane_a.probabilities), "router"
+    if lane == "human":
+        if not lane_a.decided:
+            source = "abstention"
+            reasons.append("lane undecided, top answer human; abstain to human")
+    elif not (lane_a.decided and money.decided):
+        reasons.append(f"{'lane' if not lane_a.decided else money.name} undecided; abstain to proof with "
+                       "decision card D0")
+        lane, source = "proof", "abstention"
     elif money.choice == "yes" and lane == "test":
         lane = "proof"
         reasons.append("touches_money_or_access=yes escalates lane test to proof")
-    load_graph = graph.choice != "no"
-    if not graph.decided:
-        reasons.append("needs_code_graph undecided; loading graph context")
-    return RoutingDecision(work_item_id, answers, lane, work_type, load_graph, abstained, reasons)
+    router, abstained = lane, source == "abstention"
+    if keyword is not None and RANK[keyword] >= RANK[lane]:
+        if RANK[keyword] > RANK[lane]:
+            reasons.append(f"keyword rule: {keyword}, above the router's {lane}; a router downgrade acts only in "
+                           "shadow")
+        lane, source = keyword, "keyword"
+    return RoutingDecision(work_item_id, answers, lane, work_type, True, abstained, reasons, lane_source=source,
+                           router_lane=router)
 
 
 def lane_source(decision: RoutingDecision) -> str:
-    """Which part of the lane policy set the lane, as the factory log's route lines record it."""
-    return "abstention" if decision.abstained else "router"
+    """Which part of the lane policy set the lane, as the factory log's route lines record it. A decision that does
+    not say (an injected router's) is an abstention when it abstained, else the router's."""
+    return getattr(decision, "lane_source", None) or ("abstention" if decision.abstained else "router")
+
+
+def router_downgrade(decision: RoutingDecision) -> str | None:
+    """The router's own lane when it is below the live lane, which the keyword rule then set: a router downgrade.
+    It acts only in shadow until the public replay clears it (gates/MISSION.md, phase 2). None otherwise."""
+    router = getattr(decision, "router_lane", None)
+    return router if router is not None and RANK[router] < RANK[decision.lane] else None
 
 
 def keyword_lane(title: str, body: str = "") -> str:
@@ -269,9 +281,11 @@ def route(work_item: dict, concept_hits: Iterable = (), backend: str = "auto", *
           thresholds: Thresholds | None = None, model: LocalModel | None = None,
           model_path: str | os.PathLike | None = None,
           client: Md1Client | None = None) -> RoutingDecision:
-    """Route one work item (dict with id, title, body, labels) given its ontology concept hits
-    (ids or (id, score) pairs). Labels that carry an earlier route's answer (ANSWER_LABELS) are ignored.
-    The decision's provenance records what replay needs to recompute it."""
+    """Route one work item (dict with id, title, body, labels) given its ontology concept hits (ids or (id,
+    score) pairs; the factory passes none, since live concepts did not beat placebo ones in replay-1). Labels
+    that carry an earlier route's answer (ANSWER_LABELS) are ignored. The local model answers every question;
+    a decision service answers in shadow. The decision's provenance records what replay needs to recompute it,
+    and under "md" the service's reply (Md1Client.ask), which no lane reads."""
     if backend not in BACKENDS:
         raise ValueError(f"backend must be one of {BACKENDS}, got {backend!r}")
     work_item = {**work_item, "labels": [label for label in label_names(work_item.get("labels"))
@@ -279,38 +293,25 @@ def route(work_item: dict, concept_hits: Iterable = (), backend: str = "auto", *
     thresholds = thresholds or Thresholds()
     hits = list(concept_hits)
     concepts = concept_ids(hits)
-    probs: dict[str, dict[str, float]] = {}
-    source: dict[str, str] = {}
-    notes: list[str] = []
-    used = None  # the local model, when it answered
+    shadow = None
     if backend != "local":
         client = client or Md1Client.from_env()
         if client is None and backend == "md1":
             raise ValueError("backend 'md1' needs ONTOFACTORY_DECISION_ENDPOINT and "
                              "ONTOFACTORY_DECISION_DEPLOYMENT")
         if client is not None:
-            got, error = client.ask(state_text(work_item, concepts), QUESTIONS)
-            for name, p in got.items():
-                if p is not None:
-                    probs[name], source[name] = p, "md1"
-            missing = [q.name for q in QUESTIONS if q.name not in probs]
-            if error:  # reasons reach a public issue comment: the details stay in the local log
-                notes.append("md1 unavailable; local model answered every question")
-            elif missing:
-                notes.append(f"md1 gave no usable answer for {', '.join(missing)}; local answered")
-    if len(probs) < len(QUESTIONS):
-        used = model or get_local_model(model_path)
-        predicted = used.predict_proba(work_item, concepts)
-        for q in QUESTIONS:
-            if q.name not in probs:
-                probs[q.name], source[q.name] = predicted[q.name], "local"
-    answers = {q.name: make_answer(q, probs[q.name], source[q.name], thresholds) for q in QUESTIONS}
-    decision = decide(str(work_item.get("id", "")), answers)
-    decision.reasons[:0] = notes
+            shadow = client.ask(state_text(work_item, concepts), QUESTIONS)
+    used = model or get_local_model(model_path)
+    predicted = used.predict_proba(work_item, concepts)
+    answers = {q.name: make_answer(q, predicted[q.name], "local", thresholds) for q in QUESTIONS}
+    keyword = keyword_lane(str(work_item.get("title") or ""), str(work_item.get("body") or ""))
+    decision = decide(str(work_item.get("id", "")), answers, keyword)
     decision.provenance = {
         "rule_version": RULE_VERSION, "feature_version": features.FEATURE_VERSION,
         "train_sha256": getattr(used, "meta", {}).get("train_digest"), "questions_sha256": QUESTIONS_SHA256,
         "thresholds": asdict(thresholds), "labels": work_item["labels"],
-        "concepts": [h if isinstance(h, str) else list(h) for h in hits], "answered_by": source,
+        "concepts": [h if isinstance(h, str) else list(h) for h in hits],
+        "answered_by": dict.fromkeys(answers, "local"), "keyword_lane": keyword, "router_lane": decision.router_lane,
+        **({"md": shadow} if shadow is not None else {}),
     }
     return decision

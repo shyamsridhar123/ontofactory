@@ -49,7 +49,8 @@ The model cache is keyed by a sha256 of this file plus the source of `features.p
 `needs_code_graph`: true when the change or question needs cross-module impact analysis (a
 shared function, a DocType or field used in several places, hooks or submit events, renames and
 upgrades that cross modules, failures whose cause may sit in another service). False for work
-local to one file, screen, template, report or config value.
+local to one file, screen, template, report or config value. The router has asked no such question
+since phase 2 (the impact text is always attached), so training and evaluation skip this column.
 
 `touches_money_or_access`: true when the requested change can alter an amount of money or who
 can see or do what. Mentioning such words is not enough.

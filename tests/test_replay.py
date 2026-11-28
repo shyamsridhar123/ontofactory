@@ -58,6 +58,21 @@ def test_replay_answers_only_the_items_decision_lines_that_commit_wrote(tmp_path
     assert capsys.readouterr().out.splitlines() == ["2 match", "5 match"]
 
 
+def test_an_agent_escalation_line_replays_from_the_reply_it_records(tmp_path, capsys):
+    """A test-lane agent's `RESULT: needs proof lane` moves the item to proof (phase 2). The line records the reply
+    the factory acted on, so replay recomputes the switch from it; a forged verdict or reply does not match."""
+    esc = {"kind": "decision", "rule": "agent-escalation", "verdict": "proof", "acted": True, "rule_version": 1,
+           "role": "plan_test", "from_lane": "test", "result": "RESULT: needs proof lane"}
+    log = write(tmp_path / "attempts.jsonl", esc, {**esc, "verdict": "test"},
+                {**esc, "result": "RESULT: planned, test lane"}, {**esc, "from_lane": "proof"})
+    assert replay(tmp_path, log) == 1
+    out = capsys.readouterr().out.splitlines()
+    assert out[0] == "1 match" and [line.split()[:2] for line in out[1:]] == [[str(n), "MISMATCH"] for n in (2, 3, 4)]
+    assert "verdict proof (recorded test)" in out[1]
+    assert replay(tmp_path, log, "--lean") == 0  # LEAN has the same switch: no layer earns it
+    assert capsys.readouterr().out.split() == ["1", "none", "2", "none", "3", "none", "4", "none"]
+
+
 def test_a_missing_or_changed_record_and_mixed_modes_are_refused(tmp_path, capsys):
     log = write(tmp_path / "attempts.jsonl", check("B1"), check("B2"))
     assert replay(tmp_path, tmp_path / "nothing.jsonl") == 2

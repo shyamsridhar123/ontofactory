@@ -90,6 +90,8 @@ class RoutingDecision:
     abstained: bool
     reasons: list[str] = field(default_factory=list)
     provenance: dict = field(default_factory=dict)  # what replay needs to recompute it (policy.route fills it)
+    lane_source: str | None = None  # the part of the lane policy that set the lane (policy.lane_source)
+    router_lane: str | None = None  # the router's own lane, before the keyword rule (policy.decide)
 
     @property
     def backend(self) -> str:

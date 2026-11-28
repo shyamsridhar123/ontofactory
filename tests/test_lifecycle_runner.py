@@ -53,7 +53,8 @@ TEMPLATES = {  # first line names the prompt; fix has no brief placeholder, like
     "review_overpromise": "PROMPT review_overpromise {item_id}\n{ontology_brief}\n{impact}",
     "implement": "PROMPT implement {item_id}\n{issue_title}\n{ontology_brief}\n{impact}",
     "implement_test": "PROMPT implement_test {item_id}\n{issue_title}\n{ontology_brief}",
-    "fix": "PROMPT fix {item_id}\n# Counterexamples\n{counterexamples}\n# Failing tests\n{failing_tests}",
+    "fix": "PROMPT fix {item_id}\n# Counterexamples\n{counterexamples}\n# Failing tests\n{failing_tests}\n"
+           "# Context\n{impact}",
 }
 
 
@@ -487,7 +488,7 @@ def test_the_router_reads_the_issue_without_the_lane_and_type_labels_route_posts
 
     from ontofactory.router.policy import training_digest
 
-    routes = [rec for rec, _ in log_lines(f) if rec["kind"] == "decision"]  # each route line says what was read
+    routes = [rec for rec, _ in log_lines(f) if rec["kind"] == "decision" and rec["rule"] == "route"]
     assert [r["labels"] for r in routes] == [["finance"], ["finance"]]
     assert [r["probabilities"] for r in routes] == [first, first]
     assert {r["train_sha256"] for r in routes} == {training_digest()} and {r["backend"] for r in routes} == {"local"}
@@ -532,12 +533,109 @@ def test_test_lane_item_gets_no_cards_and_no_proof_and_its_receipt_says_so(f):
     assert item.metrics["mutation_score"] is None
 
 
-def test_test_lane_agent_can_hand_an_item_back_for_the_proof_lane(f):
+def test_a_test_lane_agent_that_needs_the_proof_lane_switches_the_item_to_proof(f):
+    """Phase 2 (gates/MISSION.md): a plan_test agent's `RESULT: needs proof lane` no longer fails the stage. The
+    item moves to the proof lane, the log keeps the disagreement as an agent-escalation decision line (acted, and
+    recomputed by replay from the reply it records) before the lane:proof label, and plan goes on in proof."""
+    from ontofactory.lifecycle.replay import recompute
+
     f.route = {"lane": "test", "work_type": "chore", "load_graph": False, "abstained": False}
     f.engine.replies["plan_test"] = "This changes who approves discounts.\nRESULT: needs proof lane"
     item = f.runner().run("LFS-1", issue=1)
-    assert statuses(item)[-1] == ("plan", "failed")
-    assert "the test lane does not fit: a person re-routes it" in item.stage("plan").evidence
+    assert statuses(item)[-2:] == [("plan", "passed"), ("decide", "waiting")]
+    assert [c.name for c in f.engine.calls] == ["plan_test", "plan", "review_intent", "review_overpromise"]
+    assert (item.route["lane"], item.route["router_lane"]) == ("proof", "test")
+    assert "plan_test agent asked for the proof lane" in item.stage("plan").evidence
+    assert "plan, intent and decision cards" in git(f.repo, "log", "--format=%s", "factory/LFS-1")
+
+    lines = log_lines(f)
+    route = next(r for r, _ in lines if r["kind"] == "decision" and r["rule"] == "route")
+    (esc, digest), = [(r, d) for r, d in lines if r["kind"] == "decision" and r["rule"] == "agent-escalation"]
+    assert route["verdict"] == "test"  # the route line keeps the lane the router gave
+    assert (esc["verdict"], esc["acted"], esc["role"], esc["from_lane"], esc["result"]) == (
+        "proof", True, "plan_test", "test", "RESULT: needs proof lane")
+    assert recompute(esc, None) == {"verdict": "proof", "rule_version": esc["rule_version"]}
+    assert [c[2] for c in f.github.named("issue_add_labels")] == [["lane:test", "type:chore"], ["lane:proof"]]
+    events = [c[3] if c[0] == "status" else c[:3] for c in f.github.calls]
+    assert events.index(digest) < events.index(("issue_add_labels", ISSUE, ["lane:proof"]))
+    same_as_record(f)
+
+
+D0_ANSWERED = "Answer: {answer}\nApproved by: sandbox-operator\n"
+
+
+def answer_d0(f, answer, item_id="LFS-1"):
+    path = f.repo / "specs" / item_id / "decision-cards.md"
+    head, d0 = path.read_text().split("## D0: ")
+    path.write_text(head + "## D0: " + d0.replace("Answer:\nApproved by:\n", D0_ANSWERED.format(answer=answer)))
+
+
+def test_an_abstention_takes_the_proof_lane_and_card_d0_answered_no_moves_it_to_test(f):
+    """Phase 2: the router abstained, so the item takes the strictest path, proof, and plan adds card D0. A person
+    who answers it no at decide sends the item on in the test lane, with no proof and no answer to the other cards."""
+    f.route = {"lane": "proof", "work_type": "feature", "load_graph": True, "abstained": True,
+               "lane_source": "abstention"}
+    item = f.runner().run("LFS-1", issue=1)
+    assert statuses(item)[-1] == ("decide", "waiting") and "D0" in item.stage("plan").evidence
+    cards = git(f.repo, "show", "factory/LFS-1:specs/LFS-1/decision-cards.md")  # committed with the plan
+    assert "## D0: Does this change alter money or access logic?" in cards and "## D1: " in cards
+
+    answer_d0(f, "No. It only renames a label.")
+    item = f.runner().run("LFS-1")
+    assert statuses(item) == [(name, "passed") for name in STAGES]
+    assert (item.route["lane"], item.route["router_lane"]) == ("test", "proof") and "D0" in item.stage("decide").evidence
+    assert [c.name for c in f.engine.calls] == ["plan", "review_intent", "review_overpromise", "implement_test", "fix"]
+    assert f.prover.proved == 0 and item.stage("verify").evidence.startswith("test lane")
+    lines = [r for r, _ in log_lines(f)]
+    (lane,) = [r for r in lines if r["kind"] == "human" and r["action"] == "lane"]
+    assert (lane["lane"], lane["cards"], lane["approver_kind"]) == ("test", [0], "simulated")
+    assert f.github.named("issue_add_labels")[-1][2] == ["lane:test"]
+    assert "D0" in git(f.repo, "log", "--format=%s", "factory/LFS-1")
+    # a test-lane spec has no formal spec, so `prove --ci` in the item's CI skips it instead of failing on open cards
+    files = git(f.repo, "ls-tree", "-r", "--name-only", "factory/LFS-1", "specs/LFS-1").split()
+    assert "specs/LFS-1/contracts.py" not in files and "specs/LFS-1/decision-cards.md" in files
+    same_as_record(f)
+
+
+def test_card_d0_answered_yes_keeps_the_proof_lane_and_every_card_needs_an_answer(f):
+    f.route = {"lane": "proof", "work_type": "feature", "load_graph": True, "abstained": True,
+               "lane_source": "abstention"}
+    f.runner().run("LFS-1", issue=1)
+    answer_d0(f, "maybe")
+    item = f.runner().run("LFS-1")
+    assert statuses(item)[-1] == ("decide", "waiting") and "D0" in item.stage("decide").evidence
+    path = f.repo / "specs" / "LFS-1" / "decision-cards.md"
+    path.write_text(path.read_text().replace(D0_ANSWERED.format(answer="maybe"), D0_ANSWERED.format(answer="yes")))
+    item = f.runner().run("LFS-1")
+    assert statuses(item)[-1] == ("decide", "waiting") and item.route["lane"] == "proof"  # D1 is open
+    f.answer_cards()
+    item = f.runner().run("LFS-1")
+    assert statuses(item) == [(name, "passed") for name in STAGES] and f.prover.proved >= 1
+
+
+def test_impact_text_is_always_attached_and_the_fix_agent_gets_it_too(f):
+    """needs_code_graph left the routing questions (phase 2): every prompt with an impact slot gets the impact
+    text, the fix prompt included, and the item records its size beside the brief's."""
+    f.route = {**f.route, "load_graph": False}  # what a router once said decides nothing now
+    f.prover.proofs = [BAD, GOOD]
+    item = f.through_decide()
+    for name in ("plan", "review_overpromise", "implement", "fix"):
+        assert IMPACT in prompts(f, name)[0].prompt, name
+    assert item.metrics["impact_tokens"] == math.ceil(len(IMPACT) / 4)
+
+
+def test_impact_text_keeps_the_nearest_ids_of_every_list_within_its_token_cap():
+    """Each list is ordered by hop count (ontology.impact); the text keeps the first ids of every list, as many as
+    the cap allows, and says how many it left out."""
+    from ontofactory.lifecycle.runner import IMPACT_MAX_TOKENS, _impact_text
+
+    near = [f"Symbol:app.near_{n:03}" for n in range(300)]
+    report = {"node": "DocType:Sales Order", "callers": near, "symbols": near, "fields": ["Field:Sales Order.a"]}
+    text = _impact_text([report])
+    assert len(text) <= IMPACT_MAX_TOKENS * 4 and text.startswith("- DocType:Sales Order: callers Symbol:app.near_000, ")
+    assert "Field:Sales Order.a" in text and " more" in text and "near_299" not in text
+    assert _impact_text([{"node": "Field:X.y", "callers": ["Symbol:a"]}]) == "- Field:X.y: callers Symbol:a"
+    assert _impact_text([]) == "No ontology concept matched this item."
 
 
 def test_planning_agents_may_change_only_the_items_spec_dir(f):
@@ -1072,7 +1170,7 @@ def test_every_stage_attempt_decision_agent_call_and_push_is_a_line_in_a_hash_ch
         assert sha(kept.read_bytes()) == call["events_sha256"]
         assert call["prompts_sha256"] == dir_digest(f.prompts) and "error" not in call
     assert agents["plan"]["brief_sha256"] == sha(f"{BRIEF}\n\n{IMPACT}")
-    assert agents["fix"]["brief_sha256"] == sha(BRIEF)  # fix.md has no impact slot; the brief is appended
+    assert agents["fix"]["brief_sha256"] == sha(f"{BRIEF}\n\n{IMPACT}")  # the brief is appended, impact has a slot
     fix_commit = git(f.repo, "log", "--format=%H", "--grep=^LFS-1: fix attempt 1$", "factory/LFS-1")
     assert agents["fix"]["commit"] == fix_commit and len(fix_commit) == 40
 
@@ -1365,7 +1463,8 @@ def default_runner(f, config=None):
 def route_one(f, tmp_path, item="LFS-1", issue=1, config=None):
     """Route one item with the default router; returns its route line and a copy of the log in a new directory."""
     default_runner(f, config).run(item, issue=issue, stop_after="route")
-    route = [rec for rec, _ in log_lines(f) if rec["kind"] == "decision" and rec["item"] == item][-1]
+    route = [rec for rec, _ in log_lines(f) if rec["kind"] == "decision" and rec["rule"] == "route"
+             and rec["item"] == item][-1]
     record = tmp_path / f"record-{route['seq']}" / "attempts.jsonl"
     record.parent.mkdir()
     shutil.copyfile(f.repo / "factory-runs" / "attempts.jsonl", record)
@@ -1401,7 +1500,7 @@ def rechained(record, seq, **changes):
 
 def test_a_route_line_replays_to_match_in_a_fresh_process_and_leaves_the_repo_as_it_was(f, monkeypatch, tmp_path):
     route, record = routed(f, monkeypatch, tmp_path)
-    assert route["backend"] == "local" and route["concepts"]  # the ontology reached the router
+    assert route["backend"] == "local" and route["concepts"] == []  # text only: replay-1 dropped concept inputs
     tree = ("status", "--porcelain=v1", "--ignored", "--untracked-files=all")
     before = git(f.repo, *tree), git(f.repo, "rev-parse", "HEAD")
     r = replay_process(f, record, cwd=tmp_path)
@@ -1415,7 +1514,7 @@ def test_a_forged_probability_verdict_or_lane_source_gives_mismatch(f, monkeypat
     lane = route["probabilities"]["lane"]
     forged = {"probabilities": {**route["probabilities"], "lane": {**lane, "proof": round(lane["proof"] + 0.0001, 4)}},
               "verdict": {"proof": "test", "test": "human", "human": "proof"}[route["verdict"]],
-              "lane_source": "keyword"}[field]
+              "lane_source": {"keyword": "router"}.get(route["lane_source"], "keyword")}[field]
     rechained(record, route["seq"], **{field: forged})
     capsys.readouterr()
     code = cli_main(["replay", "--repo", str(f.repo), "--record", str(record), "--item", "LFS-1", "--at", COMMIT])
@@ -1424,12 +1523,31 @@ def test_a_forged_probability_verdict_or_lane_source_gives_mismatch(f, monkeypat
     assert ("lane.proof" if field == "probabilities" else field) in out
 
 
-def test_replay_lean_gives_the_keyword_lane(f, monkeypatch, tmp_path):
-    """A price typo names a money word, so the keyword rule says proof where the router says test."""
+def test_a_router_downgrade_below_the_keyword_rule_is_a_shadow_line_and_every_line_replays(f, monkeypatch, tmp_path):
+    """A price typo names a money word, so the keyword rule says proof where the text-only router says test. The
+    live lane is the stricter, proof (lane_source keyword), and the router's test is a router-downgrade line that
+    acts on nothing (gates/MISSION.md: downgrades are logged in shadow only). Replay recomputes both lines, under
+    --graph too, and --lean gives the keyword lane for the route line and none for the downgrade."""
     route, record = routed(f, monkeypatch, tmp_path, ("Typo in the Price label", "The order form says Pirce."))
-    assert route["verdict"] == "test"
+    assert (route["verdict"], route["lane_source"], route["keyword_lane"], route["router_lane"]) == (
+        "proof", "keyword", "proof", "test")
+    down = next(r for r, _ in log_lines(f) if r["kind"] == "decision" and r["rule"] == "router-downgrade")
+    assert (down["verdict"], down["acted"], down["seq"], down["sha"]) == ("test", False, route["seq"] + 1, route["base"])
+    assert f.github.named("issue_add_labels")[0][2][0] == "lane:proof"
+    seqs = (route["seq"], down["seq"])
+    r = replay_process(f, record, cwd=tmp_path)
+    assert (r.returncode, r.stdout) == (0, "".join(f"{n} match\n" for n in seqs)), r.stdout + r.stderr
     r = replay_process(f, record, "--lean", cwd=tmp_path)
-    assert (r.returncode, r.stdout) == (0, f"{route['seq']} proof\n"), r.stderr
+    assert (r.returncode, r.stdout) == (0, f"{seqs[0]} proof\n{seqs[1]} none\n"), r.stderr
+    graph = tmp_path / "graph.json"
+    graph.write_text(json.dumps(EMPTY_GRAPH), encoding="utf-8")
+    r = replay_process(f, record, "--graph", str(graph), cwd=tmp_path)
+    assert r.returncode == 0 and [line.split()[:2] for line in r.stdout.splitlines()] == [
+        [str(seqs[0]), "proof"], [str(seqs[1]), "test"]], r.stdout + r.stderr
+    assert all(f"graph={sha(graph.read_bytes())}" in line for line in r.stdout.splitlines())
+    rechained(record, down["seq"], verdict="human")
+    r = replay_process(f, record, cwd=tmp_path)
+    assert r.returncode == 1 and f"{down['seq']} MISMATCH verdict test (recorded human)" in r.stdout, r.stdout
 
 
 def test_replay_graph_and_ontology_print_the_digests_of_the_inputs_they_used(f, monkeypatch, tmp_path):
@@ -1448,11 +1566,11 @@ def test_replay_graph_and_ontology_print_the_digests_of_the_inputs_they_used(f, 
         other = found["ontology" if name == "graph" else "graph"]
         assert len(other) == 64 and other not in {sha(p.read_bytes()) for p in given.values()}  # one it built
 
-    from ontofactory.lifecycle.replay import Inputs, recompute  # the empty ontology takes the concepts away
+    from ontofactory.lifecycle.replay import Inputs, recompute
 
     assert recompute(route, Inputs(f.repo, tmp_path / "built"))["probabilities"] == route["probabilities"]
     emptied = recompute(route, Inputs(f.repo, tmp_path / "emptied", ontology=given["ontology"]))
-    assert emptied["probabilities"] != route["probabilities"]
+    assert emptied["probabilities"] == route["probabilities"]  # the router reads text only: no concept to take away
 
 
 # ---------------------------------------------------------------- what a route line rests on (review of phase 1)
@@ -1471,8 +1589,7 @@ def test_a_route_made_while_another_items_branch_is_checked_out_reads_the_base_a
     git(f.repo, "commit", "-q", "-m", "LFS-7: plan")
 
     route, record = route_one(f, tmp_path)
-    assert route["base"] == base and route["concepts"]
-    assert not [c for c, _ in route["concepts"] if "LFS-7" in c]  # a spec on another branch is not at the base
+    assert route["base"] == base and route["concepts"] == []  # the router reads text only since phase 2
     r = replay_process(f, record, cwd=tmp_path)
     assert (r.returncode, r.stdout) == (0, f"{route['seq']} match\n"), r.stdout + r.stderr
 
@@ -1520,7 +1637,7 @@ def test_route_lines_pin_the_upstream_snapshot_and_replay_names_a_changed_one(f,
     frappe_sandbox(f, monkeypatch, tmp_path, upstream=True)
     route, record = route_one(f, tmp_path)
     assert route["upstream_sha256"] == dir_digest(f.repo / ".ontofactory" / "upstream")
-    assert len(route["ontology_sha256"]) == 64 and route["concepts"]
+    assert len(route["ontology_sha256"]) == 64
     r = replay_process(f, record, cwd=tmp_path)
     assert (r.returncode, r.stdout) == (0, f"{route['seq']} match\n"), r.stdout + r.stderr
 
@@ -1597,13 +1714,13 @@ def test_a_re_route_that_sends_a_planned_item_to_the_human_lane_is_refused(f):
     a label, while a re-route to a code lane goes on."""
     f.route = {"lane": "test", "work_type": "chore", "load_graph": False, "abstained": False}
     f.engine.replies["plan_test"] = "This changes who approves discounts.\nRESULT: needs proof lane"
-    assert statuses(f.runner().run("LFS-1", issue=1))[-1] == ("plan", "failed")
+    assert statuses(f.runner().run("LFS-1", issue=1))[-1] == ("decide", "waiting")  # planned in the proof lane
     f.route = {"lane": "human", "work_type": "question", "load_graph": False, "abstained": True}
     labels = len(f.github.named("issue_add_labels"))
     item = f.runner().run("LFS-1", restart_from="intake")
     assert statuses(item) == [("intake", "passed"), ("route", "failed")]
     assert "new item id" in item.stage("route").evidence
-    assert len([r for r, _ in log_lines(f) if r["kind"] == "decision"]) == 1
+    assert len([r for r, _ in log_lines(f) if r["kind"] == "decision" and r["rule"] == "route"]) == 1
     assert len(f.github.named("issue_add_labels")) == labels
 
     f.route = {"lane": "proof", "work_type": "feature", "load_graph": True, "abstained": False}

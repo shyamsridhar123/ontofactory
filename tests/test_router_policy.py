@@ -9,7 +9,11 @@ from ontofactory.router import features, local, policy
 from ontofactory.router.contract import Thresholds
 from ontofactory.router.md1 import ENV_API_KEY, ENV_DEPLOYMENT, ENV_ENDPOINT, ENV_TIMEOUT
 
-ITEM = {"id": "WI-7", "title": "Refund rounding", "body": "Refunds are off by a cent.", "labels": ["bug"]}
+# issue texts by the lane the keyword rule gives them (policy.keyword_lane)
+ITEM = {"id": "WI-7", "title": "Footer link points to the old wiki",
+        "body": "The help link in the footer goes to a page that moved.", "labels": ["bug"]}  # test
+MONEY = {**ITEM, "title": "Typo in the Price label", "body": "The order form says Pirce."}  # proof
+QUESTION = {**ITEM, "title": "Who approved order SO-7?", "body": "Finance asks who approved it."}  # human
 
 
 @pytest.fixture(autouse=True)
@@ -25,10 +29,9 @@ def spread(top: str, p: float, labels: list[str]) -> dict[str, float]:
     return {label: p if label == top else rest for label in labels}
 
 
-def probs(wt="bug", wt_p=0.9, lane="proof", lane_p=0.9, graph=0.9, money=0.95):
+def probs(wt="bug", wt_p=0.9, lane="proof", lane_p=0.9, money=0.95):
     return {"work_type": spread(wt, wt_p, policy.LABEL_SETS["work_type"]),
             "lane": spread(lane, lane_p, policy.LABEL_SETS["lane"]),
-            "needs_code_graph": {"yes": graph, "no": 1 - graph},
             "touches_money_or_access": {"yes": money, "no": 1 - money}}
 
 
@@ -42,41 +45,53 @@ class StubModel:
 
 
 class FakeClient:
-    def __init__(self, answers, error=None):
-        self.answers, self.error, self.states = answers, error, []
+    """A decision service that answers in the shape Md1Client.ask returns."""
+
+    def __init__(self, answers, error=None, model="microsoft-decision-1.1"):
+        self.answers, self.error, self.model, self.states = answers, error, model, []
 
     def ask(self, state, questions):
         self.states.append(state)
-        return {q.name: self.answers.get(q.name) for q in questions}, self.error
+        return {"answers": {q.name: None if self.error else self.answers.get(q.name) for q in questions},
+                "confidence": {}, "model": None if self.error else self.model, "error": self.error}
 
 
-def route(p, **kw):
-    return policy.route(ITEM, backend="local", model=StubModel(p), **kw)
+def route(p, item=ITEM, **kw):
+    return policy.route(item, backend="local", model=StubModel(p), **kw)
 
 
 def test_confident_proof_route_passes_concept_ids_to_the_model():
     stub = StubModel(probs())
     d = policy.route(ITEM, [("DocType:Sales Invoice", 0.7)], backend="local", model=stub)
-    assert (d.lane, d.work_type, d.load_graph, d.abstained) == ("proof", "bug", True, False)
+    assert (d.lane, d.work_type, d.load_graph, d.abstained, d.lane_source) == ("proof", "bug", True, False, "router")
     assert d.work_item_id == "WI-7" and d.backend == "local"
     assert stub.calls[0][1] == ["DocType:Sales Invoice"]
 
 
-def test_undecided_lane_abstains_to_human():
+def test_an_undecided_lane_abstains_to_proof_where_a_person_answers_card_d0():
+    """Phase 2 (gates/MISSION.md): abstaining no longer stops the factory. The item takes the strictest path,
+    proof, and plan adds card D0, whose "no" moves it to the test lane."""
     d = route(probs(lane="test", lane_p=0.6, money=0.05))
-    assert (d.lane, d.abstained) == ("human", True)
-    assert "lane undecided; abstain to human" in d.reasons
+    assert (d.lane, d.abstained, d.lane_source, d.router_lane) == ("proof", True, "abstention", "proof")
+    assert "lane undecided; abstain to proof with decision card D0" in d.reasons
 
 
-def test_undecided_money_abstains_even_when_the_lane_is_decided():
+def test_an_undecided_lane_whose_top_answer_is_human_stays_human():
+    d = route(probs(lane="human", lane_p=0.6, money=0.05))
+    assert (d.lane, d.abstained, d.lane_source) == ("human", True, "abstention")
+
+
+def test_an_undecided_money_answer_abstains_to_proof_even_when_the_lane_is_decided():
     d = route(probs(lane="test", lane_p=0.95, money=0.5))
-    assert (d.lane, d.abstained) == ("human", True)
-    assert "touches_money_or_access undecided; abstain to human" in d.reasons
+    assert (d.lane, d.abstained, d.lane_source) == ("proof", True, "abstention")
+    assert "touches_money_or_access undecided; abstain to proof with decision card D0" in d.reasons
+    d = route(probs(lane="human", lane_p=0.95, money=0.5))  # a person decides anyway
+    assert (d.lane, d.abstained, d.lane_source) == ("human", False, "router")
 
 
 def test_money_yes_escalates_test_to_proof():
     d = route(probs(lane="test", lane_p=0.95, money=0.9))
-    assert (d.lane, d.abstained) == ("proof", False)
+    assert (d.lane, d.abstained, d.lane_source) == ("proof", False, "router")
     assert "touches_money_or_access=yes escalates lane test to proof" in d.reasons
 
 
@@ -85,10 +100,29 @@ def test_decided_human_lane_is_not_an_abstention():
     assert (d.lane, d.abstained) == ("human", False)
 
 
-def test_load_graph_follows_needs_code_graph():
-    assert route(probs(graph=0.1)).load_graph is False
-    d = route(probs(graph=0.5))
-    assert d.load_graph is True and "needs_code_graph undecided; loading graph context" in d.reasons
+@pytest.mark.parametrize("item, p, lane, source, router", [
+    (ITEM, probs(lane="proof", money=0.95), "proof", "router", "proof"),  # the router raises the lane
+    (ITEM, probs(lane="test", money=0.05), "test", "keyword", "test"),  # a tie: the keyword rule alone gives it
+    (ITEM, probs(lane="test", lane_p=0.6, money=0.05), "proof", "abstention", "proof"),
+    (MONEY, probs(lane="test", money=0.05), "proof", "keyword", "test"),  # a router downgrade, shadow only
+    (MONEY, probs(lane="human", money=0.05), "human", "router", "human"),
+    (MONEY, probs(lane="test", lane_p=0.6, money=0.05), "proof", "keyword", "proof"),  # no card D0 below the rule
+    (QUESTION, probs(lane="proof", money=0.95), "human", "keyword", "proof"),  # a downgrade from a person's stop
+    (QUESTION, probs(lane="human", lane_p=0.6, money=0.05), "human", "keyword", "human"),
+], ids=["router-raises", "tie", "abstention", "downgrade", "router-human", "abstention-tie", "question-downgrade",
+        "question-tie"])
+def test_the_live_lane_is_the_strictest_of_the_keyword_rule_and_the_router(item, p, lane, source, router):
+    """test < proof < human. lane_source names the part of the policy that set the lane; a tie is the keyword
+    rule's, which the lean factory has too. A router lane below the keyword rule's is a downgrade: shadow only."""
+    d = route(p, item)
+    assert (d.lane, d.lane_source, d.router_lane) == (lane, source, router)
+    assert d.provenance["keyword_lane"] == policy.keyword_lane(item["title"], item["body"])
+    assert policy.router_downgrade(d) == (router if policy.RANK[router] < policy.RANK[lane] else None)
+
+
+def test_the_graph_question_is_gone_and_impact_is_always_attached():
+    d = route(probs())
+    assert "needs_code_graph" not in d.answers and d.load_graph is True
 
 
 def test_undecided_work_type_uses_the_best_guess():
@@ -99,7 +133,7 @@ def test_undecided_work_type_uses_the_best_guess():
 
 def test_thresholds_are_configurable():
     p = probs(lane="test", lane_p=0.6, money=0.3)
-    assert route(p).lane == "human"
+    assert (route(p).lane, route(p).abstained) == ("proof", True)
     d = route(p, thresholds=Thresholds(choice=0.5, yes=0.8, no=0.35))
     assert (d.lane, d.abstained) == ("test", False)
 
@@ -128,31 +162,28 @@ def test_route_records_what_replay_needs_to_recompute_the_decision():
     assert json.loads(json.dumps(p)) == p
 
 
-def test_md1_answers_with_per_question_local_fallback():
-    client = FakeClient({"lane": {"proof": 0.85, "test": 0.1, "human": 0.05},
-                         "work_type": spread("feature", 0.8, policy.LABEL_SETS["work_type"])})
-    stub = StubModel(probs())
+def test_md_answers_are_kept_in_shadow_and_never_set_the_lane():
+    """Microsoft-Decision acts on no lane until it clears a bar in shadow (gates/MISSION.md, phase 2): the local
+    model answers every question, and the service's reply is recorded beside it for the route line."""
+    md = {"lane": {"proof": 0.01, "test": 0.01, "human": 0.98},
+          "work_type": spread("feature", 0.8, policy.LABEL_SETS["work_type"])}
+    client = FakeClient(md)
+    stub = StubModel(probs(lane="test", money=0.05))
     d = policy.route(ITEM, ["Role:Sales Manager"], backend="md1", model=stub, client=client)
-    assert {n: a.backend for n, a in d.answers.items()} == {
-        "work_type": "md1", "lane": "md1", "needs_code_graph": "local", "touches_money_or_access": "local"}
-    assert d.backend == "mixed" and d.route_record()["backend"] == "mixed"
-    assert d.work_type == "feature" and len(stub.calls) == 1
-    assert "Role:Sales Manager" in client.states[0] and "Refund rounding" in client.states[0]
-    assert d.reasons[0] == "md1 gave no usable answer for needs_code_graph, touches_money_or_access; local answered"
+    assert (d.lane, d.work_type, d.backend) == ("test", "bug", "local") and len(stub.calls) == 1
+    assert {a.backend for a in d.answers.values()} == {"local"}
+    assert d.provenance["md"] == {"answers": {"work_type": md["work_type"], "lane": md["lane"],
+                                              "touches_money_or_access": None},
+                                  "confidence": {}, "model": "microsoft-decision-1.1", "error": None}
+    assert "Footer link points to the old wiki" in client.states[0] and "Role:Sales Manager" in client.states[0]
+    assert not any("md1" in r or "Decision" in r for r in d.reasons)  # reasons go on the issue
 
 
-def test_full_md1_answer_never_touches_the_local_model():
-    full = probs(wt="feature")
-    stub = StubModel(probs())
-    d = policy.route(ITEM, backend="auto", model=stub, client=FakeClient(full))
-    assert d.backend == "md1" and d.work_type == "feature" and stub.calls == []
-
-
-def test_md1_failure_falls_back_to_local_without_putting_its_error_in_the_reasons():
+def test_a_failed_md_call_is_recorded_in_shadow_and_kept_out_of_the_reasons():
     stub = StubModel(probs())
     d = policy.route(ITEM, backend="md1", model=stub, client=FakeClient({}, error="Md1Error: az exited 1 AADSTS700082"))
     assert d.backend == "local" and len(stub.calls) == 1
-    assert d.reasons[0] == "md1 unavailable; local model answered every question"  # reasons go on the issue
+    assert d.provenance["md"]["error"] == "Md1Error: az exited 1 AADSTS700082"
     assert not any("AADSTS" in r for r in d.reasons)
 
 
@@ -165,12 +196,12 @@ def test_auto_builds_the_client_from_the_environment(monkeypatch):
 
     monkeypatch.setattr(policy.Md1Client, "from_env", classmethod(fake_from_env))
     d = policy.route(ITEM, backend="auto", model=StubModel(probs()))
-    assert made and d.backend == "local" and d.reasons[0].startswith("md1 unavailable")
+    assert made and d.backend == "local" and d.provenance["md"]["error"] == "URLError: offline"
 
 
 def test_auto_without_an_endpoint_is_local_only():
     d = policy.route(ITEM, backend="auto", model=StubModel(probs()))
-    assert d.backend == "local" and not any(r.startswith("md1") for r in d.reasons)
+    assert d.backend == "local" and "md" not in d.provenance
 
 
 def test_md1_backend_without_configuration_raises():
@@ -202,10 +233,10 @@ def test_state_text():
 
 
 def test_questions_match_the_design():
+    """needs_code_graph left the routing questions in phase 2: impact text is always attached."""
     assert [(q.name, q.type, q.labels) for q in policy.QUESTIONS] == [
         ("work_type", "choice", ["feature", "bug", "incident", "question", "chore"]),
         ("lane", "choice", ["proof", "test", "human"]),
-        ("needs_code_graph", "noul", ["no", "yes"]),
         ("touches_money_or_access", "noul", ["no", "yes"]),
     ]
     assert all(q.instructions and all(q.criteria.values()) for q in policy.QUESTIONS)
@@ -237,11 +268,10 @@ def test_load_examples_accepts_the_documented_shapes(tmp_path):
         {"title": "t3", "labels": {"lane": "human", "work_type": None}},
     ])
     a, b, c = policy.load_examples(path)
-    assert a["targets"] == {"work_type": "bug", "lane": "test", "needs_code_graph": "no",
-                            "touches_money_or_access": "yes"}
+    assert a["targets"] == {"work_type": "bug", "lane": "test", "touches_money_or_access": "yes"}
     assert (a["labels"], a["concepts"]) == (["bug"], ["DocType:Item"])
     assert (b["title"], b["body"], b["labels"]) == ("t2", "b2", ["ui"])
-    assert b["targets"] == {"work_type": "feature", "needs_code_graph": "yes", "touches_money_or_access": "no"}
+    assert b["targets"] == {"work_type": "feature", "touches_money_or_access": "no"}  # a dropped question is skipped
     assert (c["targets"], c["labels"], c["id"]) == ({"lane": "human"}, [], "line-3")
 
 
