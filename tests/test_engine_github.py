@@ -143,11 +143,49 @@ def test_pr_checks_wait_polls_until_every_check_has_a_conclusion(fake_gh, monkey
 
 
 def test_pr_checks_wait_reports_a_failed_check_once_all_have_concluded(fake_gh, monkeypatch):
-    failed = {"name": "Server", "status": "COMPLETED", "conclusion": "FAILURE"}
-    passed = {"name": "Frappe Linter", "status": "COMPLETED", "conclusion": "SUCCESS"}
+    failed = {"__typename": "CheckRun", "name": "Server", "status": "COMPLETED", "conclusion": "FAILURE"}
+    passed = {"__typename": "CheckRun", "name": "Frappe Linter", "status": "COMPLETED", "conclusion": "SUCCESS"}
     fake_gh(rollup(failed, passed))
     monkeypatch.setattr(github, "sleep", lambda s: pytest.fail("should not poll again"))
     assert GitHub(REPO).pr_checks_wait("3", timeout_s=600, poll_s=15) == (False, [failed, passed])
+
+
+def test_pr_checks_wait_never_reads_factory_statuses_as_green_ci(fake_gh, monkeypatch):
+    """The factory's own statuses (ontofactory/log/<item>, ontofactory/check) and the mission gate's anchor
+    (mission-gate/red) are records, not CI: alone they keep the wait going until it times out as not
+    passed, and a failing one fails nothing."""
+    log = {"__typename": "StatusContext", "context": "ontofactory/log/LFS-1", "state": "SUCCESS"}
+    red = {"__typename": "StatusContext", "context": "mission-gate/red", "state": "SUCCESS"}
+    fake_gh(rollup(log, red), rollup(log, red))
+    clock = iter([0, 10, 700])
+    monkeypatch.setattr(github, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(github, "sleep", lambda s: None)
+    assert GitHub(REPO).pr_checks_wait("3", timeout_s=600, poll_s=15) == (False, [])
+
+    check = {"__typename": "StatusContext", "context": "ontofactory/check", "state": "FAILURE"}
+    server = {"__typename": "CheckRun", "name": "Server", "status": "COMPLETED", "conclusion": "SUCCESS"}
+    fake_gh(rollup(log, check, server))
+    monkeypatch.setattr(github, "monotonic", lambda: 0)
+    assert GitHub(REPO).pr_checks_wait("3", timeout_s=600, poll_s=15) == (True, [server])
+
+
+def test_pr_checks_wait_waits_for_an_actions_check_run(fake_gh, monkeypatch):
+    """A green commit status alone is not CI that ran: the wait goes on until an Actions check run exists."""
+    green = {"__typename": "StatusContext", "context": "factory-verify", "state": "SUCCESS"}
+    server = {"__typename": "CheckRun", "name": "Server", "status": "COMPLETED", "conclusion": "SUCCESS"}
+    fake_gh(rollup(green), rollup(green, server))
+    sleeps = []
+    monkeypatch.setattr(github, "sleep", sleeps.append)
+    assert GitHub(REPO).pr_checks_wait("3", timeout_s=600, poll_s=15) == (True, [green, server])
+    assert sleeps == [15]
+
+
+def test_status_posts_a_commit_status_through_the_rest_api(fake_gh):
+    fake = fake_gh(ok("{}"))
+    sha, digest = "a" * 40, "b" * 64
+    GitHub(REPO).status(sha, "ontofactory/log/LFS-1", digest)
+    assert fake.calls == [["gh", "api", "--method", "POST", f"repos/{REPO}/statuses/{sha}", "-f", "state=success",
+                           "-f", "context=ontofactory/log/LFS-1", "-f", f"description={digest}"]]
 
 
 def test_pr_checks_wait_times_out_on_pending_checks(fake_gh, monkeypatch):

@@ -12,7 +12,9 @@ Hardening (security review, 2026-11-26):
 - The agent's environment drops the factory's credentials (engine.claude.agent_env).
 
 Output is JSON lines: the last "assistant.message" carries the text, "result" carries exitCode,
-sessionId and premiumRequests, and "session.usage_checkpoint" carries token counts.
+sessionId and premiumRequests, "session.usage_checkpoint" carries token counts and
+"session.start" the CLI version. The raw stream is kept on the result (events), also the part that
+arrived before a timeout, so the factory log can store it beside the counts read from it.
 """
 
 from __future__ import annotations
@@ -54,8 +56,8 @@ def resolve_command(command: str) -> str:
 
 
 def parse_events(lines: Sequence[str]) -> EngineResult:
-    """Parse Copilot CLI JSON lines into an EngineResult with its premium requests and model."""
-    text, session_id, model, usage, premium, exit_code = "", None, None, {}, None, None
+    """Parse Copilot CLI JSON lines into an EngineResult with its premium requests, model and CLI version."""
+    text, session_id, model, usage, premium, exit_code, cli = "", None, None, {}, None, None, None
     for line in lines:
         try:
             event = json.loads(line)
@@ -64,6 +66,7 @@ def parse_events(lines: Sequence[str]) -> EngineResult:
         kind, data = event.get("type"), event.get("data") or {}
         if kind == "session.start":
             session_id = data.get("sessionId") or session_id
+            cli = data.get("copilotVersion") or cli
         elif kind == "assistant.message" and isinstance(data.get("content"), str):
             text = data["content"]
         elif kind == "session.usage_checkpoint":
@@ -76,7 +79,7 @@ def parse_events(lines: Sequence[str]) -> EngineResult:
             premium = (event.get("usage") or {}).get("premiumRequests")
     ok = exit_code == 0
     return EngineResult(text, usage, None, 0.0, session_id, ok, None if ok else f"copilot exit code {exit_code}",
-                        premium, model)
+                        premium, model, cli)
 
 
 class CopilotEngine:
@@ -119,14 +122,16 @@ class CopilotEngine:
         try:
             proc = subprocess.run(argv, cwd=cwd, capture_output=True, encoding="utf-8", errors="replace",
                                   timeout=limit, env=agent_env(os.environ))
-        except subprocess.TimeoutExpired:
-            return EngineResult("", {}, None, time.monotonic() - start, None, False, f"timed out after {limit}s")
+        except subprocess.TimeoutExpired as exc:  # a failed call; the events that arrived are kept, not counted
+            partial = exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else exc.stdout
+            return EngineResult("", {}, None, time.monotonic() - start, None, False, f"timed out after {limit}s",
+                                events=partial or None)
         except OSError as exc:
             return EngineResult("", {}, None, time.monotonic() - start, None, False, f"could not start copilot: {exc}")
         finally:
             prompt_file.unlink(missing_ok=True)
         result = parse_events(proc.stdout.splitlines())
-        result.duration_s = time.monotonic() - start
+        result.duration_s, result.events = time.monotonic() - start, proc.stdout
         if proc.returncode != 0 and result.ok:
             result.ok, result.error = False, f"copilot process exit code {proc.returncode}"
         if not result.ok and proc.stderr.strip():

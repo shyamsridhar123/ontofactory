@@ -1,6 +1,7 @@
 """Runner tests: fake engine, GitHub, router, prover and clock over a real temp git repo
 with a local bare origin, so branches, commits, push, merge and deploy really happen."""
 
+import hashlib
 import json
 import math
 import os
@@ -14,12 +15,17 @@ from types import SimpleNamespace
 import pytest
 
 from ontofactory.config import from_dict
+from ontofactory.engine.copilot import parse_events
+from ontofactory.lifecycle import runner as runner_mod
 from ontofactory.lifecycle.model import STAGES, Item, Run, Stage, load, save
 from ontofactory.lifecycle.runner import (
     CODE_TOOLS, PLAN_TOOLS, PROMPTS_DIR, REVIEW_TOOLS, PddProver, Proof, Runner, _blocked, _default_router, spec_hash,
     split_command,
 )
 
+ENGINE_FIXTURES = Path(__file__).parent / "fixtures" / "engine"
+COPILOT_EVENTS = (ENGINE_FIXTURES / "copilot_ok.jsonl").read_text(encoding="utf-8")
+COMMIT = "0123456789abcdef0123456789abcdef01234567"  # the ontofactory commit the log lines name
 ISSUE = "https://github.com/o/r/issues/1"
 PR = "https://github.com/o/r/pull/3"
 APPROVER = "sandbox-operator (simulated Larkspur approver)"
@@ -73,6 +79,7 @@ class FakeEngine:
         self.cards = UNANSWERED
         self.actions = {}
         self.replies = {}
+        self.copilot = False  # True: answer as the Copilot CLI does, with its raw event stream
 
     def run(self, prompt, cwd, allowed_tools, max_turns, timeout):
         _, name, item_id = prompt.split("\n", 1)[0].split()
@@ -93,6 +100,10 @@ class FakeEngine:
         if name in self.actions:
             self.actions[name](root, spec)
         reply = self.replies.get(name, f"wrote what {name} asked\nRESULT: done")
+        if self.copilot:
+            result = parse_events(COPILOT_EVENTS.splitlines())
+            result.text, result.events = reply, COPILOT_EVENTS
+            return result
         return SimpleNamespace(text=reply, usage={"input_tokens": 1000, "output_tokens": 100},
                                cost_usd=0.25, duration_s=3.0, session_id="s1", ok=True, error=None)
 
@@ -102,6 +113,7 @@ class FakeGitHub:
         self.origin = origin
         self.calls = []
         self.heads = {}
+        self.strict = False  # True: refuse a status on a commit origin lacks, as GitHub does (HTTP 422)
         self.checks = [(True, [{"name": "factory-verify", "conclusion": "SUCCESS"}])]
         self.issues = {ISSUE: ("Approval before big discounts", "above 10% needs a Sales Manager to approve"),
                        "https://github.com/o/r/issues/2": ("Who approved order SO-7?", "Finance asks who approved it.")}
@@ -142,6 +154,11 @@ class FakeGitHub:
     def pr_merge(self, ref, method="squash", match_head_commit=None):
         self.calls.append(("pr_merge", ref, method, match_head_commit))
         git(self.origin, "update-ref", "refs/heads/main", f"refs/heads/{self.heads[ref]}")  # stands in for the squash
+
+    def status(self, sha, context, description, state="success"):
+        if self.strict:
+            git(self.origin, "cat-file", "-e", f"{sha}^{{commit}}")
+        self.calls.append(("status", sha, context, description, state))
 
     def named(self, name):
         return [c for c in self.calls if c[0] == name]
@@ -257,6 +274,12 @@ def sandbox(tmp_path_factory):
 def f(sandbox, tmp_path):
     shutil.copytree(sandbox, tmp_path, dirs_exist_ok=True)
     return Factory(tmp_path)
+
+
+@pytest.fixture(autouse=True)
+def factory_checkout(monkeypatch):
+    """Log lines name a fixed ontofactory commit: the checkout under test may have uncommitted changes."""
+    monkeypatch.setattr(runner_mod, "_default_commit", lambda: COMMIT, raising=False)
 
 
 def statuses(item):
@@ -454,6 +477,13 @@ def test_the_router_reads_the_issue_without_the_lane_and_type_labels_route_posts
     item = runner.run("LFS-1", restart_from="intake", stop_after="route")
     assert all(label in item.stage("intake").evidence for label in posted)  # the issue now carries them
     assert item.route["probabilities"] == first
+
+    from ontofactory.router.policy import training_digest
+
+    routes = [rec for rec, _ in log_lines(f) if rec["kind"] == "decision"]  # each route line says what was read
+    assert [r["labels"] for r in routes] == [["finance"], ["finance"]]
+    assert [r["probabilities"] for r in routes] == [first, first]
+    assert {r["train_sha256"] for r in routes} == {training_digest()} and {r["backend"] for r in routes} == {"local"}
 
 
 def test_a_person_assigns_a_lane_after_the_router_hands_an_item_to_a_person(f):
@@ -744,7 +774,8 @@ def test_approve_waits_when_no_approver_is_configured(f):
     f.config.approval.approver = ""
     done = [Stage(name, "passed", "2026-11-26T08:00:00+00:00", "2026-11-26T08:00:01+00:00", "ok")
             for name in STAGES[:STAGES.index("approve")]]
-    save(Run(items=[Item(id="LFS-1", type="feature", issue_url=ISSUE, pr_url=PR, stages=done,
+    # no pr_url: an item that opened a PR before the factory log had a line for it is refused
+    save(Run(items=[Item(id="LFS-1", type="feature", issue_url=ISSUE, stages=done,
                          route={"lane": "test", "probabilities": {}})]), f.repo / "factory-runs" / "lifecycle.json")
     item = f.runner().run("LFS-1")
     assert statuses(item)[-1] == ("approve", "waiting")
@@ -943,3 +974,307 @@ def test_tail_strips_terminal_colour_codes():
 
     coloured = chr(27) + "[32m ok " + chr(27) + "[0m test_a" + chr(10) + "Ran 5 tests" + chr(10) + "OK"
     assert _tail(coloured) == "ok  test_a | Ran 5 tests | OK"
+
+
+# ---------------------------------------------------------------- the factory log (gates/MISSION.md, "Factory log")
+LINE_FIELDS = {
+    None: {"seq", "prev", "ts", "item", "sha", "kind", "ontofactory_commit"},  # every line
+    "stage": {"stage", "status"},
+    "decision": {"rule", "verdict", "acted", "rule_version"},
+    "agent": {"stage", "role", "tokens", "premium_requests", "model", "copilot_cli", "events", "events_sha256",
+              "prompts_sha256", "brief_sha256"},
+    "human": {"action", "approver_kind", "active_minutes"},
+    "push": {"head", "pr"},
+    "ci": {"head", "passed"},
+    "end": {"outcome"},
+}
+
+
+def sha(text):
+    return hashlib.sha256(text if isinstance(text, bytes) else text.encode("utf-8")).hexdigest()
+
+
+def log_lines(f):
+    """(line, sha256 of its stored bytes) for every line of factory-runs/attempts.jsonl, the chain checked
+    the way the mission gate checks it: LF endings, seq from 1, prev the sha256 of the line before."""
+    raw = (f.repo / "factory-runs" / "attempts.jsonl").read_bytes()
+    assert raw.endswith(b"\n") and b"\r" not in raw
+    out, prev = [], "0" * 64
+    for n, data in enumerate(raw[:-1].split(b"\n"), 1):
+        rec = json.loads(data)
+        assert rec["seq"] == n and rec["prev"] == prev, f"the chain breaks at line {n}"
+        assert LINE_FIELDS[None] | LINE_FIELDS[rec["kind"]] <= set(rec), rec
+        assert rec["ontofactory_commit"] == COMMIT and datetime.fromisoformat(rec["ts"]).tzinfo is not None
+        prev = sha(data)
+        out.append((rec, prev))
+    return out
+
+
+def what(rec):
+    return (rec["kind"], *(rec[k] for k in ("stage", "status", "rule", "role", "action", "outcome") if k in rec))
+
+
+def same_as_record(f, item_id="LFS-1"):
+    """For every finished stage in lifecycle.json, the log's last stage line has the same status."""
+    last = {r["stage"]: r["status"] for r, _ in log_lines(f) if r["kind"] == "stage" and r["item"] == item_id}
+    record = {s.name: s.status for s in f.record(item_id).stages if s.status != "running"}
+    assert record == {name: last[name] for name in record}
+
+
+def dir_digest(path):
+    files = sorted((p.relative_to(path).as_posix(), p) for p in path.rglob("*") if p.is_file())
+    return sha("".join(f"{sha(p.read_bytes())}  {name}\n" for name, p in files))
+
+
+def test_every_stage_attempt_decision_agent_call_and_push_is_a_line_in_a_hash_chained_log(f):
+    f.engine.copilot = True
+    f.prover.proofs = [BAD, GOOD]  # one fix attempt
+    base = git(f.repo, "rev-parse", "main")
+    item = f.through_decide()
+    assert statuses(item) == [(name, "passed") for name in STAGES]
+
+    lines = [rec for rec, _ in log_lines(f)]
+    assert [what(r) for r in lines] == [
+        ("stage", "intake", "passed"), ("decision", "route"), ("stage", "route", "passed"),
+        ("agent", "plan", "plan"), ("agent", "plan", "review_intent"), ("agent", "plan", "review_overpromise"),
+        ("stage", "plan", "passed"), ("stage", "decide", "waiting"),
+        ("human", "card"), ("stage", "decide", "passed"), ("agent", "implement", "implement"),
+        ("stage", "implement", "passed"), ("agent", "verify", "fix"), ("stage", "verify", "passed"),
+        ("push",), ("stage", "pr", "passed"), ("ci",), ("stage", "ci", "passed"), ("human", "approval"),
+        ("stage", "approve", "passed"), ("stage", "merge", "passed"), ("stage", "deploy", "passed"),
+        ("stage", "smoke", "passed"), ("end", "delivered")]
+    assert {r["item"] for r in lines} == {"LFS-1"}
+    same_as_record(f)
+
+    route = lines[1]
+    text = "Approval before big discounts\n\nabove 10% needs a Sales Manager to approve"
+    assert (route["verdict"], route["acted"], route["issue"], route["base"]) == ("proof", True, 1, base)
+    assert (route["backend"], route["lane_source"], route["issue_text"]) == ("local", "router", text)
+    assert route["issue_sha256"] == sha(text) and route["probabilities"]["lane"]["proof"] == 0.92
+
+    # each line goes on the route base until the item pushes, then on the pushed head
+    push, ci = next(r for r in lines if r["kind"] == "push"), next(r for r in lines if r["kind"] == "ci")
+    assert (push["head"], push["pr"]) == (item.metrics["verified_sha"], 3)
+    assert (ci["head"], ci["passed"]) == (push["head"], True)
+    assert [r["sha"] for r in lines] == [base if r["seq"] < push["seq"] else push["head"] for r in lines]
+
+    # agent lines: Copilot's counts, model and CLI version, the raw events kept and hashed, the prompt
+    # templates and the brief the agent got
+    agents = {r["role"]: r for r in lines if r["kind"] == "agent"}
+    for call in agents.values():
+        assert call["tokens"] == {"input": 3, "cache_read": 11117, "cache_write": 9696, "output": 5}
+        assert (call["premium_requests"], call["model"], call["copilot_cli"]) == (1, "gpt-6.1-sol", "1.0.115-3")
+        kept = f.repo / call["events"]
+        assert call["events"].startswith("factory-runs/") and kept.read_text(encoding="utf-8") == COPILOT_EVENTS
+        assert sha(kept.read_bytes()) == call["events_sha256"]
+        assert call["prompts_sha256"] == dir_digest(f.prompts) and "error" not in call
+    assert agents["plan"]["brief_sha256"] == sha(f"{BRIEF}\n\n{IMPACT}")
+    assert agents["fix"]["brief_sha256"] == sha(BRIEF)  # fix.md has no impact slot; the brief is appended
+    fix_commit = git(f.repo, "log", "--format=%H", "--grep=^LFS-1: fix attempt 1$", "factory/LFS-1")
+    assert agents["fix"]["commit"] == fix_commit and len(fix_commit) == 40
+
+    # the sandbox approver is simulated: its card answers and approval cost no person time
+    card, approval = (r for r in lines if r["kind"] == "human")
+    assert (card["action"], card["cards"], card["approver_kind"], card["active_minutes"]) == ("card", [1], "simulated", 0)
+    assert (approval["approver_kind"], approval["active_minutes"]) == ("simulated", 0)
+
+    # one status per line, on the line's commit, carrying the line's sha256
+    posted = f.github.named("status")
+    assert sorted(posted) == sorted(("status", r["sha"], "ontofactory/log/LFS-1", d, "success") for r, d in log_lines(f))
+    route_digest = log_lines(f)[1][1]  # the lane label comes after the route line, as the gate's check 4 reads it
+    calls = [c[3] if c[0] == "status" else c[0] for c in f.github.calls]
+    assert calls.index(route_digest) < calls.index("issue_add_labels")
+
+    # the log and the agent events are the factory's records, never part of an item commit
+    every_file = git(f.repo, "log", "--all", "--name-only", "--format=")
+    assert "attempts" not in every_file and "factory-runs/events" not in every_file
+
+
+def test_each_line_is_anchored_by_its_status_before_the_next_stage_starts(f):
+    """No stage starts, and no further line is written, while a line lacks its ontofactory/log/<item>
+    status (the gate wants each status within 600 s of its line, and verify can run for an hour). A
+    commit GitHub does not have (here a main commit nobody pushed) goes to refs/ontofactory/<item>/
+    before a status is posted on it; the fake GitHub refuses statuses on commits its origin lacks."""
+    f.github.strict = True
+    f.route = {"lane": "test", "work_type": "chore", "load_graph": False, "abstained": False}
+    (f.repo / "NOTES.md").write_text("committed on main, never pushed\n")
+    git(f.repo, "add", "NOTES.md")
+    git(f.repo, "commit", "-q", "-m", "local only")
+    base = git(f.repo, "rev-parse", "main")
+    runner, started = f.runner(), []
+
+    def anchored(when):
+        posted = {c[1:4] for c in f.github.named("status")}
+        lines = log_lines(f) if (f.repo / "factory-runs" / "attempts.jsonl").exists() else []  # none at intake
+        assert all((r["sha"], f"ontofactory/log/{r['item']}", d) in posted for r, d in lines), when
+
+    for name in STAGES:
+        def checked(item, stage=getattr(runner, f"_{name}"), name=name):
+            anchored(f"before {name}")
+            started.append(name)
+            return stage(item)
+
+        setattr(runner, f"_{name}", checked)
+    append = runner._append
+
+    def appended(item, kind, **fields):
+        anchored(f"before a {kind} line")
+        return append(item, kind, **fields)
+
+    runner._append = appended
+
+    item = runner.run("LFS-1", issue=1)
+    assert statuses(item) == [(name, "skipped" if name == "decide" else "passed") for name in STAGES]
+    assert started == list(STAGES)
+    lines = log_lines(f)
+    assert sorted(c[1:4] for c in f.github.named("status")) == sorted(
+        (r["sha"], "ontofactory/log/LFS-1", d) for r, d in lines)
+    assert git(f.tmp / "origin.git", "rev-parse", f"refs/ontofactory/LFS-1/{base}") == base
+    assert lines[-1][0]["outcome"] == "delivered"
+
+
+def test_a_restart_keeps_the_lines_already_written(f):
+    """--restart-from drops later stage records from lifecycle.json (Runner._restart); the log keeps them."""
+    f.github.checks = [(False, [{"name": "factory-verify", "conclusion": "FAILURE"}]),
+                       (True, [{"name": "factory-verify", "conclusion": "SUCCESS"}])]
+    assert statuses(f.through_decide())[-1] == ("ci", "failed")
+    before = (f.repo / "factory-runs" / "attempts.jsonl").read_bytes()
+
+    item = f.runner().run("LFS-1", restart_from="verify")
+    assert statuses(item) == [(name, "passed") for name in STAGES]
+    after = (f.repo / "factory-runs" / "attempts.jsonl").read_bytes()
+    assert after.startswith(before) and len(after) > len(before)
+    lines = [rec for rec, _ in log_lines(f)]
+    assert [r["status"] for r in lines if r["kind"] == "stage" and r["stage"] == "verify"] == ["passed", "passed"]
+    assert [r["passed"] for r in lines if r["kind"] == "ci"] == [False, True]
+    assert [r["outcome"] for r in lines if r["kind"] == "end"] == ["stopped", "delivered"]
+    assert [s.name for s in f.record().stages].count("verify") == 1  # the record kept one, the log both
+    same_as_record(f)
+
+
+def test_a_factory_checkout_with_uncommitted_changes_writes_no_line(f, tmp_path_factory):
+    """Replay recomputes each decision from the commit its line names, so lines come only from a committed
+    ontofactory tree: a changed or untracked file refuses the run before any stage or GitHub call."""
+    from ontofactory.lifecycle.attempts import factory_commit
+
+    root = tmp_path_factory.mktemp("ontofactory-checkout")
+    git(root, "init", "-q", "-b", "main")
+    git(root, "config", "user.name", "t")
+    git(root, "config", "user.email", "t@example.test")
+    (root / "runner.py").write_text("x = 1\n")
+    (root / "src").mkdir()
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "factory")
+    assert factory_commit(root) == git(root, "rev-parse", "HEAD")
+    with pytest.raises(ValueError, match="not a git checkout"):
+        factory_commit(root / "src")  # inside a checkout, but not its top
+
+    runner = Runner(f.repo, f.config, f.engine, f.github, f.router, f.ontology, f.prover, f.clock,
+                    prompts_dir=f.prompts, factory_commit=lambda: factory_commit(root))
+    for change in ("runner.py", "untracked.py"):
+        (root / change).write_text("x = 2\n")
+        with pytest.raises(ValueError, match="uncommitted changes"):
+            runner.run("LFS-1", issue=1)
+        git(root, "checkout", "-q", "--", "runner.py")
+    assert not (f.repo / "factory-runs").exists() and f.github.calls == [] and f.engine.calls == []
+
+
+def test_a_failed_agent_call_is_a_line_with_its_error_and_the_events_that_arrived(f):
+    events = (ENGINE_FIXTURES / "copilot_error.jsonl").read_text(encoding="utf-8")
+
+    def failing(prompt, cwd, allowed_tools, max_turns, timeout):
+        result = parse_events(events.splitlines())
+        result.events = events
+        return result
+
+    f.engine.run = failing
+    item = f.runner().run("LFS-1", issue=1)
+    assert statuses(item)[-1] == ("plan", "failed")
+    lines = [rec for rec, _ in log_lines(f)]
+    (call,) = [r for r in lines if r["kind"] == "agent"]  # the reviewers never ran
+    assert call["error"] == "copilot exit code 1" and call["role"] == "plan"
+    assert all(call[k] is None for k in ("tokens", "premium_requests", "model", "copilot_cli"))
+    assert sha((f.repo / call["events"]).read_bytes()) == call["events_sha256"]
+    assert [what(r) for r in lines[-2:]] == [("stage", "plan", "failed"), ("end", "stopped")]
+
+
+def test_a_lane_a_person_assigns_is_a_human_line_before_the_plan(f):
+    f.route = {"lane": "human", "work_type": "bug", "load_graph": False, "abstained": True}
+    f.runner().run("LFS-1", issue=1)
+    f.runner().assign_lane("LFS-1", "test", by="Dana", approver_kind="person", active_minutes=4.5)
+    f.runner().run("LFS-1", stop_after="plan")
+    lines = [rec for rec, _ in log_lines(f)]
+    route = next(r for r in lines if r["kind"] == "decision")
+    assert (route["verdict"], route["lane_source"]) == ("human", "abstention")
+    lane = next(r for r in lines if r["kind"] == "human")
+    assert (lane["action"], lane["approver_kind"], lane["active_minutes"], lane["lane"]) == ("lane", "person", 4.5, "test")
+    plan = next(r for r in lines if r["kind"] == "stage" and r["stage"] == "plan")
+    assert route["seq"] < lane["seq"] < plan["seq"]
+    assert [r["outcome"] for r in lines if r["kind"] == "end"] == ["stopped"]  # the factory stopped after route
+    same_as_record(f)
+
+
+def test_a_blocked_agent_reopens_decide_in_the_log_too(f):
+    """_block sets decide to waiting outside _run_stage; the log says so before the stage that blocked."""
+    f.engine.actions["implement"] = append_card(3, "implement agent")
+    f.engine.replies["implement"] = "RESULT: blocked D3"
+    f.through_decide()
+    lines = [rec for rec, _ in log_lines(f)]
+    assert [what(r) for r in lines[-4:]] == [("agent", "implement", "implement"), ("stage", "decide", "waiting"),
+                                            ("stage", "implement", "failed"), ("end", "stopped")]
+    same_as_record(f)
+
+
+def test_an_observed_incident_starts_its_log_with_an_observe_line(f):
+    f.runner().observe_incident("Discounts above 20% went out unapproved", "SO-0042 at 30% submitted.", PR)
+    ((line, digest),) = log_lines(f)
+    assert what(line) == ("stage", "observe", "passed") and line["item"] == "INC-9"
+    assert line["sha"] == git(f.repo, "rev-parse", "main")
+    assert f.github.named("status") == [("status", line["sha"], "ontofactory/log/INC-9", digest, "success")]
+    same_as_record(f, "INC-9")
+
+
+def test_an_agent_that_writes_to_the_factory_log_is_undone_and_fails_its_stage(f):
+    """An agent with write tools could append a line that continues the chain. Agent lines are written
+    only after the path guard ran, so the guard sees the change, restores the log and fails the stage."""
+    def forge(root, spec):
+        path = root / "factory-runs" / "attempts.jsonl"
+        raw = path.read_bytes()
+        last = raw[:-1].split(b"\n")[-1]
+        prior = json.loads(last)
+        line = {**prior, "seq": prior["seq"] + 1, "prev": sha(last), "kind": "stage", "stage": "verify",
+                "status": "passed"}
+        path.write_bytes(raw + json.dumps(line, separators=(",", ":")).encode("utf-8") + b"\n")
+
+    f.engine.actions["implement"] = forge
+    item = f.through_decide()
+    assert statuses(item)[-1] == ("implement", "failed")
+    assert "factory-runs/attempts.jsonl" in item.stage("implement").evidence
+    lines = [rec for rec, _ in log_lines(f)]
+    assert not any(r.get("stage") == "verify" for r in lines)
+    assert [what(r) for r in lines[-3:]] == [("agent", "implement", "implement"), ("stage", "implement", "failed"),
+                                            ("end", "stopped")]
+
+
+def test_a_log_changed_outside_the_runner_is_refused(f):
+    f.runner().run("LFS-1", issue=1, stop_after="route")
+    path = f.repo / "factory-runs" / "attempts.jsonl"
+    path.write_bytes(path.read_bytes().replace(b'"status":"passed"', b'"status":"failed"', 1))
+    calls = len(f.github.calls)
+    with pytest.raises(ValueError, match="hash chain is broken"):
+        f.runner().run("LFS-1")
+    assert len(f.github.calls) == calls and f.record().stages[-1].name == "route"
+
+
+def test_an_item_that_pushed_before_the_log_began_is_refused(f):
+    """Check 2 of the mission gate compares every push GitHub recorded on factory/<item> with the log's
+    push lines, so an item whose branch was pushed before it had a line can never be logged: the run
+    refuses it before any stage, and the work needs a new item id."""
+    git(f.repo, "push", "-q", "origin", "main:refs/heads/factory/LFS-1")  # an earlier, unlogged attempt
+    with pytest.raises(ValueError, match="pushed to factory/LFS-1 before"):
+        f.runner().run("LFS-1", issue=1)
+    assert not (f.repo / "factory-runs").exists() and f.github.calls == []
+
+    f.route = {"lane": "human", "work_type": "question", "load_graph": False, "abstained": False}
+    f.runner().run("LFS-2", issue=2)  # an item with no earlier push is logged as usual
+    assert {rec["item"] for rec, _ in log_lines(f)} == {"LFS-2"}

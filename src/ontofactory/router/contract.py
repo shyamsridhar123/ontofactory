@@ -89,6 +89,7 @@ class RoutingDecision:
     load_graph: bool
     abstained: bool
     reasons: list[str] = field(default_factory=list)
+    provenance: dict = field(default_factory=dict)  # what replay needs to recompute it (policy.route fills it)
 
     @property
     def backend(self) -> str:

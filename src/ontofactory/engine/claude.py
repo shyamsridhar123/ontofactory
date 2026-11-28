@@ -37,6 +37,8 @@ class EngineResult:
     error: str | None = None
     premium_requests: float | None = None  # Copilot reports these; Claude reports cost_usd instead
     model: str | None = None
+    copilot_cli: str | None = None  # the Copilot CLI version its session.start event names
+    events: str | None = None  # Copilot's raw JSON event stream as it arrived, kept by the factory log
 
 
 class _KeepUnknown(dict):

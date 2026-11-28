@@ -353,6 +353,7 @@ class FakeEngine:
 class FakeGitHub:
     def __init__(self):
         self.calls = []
+        self.statuses = []
 
     def issue_view(self, ref):
         return {"title": "Approval before big discounts", "body": "Above 10% needs a Sales Manager.", "url": ref,
@@ -363,6 +364,9 @@ class FakeGitHub:
 
     def issue_add_labels(self, ref, labels):
         self.calls.append(("labels", ref, list(labels)))
+
+    def status(self, sha, context, description, state="success"):
+        self.statuses.append((sha, context, description, state))
 
 
 def decision(lane: str) -> RoutingDecision:
@@ -397,7 +401,11 @@ def factory(tmp_path, monkeypatch):
     (repo / "README.md").write_text("sandbox\n")
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "init")
+    git(tmp_path, "init", "-q", "--bare", "-b", "main", "origin.git")  # GitHub has main: log statuses go on it
+    git(repo, "remote", "add", "origin", "../origin.git")
+    git(repo, "push", "-q", "-u", "origin", "main")
     engine, github, state = FakeEngine(), FakeGitHub(), {"lane": "proof"}
+    monkeypatch.setattr(runner_mod, "_default_commit", lambda: "0" * 40, raising=False)  # the checkout may be dirty
     monkeypatch.setattr(runner_mod, "_default_engine", lambda config: engine)
     monkeypatch.setattr(runner_mod, "_default_github", lambda config: github)
     monkeypatch.setattr(runner_mod, "_default_router", lambda config: lambda wi, onto: decision(state["lane"]))

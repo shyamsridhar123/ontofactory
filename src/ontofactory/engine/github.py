@@ -14,6 +14,9 @@ ISSUE_FIELDS = "number,title,body,labels,state,url,createdAt"
 PR_FIELDS = "state,mergedAt,statusCheckRollup,body,url,number"
 PASSED = {"SUCCESS", "NEUTRAL", "SKIPPED"}
 PENDING = {"", "PENDING", "EXPECTED"}  # CheckRun with no conclusion yet, or StatusContext still waiting
+# commit statuses the factory and the mission gate post as records (the factory log, check verdicts,
+# the gate's anchor): never CI, so pr_checks_wait leaves them out
+RECORD_CONTEXTS = ("ontofactory/", "mission-gate/")
 MERGE_METHODS = ("merge", "squash", "rebase")
 GH_TIMEOUT_S = 300
 
@@ -53,18 +56,26 @@ class GitHub:
         return json.loads(self._gh("pr", "view", str(ref), "--json", PR_FIELDS))
 
     def pr_checks_wait(self, ref: str | int, timeout_s: float = 1800, poll_s: float = 30) -> tuple[bool, list]:
-        """Poll pr_view until every check has a conclusion, or until timeout_s passes.
+        """Poll pr_view until an Actions check run exists and every check has a conclusion, or until
+        timeout_s passes. Returns (passed, the checks without RECORD_CONTEXTS statuses).
 
-        A PR with no checks yet keeps polling and times out as not passed: CI that has not
-        registered must never read as green.
+        A PR with no check run yet keeps polling and times out as not passed: CI that has not
+        registered must never read as green, and neither may a status the factory posted itself.
         """
         deadline = monotonic() + timeout_s
         while True:
-            checks = self.pr_view(ref).get("statusCheckRollup") or []
-            done = bool(checks) and not any(_outcome(c) in PENDING for c in checks)
+            checks = [c for c in self.pr_view(ref).get("statusCheckRollup") or []
+                      if not str(c.get("context") or "").startswith(RECORD_CONTEXTS)]
+            ran = any(c.get("__typename") == "CheckRun" for c in checks)
+            done = ran and not any(_outcome(c) in PENDING for c in checks)
             if done or monotonic() >= deadline:
                 return done and all(_outcome(c) in PASSED for c in checks), checks
             sleep(poll_s)
+
+    def status(self, sha: str, context: str, description: str, state: str = "success") -> None:
+        """Post a commit status on sha. GitHub keeps every status and has no endpoint to delete one."""
+        self._gh("api", "--method", "POST", f"repos/{self.repo}/statuses/{sha}", "-f", f"state={state}",
+                 "-f", f"context={context}", "-f", f"description={description}")
 
     def pr_comment(self, ref: str | int, body: str) -> str:
         return _last_line(self._gh("pr", "comment", str(ref), body=body))
@@ -89,7 +100,8 @@ class GitHub:
 
     def _gh(self, *args: str, body: str | None = None) -> str:
         with _body_file(body) as path:
-            argv = [self.gh, *args, "--repo", self.repo, *(["--body-file", path] if path else [])]
+            scope = [] if args[0] == "api" else ["--repo", self.repo]  # gh api names the repo in its endpoint
+            argv = [self.gh, *args, *scope, *(["--body-file", path] if path else [])]
             entry = {"argv": ["<body>" if a == path else a for a in argv], "returncode": None}
             self.calls.append(entry)
             shown = " ".join(entry["argv"])

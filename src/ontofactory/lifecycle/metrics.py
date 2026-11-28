@@ -15,19 +15,23 @@ from .model import Item, Run
 RECEIPT_KEYS = ("proved", "checked", "trusted", "uncovered")
 
 
+def failed_call(result: object) -> bool:
+    """A timeout, a start failure or an error before any usage was reported: not ok and no usage."""
+    return not getattr(result, "ok", True) and not result.usage
+
+
 def add_engine_result(metrics: dict, result: object) -> None:
     """Add one engine run's cost, tokens, premium requests, model and wall time to an item's metrics.
 
     usage holds token counts by kind: Claude's keys end in _tokens, Copilot's are input, cache_read,
-    cache_write and output. A failed call (a timeout, a start failure or an error before any usage
-    checkpoint: not ok and no usage) counts in agent_failed_calls and adds no tokens, premium requests
-    or model, so it never reads as a call that used nothing.
+    cache_write and output. A failed call (see failed_call) counts in agent_failed_calls and adds no
+    tokens, premium requests or model, so it never reads as a call that used nothing.
     """
     metrics["agent_calls"] = metrics.get("agent_calls", 0) + 1
     metrics["agent_cost_usd"] = round(metrics.get("agent_cost_usd", 0.0) + (result.cost_usd or 0.0), 6)
     metrics["agent_duration_s"] = round(metrics.get("agent_duration_s", 0.0) + (result.duration_s or 0.0), 3)
     tokens = metrics.setdefault("agent_tokens", {})
-    failed = not getattr(result, "ok", True) and not result.usage
+    failed = failed_call(result)
     metrics["agent_failed_calls"] = metrics.get("agent_failed_calls", 0) + int(failed)
     if failed:
         return

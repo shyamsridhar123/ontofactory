@@ -13,6 +13,7 @@ import json
 import logging
 import os
 from collections.abc import Iterable
+from dataclasses import asdict
 from pathlib import Path
 
 from . import features, local
@@ -80,6 +81,10 @@ TOUCHES_MONEY_OR_ACCESS = Question("touches_money_or_access", "noul", "Can the r
 
 QUESTIONS = (WORK_TYPE, LANE, NEEDS_CODE_GRAPH, TOUCHES_MONEY_OR_ACCESS)
 LABEL_SETS = {q.name: q.labels for q in QUESTIONS}
+# the factory log's route lines record both, so a replay can tell a changed question or rule from noise
+QUESTIONS_SHA256 = hashlib.sha256(
+    json.dumps([asdict(q) for q in QUESTIONS], sort_keys=True).encode("utf-8")).hexdigest()
+RULE_VERSION = 1  # bump when decide() changes how the answers become a lane
 
 _TARGET_KEYS = ("targets", "expected", "gold", "answers", "labels")
 _ITEM_KEYS = ("work_item", "item", "input")
@@ -232,16 +237,19 @@ def route(work_item: dict, concept_hits: Iterable = (), backend: str = "auto", *
           model_path: str | os.PathLike | None = None,
           client: Md1Client | None = None) -> RoutingDecision:
     """Route one work item (dict with id, title, body, labels) given its ontology concept hits
-    (ids or (id, score) pairs). Labels that carry an earlier route's answer (ANSWER_LABELS) are ignored."""
+    (ids or (id, score) pairs). Labels that carry an earlier route's answer (ANSWER_LABELS) are ignored.
+    The decision's provenance records what replay needs to recompute it."""
     if backend not in BACKENDS:
         raise ValueError(f"backend must be one of {BACKENDS}, got {backend!r}")
     work_item = {**work_item, "labels": [label for label in label_names(work_item.get("labels"))
                                          if not label.lower().startswith(ANSWER_LABELS)]}
     thresholds = thresholds or Thresholds()
-    concepts = concept_ids(concept_hits)
+    hits = list(concept_hits)
+    concepts = concept_ids(hits)
     probs: dict[str, dict[str, float]] = {}
     source: dict[str, str] = {}
     notes: list[str] = []
+    used = None  # the local model, when it answered
     if backend != "local":
         client = client or Md1Client.from_env()
         if client is None and backend == "md1":
@@ -258,11 +266,18 @@ def route(work_item: dict, concept_hits: Iterable = (), backend: str = "auto", *
             elif missing:
                 notes.append(f"md1 gave no usable answer for {', '.join(missing)}; local answered")
     if len(probs) < len(QUESTIONS):
-        predicted = (model or get_local_model(model_path)).predict_proba(work_item, concepts)
+        used = model or get_local_model(model_path)
+        predicted = used.predict_proba(work_item, concepts)
         for q in QUESTIONS:
             if q.name not in probs:
                 probs[q.name], source[q.name] = predicted[q.name], "local"
     answers = {q.name: make_answer(q, probs[q.name], source[q.name], thresholds) for q in QUESTIONS}
     decision = decide(str(work_item.get("id", "")), answers)
     decision.reasons[:0] = notes
+    decision.provenance = {
+        "rule_version": RULE_VERSION, "feature_version": features.FEATURE_VERSION,
+        "train_sha256": getattr(used, "meta", {}).get("train_digest"), "questions_sha256": QUESTIONS_SHA256,
+        "thresholds": asdict(thresholds), "labels": work_item["labels"],
+        "concepts": [h if isinstance(h, str) else list(h) for h in hits], "answered_by": source,
+    }
     return decision

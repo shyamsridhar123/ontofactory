@@ -18,11 +18,23 @@ a card to the item's own decision-cards.md. Existing decision cards stay exactly
 and any answer or approver an agent writes on a new card is emptied before the commit, so only
 a person answers a card. The runner's own git calls never run repository hooks or fsmonitor.
 
+The factory log. lifecycle.json keeps one record per stage and a restart drops records, so every
+stage attempt, route decision, agent call, human action, push, CI round and end of an item is also
+a line in factory-runs/attempts.jsonl (lifecycle/attempts.py; gates/MISSION.md, "Factory log"),
+written wherever the runner changes lifecycle.json. Each line names the ontofactory commit that
+wrote it, and the runner refuses to run from a checkout with uncommitted changes. Before the next
+stage starts, each line's sha256 is posted as an ontofactory/log/<item> commit status on the
+line's commit: the route base until the item pushes, then the pushed head. Agent lines are
+written after the stage's path guard ran, so the guard restores and fails any change an agent
+makes to the log, and the runner refuses to append to a log whose chain is broken or whose last
+line is not the one it wrote.
+
 Dependencies are injected; None wires the default named on the right:
   engine.run(prompt, cwd=, allowed_tools=, max_turns=, timeout=) -> result with text, usage,
-      cost_usd, duration_s, and ok/error when the engine reports failure    engine.ClaudeEngine
+      cost_usd, duration_s, and ok/error when the engine reports failure; Copilot results also
+      carry premium_requests, model, copilot_cli and the raw events   engine.ClaudeEngine
   github: issue_view, issue_comment, issue_add_labels, issue_create, pr_create, pr_edit,
-      pr_checks_wait, pr_comment, pr_merge; a `calls` list, when present, is
+      pr_checks_wait, pr_comment, pr_merge, status; a `calls` list, when present, is
       appended to factory-runs/<item>.gh.jsonl after every stage             engine.GitHub
   router_fn(work_item, ontology) -> RoutingDecision                         router.policy.route
   ontology_fn(work_item) -> (ontology, brief, impact text); an optional
@@ -30,6 +42,7 @@ Dependencies are injected; None wires the default named on the right:
   prover.validate_cards(spec_dir) -> [blocking problems]
   prover.prove(spec_dir) -> Proof                                           PddProver (pdd package)
   clock.now() -> timezone-aware datetime
+  factory_commit() -> the 40-hex ontofactory commit that writes the log     HEAD of this checkout
 """
 
 from __future__ import annotations
@@ -55,13 +68,18 @@ from ontofactory.lifecycle.integrity import integrity_problems
 
 from ..config import Config, load_config
 
-from .metrics import add_engine_result, item_metrics
+from . import attempts
+from .metrics import add_engine_result, failed_call, item_metrics
 from .model import DONE, OBSERVE, STAGES, Item, Stage, WorkItem, load, route_record, save_items
 
 PROMPTS_DIR = Path(__file__).resolve().parents[1] / "engine" / "prompts"
 SRC_DIR = str(Path(__file__).resolve().parents[2])  # the directory that holds ontofactory/
+FACTORY_ROOT = Path(__file__).resolve().parents[3]  # the ontofactory checkout whose commit the log names
 CONVENTIONS_FILE = Path(".ontofactory") / "conventions.md"
 RECORD_FILE = Path("factory-runs") / "lifecycle.json"
+LOG_FILE = "attempts.jsonl"  # the factory log, beside the run record
+ANCHORED_FILE = "attempts.anchored"  # sha256 of the last log line whose status is posted
+EVENTS_DIR = "events"  # beside the log: each agent call's raw events, kept for the gate to recount
 CACHE_DIR = Path(".ontofactory") / "cache"  # code graph and graphify output
 CODE_GRAPH_FILE = CACHE_DIR / "code-graph.json"
 # never in an item commit
@@ -127,7 +145,8 @@ class Runner:
     def __init__(self, repo_path: str | Path, config: Config | None = None, engine=None, github=None,
                  router_fn=None, ontology_fn=None, prover=None, clock=None, *,
                  record_path: str | Path | None = None, prompts_dir: str | Path | None = None,
-                 timeout_s: float = 3600.0, ci_timeout_s: float = 3600.0, ci_poll_s: float = 30.0) -> None:
+                 timeout_s: float = 3600.0, ci_timeout_s: float = 3600.0, ci_poll_s: float = 30.0,
+                 factory_commit=None) -> None:
         self.repo = Path(repo_path).resolve()
         self.config = config or load_config(self.repo)
         self.engine = engine or _default_engine(self.config)
@@ -138,34 +157,52 @@ class Runner:
                                           card_approvers=self.config.approval.card_approvers,
                                           trusted_command=command_argv(self.config.tests.trusted_command) or None)
         self.clock = clock or SystemClock()
+        self.factory_commit = factory_commit or _default_commit
         self.record_path = Path(record_path) if record_path else self.repo / RECORD_FILE
+        self.log_path = self.record_path.parent / LOG_FILE
         self.prompts_dir = Path(prompts_dir) if prompts_dir else PROMPTS_DIR
         self.timeout_s, self.ci_timeout_s, self.ci_poll_s = timeout_s, ci_timeout_s, ci_poll_s
         self._issues: dict[str, WorkItem] = {}
         self._views: dict[str, tuple] = {}
         self._gh_logged = len(getattr(self.github, "calls", None) or [])  # earlier calls are not this run's
+        self._stage: str | None = None  # the stage running, named on its agent lines
+        self._human: tuple[str | None, float] = (None, 0.0)  # who answers the cards this run accepts
+        self._tail: str | None = None  # sha256 of the last line this runner wrote
+        self._published: set[str] = set()  # commits GitHub has
 
     # ------------------------------------------------------------ public
     def run(self, item_id: str, issue: int | str | None = None, restart_from: str | None = None,
-            stop_after: str | None = None) -> Item:
+            stop_after: str | None = None, *, approver_kind: str | None = None,
+            active_minutes: float = 0.0) -> Item:
         """Start or resume an item. A new item needs its GitHub issue (number or URL).
         restart_from drops that stage and every later record so they run again (for example
         "plan" after a decision card changed the contract). stop_after runs no stage past it
-        (ontofactory plan stops after "plan")."""
+        (ontofactory plan stops after "plan"). approver_kind (person, simulated or agent) and
+        active_minutes describe who answered the decision cards this run accepts and for how long;
+        the runner does not time people, so a driver that does passes them (default: _person)."""
+        self._ready()
         item = load(self.record_path).item(item_id)
         if item is None:
             if issue is None:
                 raise ValueError(f"{item_id} is not in {self.record_path}: give its GitHub issue number or URL")
             item = Item(id=item_id, issue_url=self._issue_url(issue))
+        self._unlogged_pushes(item)
         if restart_from:
             self._restart(item, restart_from)
+        self._human = (approver_kind, active_minutes)
         last = _order(item).index(stop_after) if stop_after else None
+        ran = None
         while todo := self.pending(item):
             if last is not None and _order(item).index(todo[0]) > last:
                 break
+            ran = todo[0]
             if not self._run_stage(item, todo[0]):
                 break
         self._save(item)
+        if ran is not None and not self.pending(item):  # merged, or a human-lane item the factory left
+            self._record(item, "end", "end", outcome="delivered" if item.done("merge") else "stopped")
+        elif ran is not None and item.stage(ran).status == "failed":
+            self._record(item, "end", "end", outcome="stopped")
         return item
 
     def pending(self, item: Item) -> list[str]:
@@ -177,6 +214,7 @@ class Runner:
     def observe_incident(self, title: str, body: str, suspects_pr_url: str | None = None) -> Item:
         """Open an issue labeled incident and record an incident item with a passed observe stage.
         run(item.id) then takes it through intake, route and the rest."""
+        self._ready()
         started = self._now()
         text = body + (f"\n\nSuspected change: {suspects_pr_url}" if suspects_pr_url else "")
         url = self.github.issue_create(title, text, ["incident"])
@@ -184,27 +222,29 @@ class Runner:
                     suspects=[suspects_pr_url] if suspects_pr_url else [])
         evidence = f"opened incident issue {url}" + (f"; suspects {suspects_pr_url}" if suspects_pr_url else "")
         item.stages.append(Stage(OBSERVE, "passed", started, self._now(), evidence))
-        self._log_gh(item, OBSERVE)
-        self._save(item)
+        self._record(item, OBSERVE, "stage", stage=OBSERVE, status="passed")
         return item
 
-    def assign_lane(self, item_id: str, lane: str, by: str) -> Item:
+    def assign_lane(self, item_id: str, lane: str, by: str, *, approver_kind: str | None = None,
+                    active_minutes: float = 0.0) -> Item:
         """A person sends an item the router handed to the human lane on to the proof or test lane.
         The route record keeps the router's answer and its abstention and names who decided; the
-        router is not asked again. run(item_id) then goes on from plan."""
+        router is not asked again. run(item_id) then goes on from plan. approver_kind and
+        active_minutes go on the log's lane line, as for run()."""
         if lane not in ("proof", "test"):
             raise ValueError(f"a person assigns the proof or test lane, not {lane!r}")
         item = load(self.record_path).item(item_id)
         if item is None or not item.done("route") or (item.route or {}).get("lane") != "human":
             raise ValueError(f"{item_id} is not an item the router sent to the human lane")
+        self._ready()
         item.route.update(lane=lane, routed_by=by, router_lane="human")
         stage = item.stage("route")
         stage.evidence = _clip(f"{stage.evidence}; {by} assigned the {lane} lane", 2000)
         self.github.issue_comment(item.issue_url, f"{by} assigned {item.id} to the {lane} lane after the "
                                                   "router handed it to a person.")
         self.github.issue_add_labels(item.issue_url, [f"lane:{lane}"])
-        self._log_gh(item, "route")
-        self._save(item)
+        self._record(item, "route", "human", action="lane", **self._person(approver_kind, active_minutes),
+                     lane=lane, by=by)
         return item
 
     # ------------------------------------------------------------ stage machine
@@ -216,13 +256,13 @@ class Runner:
         else:  # a re-run keeps its first start, so time spent waiting counts toward the stage
             stage.status, stage.finished_at = "running", None
         self._save(item)
+        self._stage = name
         try:
             status, evidence = getattr(self, f"_{name}")(item)
         except Exception as exc:  # the stage boundary: record any failure and stop
             status, evidence = "failed", str(exc) if isinstance(exc, StageError) else f"{type(exc).__name__}: {exc}"
         stage.status, stage.evidence, stage.finished_at = status, _clip(evidence, 2000), self._now()
-        self._log_gh(item, name)
-        self._save(item)
+        self._record(item, name, "stage", stage=name, status=status)
         return status in DONE
 
     def _restart(self, item: Item, name: str) -> None:
@@ -241,10 +281,12 @@ class Runner:
 
     def _route(self, item: Item) -> tuple[str, str]:
         onto, _, _ = self._view(item)
-        decision = self.router_fn(self._work_item(item), onto)
+        wi = self._work_item(item)
+        decision = self.router_fn(wi, onto)
         item.route = route_record(decision)
         if item.type != "incident":
             item.type = decision.work_type
+        self._route_line(item, wi, decision)  # before the lane label, which must come after its line
         self.github.issue_comment(item.issue_url, _route_comment(item, getattr(decision, "reasons", [])))
         self.github.issue_add_labels(item.issue_url, [f"lane:{item.route['lane']}", f"type:{item.type}"])
         r = item.route
@@ -262,11 +304,17 @@ class Runner:
         prompts, required = (PLAN_PROMPTS, SPEC_FILES) if lane == "proof" else (("plan_test",), TEST_LANE_FILES)
         values = {**self._values(item), **_issue_values(wi)}
         cards = self._cards_bytes(item)
-        before = self._snapshot()
+        before, calls = self._snapshot(), []
         try:
-            results = [self._engine(item, self._render(name, values), PROMPT_TOOLS[name]) for name in prompts]
+            for name in prompts:  # a failed call ends the stage, so the later agents do not run
+                prompt, brief = self._render(name, values)
+                calls.append((name, brief, self._call(item, prompt, PROMPT_TOOLS[name])))
+                if not getattr(calls[-1][2], "ok", True):
+                    break
         finally:  # a failed agent run is checked too: what it left behind must not reach the next run
-            _, cleared = self._settle(item, "planning agents", before, cards, allowed=[f"{self._spec_rel(item)}/"])
+            _, cleared = self._settle(item, "planning agents", before, cards, calls,
+                                      allowed=[f"{self._spec_rel(item)}/"])
+        results = [_require_ok(result) for _, _, result in calls]
         _refuse_lane(results, "planning agent")
         missing = [name for name in required if not (self._spec_dir(item) / name).is_file()]
         if missing:
@@ -301,8 +349,11 @@ class Runner:
         frozen = spec_hash(spec_dir)
         (spec_dir / APPROVED_FILE).write_text(frozen + "\n", encoding="utf-8", newline="\n")
         sha = self._commit(f"{item.id}: decision cards answered")
+        answered = sorted(c.number for c in cards if approved.get(str(c.number)) != approvals[str(c.number)])
         item.metrics.update(spec_hash=frozen, contract_hash=contract, approvals=approvals)
         names = "; ".join(sorted({" ".join(c.approved_by.split()) for c in cards}))
+        if answered:  # the answers a person gave since decide last passed
+            self._log(item, "human", action="card", **self._person(*self._human), cards=answered, by=names)
         simulated = "; approvals in this sandbox are simulated" if self.config.approval.approver else ""
         return "passed", (f"every decision card answered; approved by {names}{simulated}; spec frozen at "
                           f"{frozen[:12]}" + (f"; commit {sha}" if sha else ""))
@@ -310,13 +361,15 @@ class Runner:
     def _implement(self, item: Item) -> tuple[str, str]:
         branch = self._checkout(item)
         name = "implement" if self._lane(item) == "proof" else "implement_test"
-        prompt = self._render(name, self._values(item))  # before the snapshot: a rebuilt ontology writes its cache
+        # before the snapshot: a rebuilt ontology writes its cache
+        prompt, brief = self._render(name, self._values(item))
         cards = self._cards_bytes(item)
-        before = self._snapshot()
+        before, calls = self._snapshot(), []
         try:
-            result = self._engine(item, prompt, CODE_TOOLS)
+            calls.append((name, brief, self._call(item, prompt, CODE_TOOLS)))
         finally:
-            new, _ = self._settle(item, "implement agent", before, cards, **self._code_rules(item))
+            new, _ = self._settle(item, "implement agent", before, cards, calls, **self._code_rules(item))
+        result = _require_ok(calls[0][2])
         _refuse_lane([result], "implement agent")
         if blocked := _blocked(result.text):
             self._commit(f"{item.id}: implement blocked")
@@ -412,13 +465,17 @@ class Runner:
         body = self._pr_body(item, receipt.read_text(encoding="utf-8"))
         if item.pr_url:  # a re-run after verify: the PR body must carry the receipt verify just wrote
             self.github.pr_edit(item.pr_url, body)
-            return "passed", f"pushed {branch}; receipt in {item.pr_url} updated"
-        item.pr_url = self.github.pr_create(branch, self.config.project.default_branch,
-                                            f"{item.id}: {item.title}", body)
-        return "passed", f"pushed {branch}; PR {item.pr_url}"
+            said = f"pushed {branch}; receipt in {item.pr_url} updated"
+        else:
+            item.pr_url = self.github.pr_create(branch, self.config.project.default_branch,
+                                                f"{item.id}: {item.title}", body)
+            said = f"pushed {branch}; PR {item.pr_url}"
+        self._log(item, "push", head=self._git("rev-parse", "HEAD"), pr=_number(item.pr_url))
+        return "passed", said
 
     def _ci(self, item: Item) -> tuple[str, str]:
         passed, checks = self.github.pr_checks_wait(item.pr_url, timeout_s=self.ci_timeout_s, poll_s=self.ci_poll_s)
+        self._log(item, "ci", head=self._git("rev-parse", f"refs/heads/factory/{item.id}"), passed=bool(passed))
         summary = ", ".join(f"{c.get('name') or c.get('context') or '?'} "
                             f"{(c.get('conclusion') or c.get('state') or 'pending').lower()}" for c in checks)
         if not passed:
@@ -432,6 +489,7 @@ class Runner:
         self.github.pr_comment(item.pr_url, (
             f"Approved by {approver}.\n\nThis approval is simulated in the {self.config.project.name} sandbox: "
             "it records the configured sandbox approver, not a review by a real person."))
+        self._log(item, "human", action="approval", approver_kind="simulated", active_minutes=0, by=approver)
         return "passed", f"approved by {approver} (simulated in the sandbox); comment on {item.pr_url}"
 
     def _merge(self, item: Item) -> tuple[str, str]:
@@ -459,14 +517,21 @@ class Runner:
 
     # ------------------------------------------------------------ verify helpers
     def _fix(self, item: Item, values: dict, problems: list[str], attempt: int) -> None:
-        prompt = self._render("fix", values, FIX_REQUIRED)
+        prompt, brief = self._render("fix", values, FIX_REQUIRED)
         cards = self._cards_bytes(item)
         before = self._snapshot()
+        result = commit = None
         try:
-            result = self._engine(item, prompt, CODE_TOOLS)
-        finally:
-            new, _ = self._settle(item, "fix agent", before, cards, **self._code_rules(item))
-        self._commit(f"{item.id}: fix attempt {attempt}")  # a blocked fixer's new card is kept on the branch
+            try:
+                result = self._call(item, prompt, CODE_TOOLS)
+            finally:
+                new, _ = self._settle(item, "fix agent", before, cards, **self._code_rules(item))
+            if getattr(result, "ok", True):  # a blocked fixer's new card is kept on the branch
+                commit = self._commit(f"{item.id}: fix attempt {attempt}") and self._git("rev-parse", "HEAD")
+        finally:  # the fix line names the attempt's commit, so it comes after the commit
+            if result is not None:
+                self._agent_line(item, "fix", brief, result, commit=commit)
+        _require_ok(result)
         if blocked := _blocked(result.text):
             self._block(item, "fix agent", blocked, new, problems)
 
@@ -482,6 +547,7 @@ class Runner:
             decide.status, decide.finished_at = "waiting", self._now()
             decide.evidence = (f"{_cards(new)} raised by the {who} needs an answer and an approver; if the answer "
                                f"changes the contract, run `ontofactory plan {item.id} --replan` before resuming")
+            self._log(item, "stage", stage="decide", status="waiting")
         raise StageError(f"{who} blocked on {_cards(new)}: decide waits for a person{still}")
 
     def _check_frozen(self, item: Item, frozen: str) -> None:
@@ -544,13 +610,20 @@ class Runner:
             shown = ", ".join(bad[:8]) + (f" and {len(bad) - 8} more" if len(bad) > 8 else "")
             raise StageError(f"the {who} changed paths this stage may not change: {shown}; they were restored")
 
-    def _settle(self, item: Item, who: str, before: dict, cards: bytes | None, **rules) -> tuple[list[int], list[int]]:
+    def _settle(self, item: Item, who: str, before: dict, cards: bytes | None, calls: Sequence = (),
+                **rules) -> tuple[list[int], list[int]]:
         """Both guards after an agent stage, the path guard first; the card guard runs even when the
-        path guard failed. Returns the card guard's (new cards, emptied cards)."""
+        path guard failed. Then the log lines of the stage's agent calls ((role, brief, result) each),
+        written only now, so the path guard also restores any change an agent made to the factory log.
+        Returns the card guard's (new cards, emptied cards)."""
         try:
-            self._guard_paths(who, before, **rules)
+            try:
+                self._guard_paths(who, before, **rules)
+            finally:
+                found = self._guard_cards(item, who, cards)
         finally:
-            found = self._guard_cards(item, who, cards)
+            for role, brief, result in calls:
+                self._agent_line(item, role, brief, result)
         return found
 
     def _code_rules(self, item: Item) -> dict:
@@ -624,6 +697,133 @@ class Runner:
                 log.write(json.dumps({"stage": stage, "call": call}, default=str, ensure_ascii=False) + "\n")
         self._gh_logged = len(calls)
 
+    # ------------------------------------------------------------ the factory log
+    def _ready(self) -> None:
+        """Before anything happens: refuse an ontofactory tree with uncommitted changes, and post the
+        statuses an earlier run could not, so no stage starts while a line lacks one."""
+        self.factory_commit()
+        self._anchor()
+
+    def _unlogged_pushes(self, item: Item) -> None:
+        """Refuse an item that pushed to factory/<item> before it had a line: GitHub keeps those pushes
+        and the log cannot, so the mission gate's check 2 would never pass for the item. Seen from this
+        clone (a PR, or a remote-tracking branch), so a push this clone never fetched goes unnoticed."""
+        if any(rec["item"] == item.id for rec, _ in attempts.read(self.log_path)):
+            return
+        ref = f"refs/remotes/origin/factory/{item.id}"
+        if item.pr_url or self._git_proc("rev-parse", "--verify", "--quiet", ref).returncode == 0:
+            raise ValueError(f"{item.id} pushed to factory/{item.id} before the factory log had a line for it: "
+                             "run the work under a new item id")
+
+    def _record(self, item: Item, gh_stage: str, kind: str, **fields) -> None:
+        """A line that goes with a lifecycle.json change: append it, save the record, then post the
+        line's status. The record is saved even when GitHub refuses, so it agrees with the log, and
+        the next run posts what is missing before its first stage."""
+        self._append(item, kind, **fields)
+        self._save(item)
+        try:
+            self._anchor()
+        finally:
+            self._log_gh(item, gh_stage)
+
+    def _log(self, item: Item, kind: str, **fields) -> None:
+        """A line inside a stage (decision, agent call, human action, push, CI round), posted at once."""
+        self._append(item, kind, **fields)
+        self._anchor()
+
+    def _append(self, item: Item, kind: str, **fields) -> None:
+        """Append one line. Its commit (sha) is the route base on a route line, the head on a line
+        that has one, else the item's previous line's, else the base the item's branch starts from."""
+        lines = attempts.read(self.log_path)
+        if self._tail is not None and (lines[-1][1] if lines else None) != self._tail:
+            raise ValueError(f"{self.log_path} changed since this runner last wrote it: refusing to append")
+        sha = (fields.get("head") or (fields.get("base") if fields.get("rule") == "route" else None)
+               or next((r["sha"] for r, _ in reversed(lines) if r["item"] == item.id), None) or self._base(item))
+        line = {"ts": self._now(), "item": item.id, "sha": sha, "kind": kind,
+                "ontofactory_commit": self.factory_commit(), **fields}
+        _, self._tail = attempts.append(self.log_path, line, lines)
+
+    def _anchor(self) -> None:
+        """Post the ontofactory/log/<item> status of every line not yet anchored, oldest first: the
+        line's sha256 on the line's commit. ANCHORED_FILE holds the last posted line's sha256."""
+        lines = attempts.read(self.log_path)
+        mark = self.log_path.with_name(ANCHORED_FILE)
+        done = mark.read_text(encoding="utf-8").strip() if mark.is_file() else ""
+        digests = [digest for _, digest in lines]
+        for rec, digest in lines[digests.index(done) + 1 if done in digests else 0:]:
+            self._publish(rec["item"], rec["sha"])
+            self.github.status(rec["sha"], f"ontofactory/log/{rec['item']}", digest)
+            mark.write_text(digest + "\n", encoding="utf-8")
+
+    def _publish(self, item_id: str, sha: str) -> None:
+        """GitHub takes a status only on a commit it has. A commit no remote branch holds (a head that
+        verify checked but did not push) goes to refs/ontofactory/<item>/<sha>, which starts no
+        workflow and opens no PR round."""
+        if sha not in self._published:
+            if not self._git("branch", "-r", "--contains", sha):
+                self._git("push", "origin", f"{sha}:refs/ontofactory/{item_id}/{sha}")
+            self._published.add(sha)
+
+    def _base(self, item: Item) -> str:
+        """The commit factory/<item> starts from: the default branch now, or where the branch left it."""
+        default = self.config.project.default_branch
+        branch = f"refs/heads/factory/{item.id}"
+        if self._git_proc("rev-parse", "--verify", "--quiet", branch).returncode == 0:
+            return self._git("merge-base", default, branch)
+        return self._git("rev-parse", "--verify", f"{default}^{{commit}}")
+
+    def _route_line(self, item: Item, wi: WorkItem, decision: object) -> None:
+        """The route decision with what replay needs: the issue text as the router read it (CRLF as LF,
+        factory labels left out), the base, the probabilities and the router's provenance."""
+        r, prov = item.route, dict(getattr(decision, "provenance", None) or {})
+        text = f"{wi.title}\n\n{wi.body}".replace("\r\n", "\n")
+        backend = getattr(decision.answers.get("lane"), "backend", r["backend"])
+        self._log(item, "decision", rule="route", verdict=r["lane"], acted=True,
+                  rule_version=prov.pop("rule_version", None), issue=_number(wi.issue_url), base=self._base(item),
+                  backend={"md1": "md"}.get(backend, backend), lane_source="abstention" if r["abstained"] else "router",
+                  issue_text=text, issue_sha256=attempts.sha256(text), work_type=r["work_type"],
+                  load_graph=r["load_graph"], abstained=r["abstained"], probabilities=r["probabilities"],
+                  reasons=list(getattr(decision, "reasons", [])), **prov)
+
+    def _agent_line(self, item: Item, role: str, brief: str, result: object, **extra) -> None:
+        """One agent call: Copilot's token counts, premium requests, model and CLI version, its raw
+        events kept under factory-runs/events/ and hashed, and digests of the prompt templates and of
+        the brief and impact text it got. A failed call (metrics.failed_call) has an error and none
+        of the counts; a call that failed after reporting usage keeps them, its error under detail."""
+        usage, failed = getattr(result, "usage", None) or {}, failed_call(result)
+        raw, events, digest = getattr(result, "events", None), None, None
+        if raw:
+            data = raw.encode("utf-8")
+            digest = attempts.sha256(data)
+            path = (self.log_path.parent / EVENTS_DIR / item.id / f"{digest[:16]}.jsonl").resolve()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            events = path.relative_to(self.repo).as_posix() if path.is_relative_to(self.repo) else path.as_posix()
+        counts = {"tokens": {k: usage.get(k) for k in attempts.TOKENS},
+                  **{k: getattr(result, k, None) for k in ("premium_requests", "model", "copilot_cli")}}
+        if failed:
+            counts = {**dict.fromkeys(counts), "error": getattr(result, "error", None) or "the engine call failed"}
+        elif not getattr(result, "ok", True):
+            counts["detail"] = getattr(result, "error", None)
+        self._log(item, "agent", stage=self._stage, role=role, **counts, events=events, events_sha256=digest,
+                  prompts_sha256=attempts.dir_digest(self.prompts_dir), brief_sha256=attempts.sha256(brief),
+                  duration_s=round(getattr(result, "duration_s", None) or 0.0, 3), **extra)
+
+    def _person(self, kind: str | None, minutes: float) -> dict:
+        """approver_kind and active_minutes of a human line. The sandbox approver ([approval] approver)
+        is simulated, and so is every approval made in its sandbox unless the caller says who answered."""
+        return {"approver_kind": kind or ("simulated" if self.config.approval.approver else "person"),
+                "active_minutes": minutes}
+
+    def _log_files(self) -> list[str]:
+        """The log, its anchor mark and the kept events, relative to the repo when inside it (never committed)."""
+        try:
+            folder = self.log_path.resolve().parent.relative_to(self.repo).as_posix()
+        except ValueError:
+            return []
+        prefix = "" if folder == "." else f"{folder}/"
+        return [f"{prefix}{LOG_FILE}", f"{prefix}{ANCHORED_FILE}", f"{prefix}{EVENTS_DIR}/"]
+
     def _issue_url(self, issue: int | str) -> str:
         ref = str(issue).lstrip("#")
         if ref.startswith(("http://", "https://")):
@@ -682,23 +882,26 @@ class Runner:
                 "uncovered_requirements": "\n".join([*proof.uncovered, *proof.spec_problems]),
                 "vacuous_clauses": "\n".join([*proof.vacuous, *untested])}
 
-    def _render(self, name: str, values: dict, required: Sequence[str] = ("ontology_brief",)) -> str:
+    def _render(self, name: str, values: dict, required: Sequence[str] = ("ontology_brief",)) -> tuple[str, str]:
         """Fill prompts/<name>.md like engine.render_prompt (unknown placeholders stay as written).
         A required value the template has no placeholder for is appended as its own section:
-        DESIGN.md puts the ontology brief into every agent prompt."""
+        DESIGN.md puts the ontology brief into every agent prompt. Returns the prompt and the brief
+        and impact text it carries (what the agent line's brief_sha256 hashes)."""
         fill = _Values(values)
         text = (self.prompts_dir / f"{name}.md").read_text(encoding="utf-8").format_map(fill).rstrip()
         for key in required:
             if key not in fill.used and values.get(key):
                 text += f"\n\n# {key.replace('_', ' ').capitalize()}\n\n{values[key]}"
-        return text + "\n"
+                fill.used.add(key)
+        given = "\n\n".join(values[key] for key in ("ontology_brief", "impact") if key in fill.used and values[key])
+        return text + "\n", given
 
-    def _engine(self, item: Item, prompt: str, tools: list[str]):
+    def _call(self, item: Item, prompt: str, tools: list[str]):
+        """One agent call, counted in the item's metrics. Its log line is written once the stage's
+        guards ran (_settle), or after the fix attempt's commit (_fix)."""
         result = self.engine.run(prompt, cwd=str(self.repo), allowed_tools=tools,
                                  max_turns=self.config.engine.max_turns, timeout=self.timeout_s)
         add_engine_result(item.metrics, result)
-        if not getattr(result, "ok", True):
-            raise StageError(f"engine run failed: {getattr(result, 'error', None) or _last_line(result.text)}")
         return result
 
     def _spec_dir(self, item: Item) -> Path:
@@ -744,9 +947,10 @@ class Runner:
             return []
 
     def _exclude_record(self) -> list[str]:
-        """Pathspecs that keep the factory's outputs, the run record and the gh call logs out of commits.
-        Paths .gitignore already keeps out are left off: `git add -A` never stages them, and git refuses
-        an exclude pathspec that names an ignored path ("The following paths are ignored")."""
+        """Pathspecs that keep the factory's outputs, the run record, the gh call logs and the factory
+        log out of commits. Paths .gitignore already keeps out are left off: `git add -A` never stages
+        them, and git refuses an exclude pathspec that names an ignored path ("The following paths are
+        ignored")."""
         paths = list(FACTORY_OUTPUTS)
         try:
             record = self.record_path.resolve().relative_to(self.repo).as_posix()
@@ -755,6 +959,7 @@ class Runner:
         if record is not None:
             folder = record.rsplit("/", 1)[0] + "/" if "/" in record else ""
             paths += [record, f"{folder}*.gh.jsonl"]
+        paths += self._log_files()
         return [f":(exclude){path}" for path in paths if not self._ignored(path)]
 
     def _ignored(self, path: str) -> bool:
@@ -873,6 +1078,22 @@ def _refuse_lane(results: Sequence, who: str) -> None:
     if any(_result_line(r.text) == NEEDS_PROOF for r in results):
         raise StageError(f"the {who} judged that this item changes money, approval or access logic, so the test "
                          "lane does not fit: a person re-routes it (edit the issue, then restart from intake)")
+
+
+def _require_ok(result: object) -> object:
+    if not getattr(result, "ok", True):
+        raise StageError(f"engine run failed: {getattr(result, 'error', None) or _last_line(result.text)}")
+    return result
+
+
+def _number(url: str | None) -> int | None:
+    """The issue or pull request number a GitHub URL ends with."""
+    tail = (url or "").rstrip("/").rsplit("/", 1)[-1]
+    return int(tail) if tail.isdigit() else None
+
+
+def _default_commit() -> str:
+    return attempts.factory_commit(FACTORY_ROOT)
 
 
 def _last_line(text: str) -> str:

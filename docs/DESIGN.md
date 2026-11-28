@@ -86,11 +86,12 @@ src/ontofactory/
   engine/
     claude.py         headless `claude -p --output-format json` adapter; usage/cost capture
     copilot.py        headless GitHub Copilot CLI adapter (`copilot -p`, JSON events); the default engine here
-    github.py         gh wrapper: issue view/comment/label, pr create/view/checks/merge
+    github.py         gh wrapper: issue view/comment/label, pr create/view/checks/merge, commit statuses
     prompts/          plan.md, implement.md, review_intent.md, review_overpromise.md, fix.md
   lifecycle/
     model.py          WorkItem, Stage, Run records; lifecycle.json schema (see below)
     runner.py         stage machine and resume
+    attempts.py       the factory log: hash-chained factory-runs/attempts.jsonl (see below)
     metrics.py        per-item and per-run metrics
 tests/                pytest; no network; engine and gh mocked
 ```
@@ -224,6 +225,27 @@ Before every verification attempt (both lanes, including after each fix), `lifec
 Stage names, in order: `intake, route, plan, decide, implement, verify, pr, ci, approve, merge, deploy, smoke`.
 `human`-lane items stop after `route` (plus a comment on the issue). Incidents add `observe` before
 `intake` and record `suspects` (the PR the incident points to).
+
+### factory-runs/attempts.jsonl (the factory log)
+
+lifecycle.json keeps one record per stage, and a restart drops the later records. The factory log
+keeps every attempt: one JSON line per stage attempt, route decision, agent call, human action
+(card answers, lane assignment, approval), push, CI round and end of an item, in the format
+`gates/MISSION.md` fixes under "Factory log". Each line carries `seq`, the sha256 of the line
+before it (`prev`), the ontofactory commit that wrote it and the commit its status goes on (the
+route base until the item pushes, then the pushed head). The runner writes a line wherever it
+changes lifecycle.json, refuses to run from an ontofactory checkout with uncommitted changes, and
+refuses to append to a log whose chain is broken. It also refuses an item that pushed to
+`factory/<item>` before it had a line, because GitHub keeps those pushes and the log cannot.
+Before the next stage starts it posts each line's sha256 as an `ontofactory/log/<item>` commit
+status; a commit GitHub lacks goes to `refs/ontofactory/<item>/<sha>` first. Route lines carry
+the issue text as the router read it, the probabilities and the router's provenance (training
+digest, feature and rule versions, thresholds, a digest of the question wording, labels and
+concept hits). Agent lines carry Copilot's token counts, premium requests, model and CLI version,
+the raw events kept under `factory-runs/events/` with their sha256, and digests of the prompt
+templates and of the brief the agent got. The log, its anchor mark (`attempts.anchored`) and the
+events stay out of commits. `pr_checks_wait` ignores `ontofactory/` and `mission-gate/` statuses
+and waits for an Actions check run, so the factory's own statuses never read as green CI.
 
 ## Sandbox contract (larkspur-erp)
 

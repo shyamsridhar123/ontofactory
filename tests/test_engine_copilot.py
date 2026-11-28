@@ -82,6 +82,29 @@ def test_run_reports_timeout_and_cleans_up(monkeypatch, tmp_path):
     assert not list((tmp_path / ".ontofactory" / "cache" / "prompts").glob("*.md"))
 
 
+def test_run_keeps_the_raw_events_and_the_cli_version_they_name(monkeypatch, tmp_path):
+    """The factory log keeps each call's raw events, so token counts and model can be checked against them."""
+    events = FIXTURE.read_text(encoding="utf-8")
+    monkeypatch.setattr(copilot.shutil, "which", lambda c: r"C:\Tools\copilot.EXE")
+    monkeypatch.setattr(copilot.subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(argv, 0, events, ""))
+    result = CopilotEngine().run("x", cwd=tmp_path, allowed_tools=["Read"])
+    assert result.ok and result.events == events and result.copilot_cli == "1.0.115-3"
+
+
+def test_a_timeout_keeps_the_events_that_arrived_and_stays_a_failed_call(monkeypatch, tmp_path):
+    """subprocess.run hands a timed-out child's output to TimeoutExpired, as bytes on POSIX."""
+    partial = FIXTURE.read_text(encoding="utf-8").splitlines(keepends=True)[0]
+    monkeypatch.setattr(copilot.shutil, "which", lambda c: r"C:\Tools\copilot.EXE")
+
+    def fake_run(argv, **kw):
+        raise subprocess.TimeoutExpired(argv, 1, output=partial.encode("utf-8"))
+
+    monkeypatch.setattr(copilot.subprocess, "run", fake_run)
+    result = CopilotEngine(timeout_s=1).run("x", cwd=tmp_path, allowed_tools=["Read"])
+    assert not result.ok and "timed out" in result.error and result.usage == {}
+    assert result.events == partial
+
+
 def test_runner_picks_copilot_engine_from_config():
     class E:
         command, model, max_turns = "copilot", "", 40

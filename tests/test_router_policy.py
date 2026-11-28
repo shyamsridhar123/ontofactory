@@ -1,9 +1,11 @@
+import dataclasses
+import hashlib
 import json
 import os
 
 import pytest
 
-from ontofactory.router import local, policy
+from ontofactory.router import features, local, policy
 from ontofactory.router.contract import Thresholds
 from ontofactory.router.md1 import ENV_API_KEY, ENV_DEPLOYMENT, ENV_ENDPOINT, ENV_TIMEOUT
 
@@ -106,6 +108,24 @@ def test_reasons_describe_every_answer():
     d = route(probs())
     assert "lane: proof (top proof p=0.90, local)" in d.reasons
     assert "touches_money_or_access: yes (p_yes=0.95, local)" in d.reasons
+
+
+def test_route_records_what_replay_needs_to_recompute_the_decision():
+    """The factory log's route line carries this: the labels and concept hits the model read, the
+    thresholds, the feature and policy versions, a digest of the question wording, the training data
+    digest and which backend answered each question."""
+    item = {**ITEM, "labels": ["bug", "lane:proof", "Type:bug"]}
+    d = policy.route(item, [("DocType:Sales Invoice", 0.7)], backend="local", model=StubModel(probs()),
+                     thresholds=Thresholds(0.75, 0.85, 0.15))
+    p = d.provenance
+    assert (p["labels"], p["concepts"]) == (["bug"], [["DocType:Sales Invoice", 0.7]])
+    assert p["thresholds"] == {"choice": 0.75, "yes": 0.85, "no": 0.15}
+    assert (p["feature_version"], p["rule_version"]) == (features.FEATURE_VERSION, policy.RULE_VERSION)
+    wording = json.dumps([dataclasses.asdict(q) for q in policy.QUESTIONS], sort_keys=True)
+    assert p["questions_sha256"] == hashlib.sha256(wording.encode("utf-8")).hexdigest()
+    assert p["answered_by"] == dict.fromkeys(policy.LABEL_SETS, "local")
+    assert p["train_sha256"] is None  # this stand-in model records no training digest
+    assert json.loads(json.dumps(p)) == p
 
 
 def test_md1_answers_with_per_question_local_fallback():
