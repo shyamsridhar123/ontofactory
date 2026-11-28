@@ -23,7 +23,7 @@ from ontofactory.lifecycle.model import load
 from ontofactory.router.contract import Answer, RoutingDecision
 
 APP = Path(__file__).parent / "fixtures" / "frappe_app"
-COMMANDS = ("index", "ontology", "route", "plan", "prove", "receipt", "brief", "run", "metrics")
+COMMANDS = ("index", "ontology", "route", "plan", "prove", "receipt", "brief", "run", "metrics", "check")
 APPROVER = "sandbox-operator (simulated Larkspur approver)"
 
 

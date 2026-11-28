@@ -1,6 +1,6 @@
-"""ontofactory replay on hand-written logs (gates/MISSION.md, "Commands"): which lines it answers, check
-lines before `ontofactory check` exists, and records it refuses. Route lines replay in the runner's tests,
-where the runner writes them."""
+"""ontofactory replay on hand-written logs (gates/MISSION.md, "Commands"): which lines it answers, check lines on an
+empty diff, and records it refuses. Route lines replay in the runner's tests, where the runner writes them, and
+check lines on real diffs in test_check.py."""
 
 import json
 
@@ -13,6 +13,7 @@ AT = "1" * 40  # the ontofactory commit that wrote the lines
 BASE, HEAD = "b" * 40, "c" * 40
 EMPTY_DIFF_RULES = ("B1", "B2", "B3", "R-COPY", "R-MONEY", "R-ACCESS")  # an empty diff never fires these
 EMPTY_GRAPH = {"backend": "pyast", "backend_version": "empty", "paths": [], "nodes": [], "edges": [], "notes": []}
+LANE_TEST = {"kind": "human", "action": "lane", "approver_kind": "person", "active_minutes": 1, "lane": "test"}
 
 
 def write(log, *lines):
@@ -31,31 +32,33 @@ def replay(tmp_path, log, *extra):
     return main(["replay", "--repo", str(tmp_path), "--record", str(log), "--item", "T-1", "--at", AT, *extra])
 
 
-def test_check_lines_on_an_empty_diff_pass_and_lines_it_cannot_recompute_are_mismatch(tmp_path, capsys):
-    """No `ontofactory check` exists at this commit, so the only check verdict replay can recompute is
-    pass for a rule over changed code when there is no change (head equal to base)."""
-    log = write(tmp_path / "attempts.jsonl", *(check(rule) for rule in EMPTY_DIFF_RULES),
+def test_check_lines_on_an_empty_diff_pass_and_forged_lines_are_mismatch(tmp_path, capsys):
+    """On an empty diff (head equal to base) no rule over changed code fires, so replay recomputes pass without
+    reading the repository. The lane comes from the item's lines before the check line, here a person's lane line;
+    a check line with none before it is not recomputed."""
+    log = write(tmp_path / "attempts.jsonl", check("B1"),  # no lane yet
+                LANE_TEST, *(check(rule) for rule in EMPTY_DIFF_RULES),
+                check("R-GUARD"),  # a proof-lane rule: it does not apply in the test lane
                 check("B1", verdict="fail"),  # a forged verdict
                 check("B2", rule_version=2),  # a rule version this commit does not have
-                check("R-COPY", head=HEAD),  # a real diff
-                check("R-GUARD"),  # fires on an empty input, so an empty diff says nothing
-                check("router-downgrade", verdict="test"))
+                check("router-downgrade", verdict="test"))  # no route line before it
     assert replay(tmp_path, log) == 1
     out = capsys.readouterr().out.splitlines()
-    assert out[:6] == [f"{n} match" for n in range(1, 7)]
-    assert [line.split()[:2] for line in out[6:]] == [[str(n), "MISMATCH"] for n in range(7, 12)]
-    assert "verdict pass (recorded fail)" in out[6] and "rule_version 1 (recorded 2)" in out[7]
+    assert out[0].startswith("1 MISMATCH B1: no route, agent-escalation or lane line")
+    assert out[1:8] == [f"{n} match" for n in range(3, 10)]
+    assert [line.split()[:2] for line in out[8:]] == [[str(n), "MISMATCH"] for n in (10, 11, 12)]
+    assert "verdict pass (recorded fail)" in out[8] and "rule_version 1 (recorded 2)" in out[9]
 
     assert replay(tmp_path, log, "--lean") == 0  # LEAN runs no checks: pass, and none for any other rule
-    assert capsys.readouterr().out.split() == [*(x for n in range(1, 11) for x in (str(n), "pass")), "11", "none"]
+    assert capsys.readouterr().out.split() == [*(x for n in (1, *range(3, 12)) for x in (str(n), "pass")), "12", "none"]
 
 
 def test_replay_answers_only_the_items_decision_lines_that_commit_wrote(tmp_path, capsys):
-    log = write(tmp_path / "attempts.jsonl", {"kind": "stage", "stage": "route", "status": "passed"},
+    log = write(tmp_path / "attempts.jsonl", LANE_TEST, {"kind": "stage", "stage": "route", "status": "passed"},
                 check("B1"), {**check("B2"), "item": "T-2"}, {**check("B3"), "ontofactory_commit": "2" * 40},
                 check("R-MONEY"))
     assert replay(tmp_path, log) == 0
-    assert capsys.readouterr().out.splitlines() == ["2 match", "5 match"]
+    assert capsys.readouterr().out.splitlines() == ["3 match", "6 match"]
 
 
 def test_an_agent_escalation_line_replays_from_the_reply_it_records(tmp_path, capsys):
@@ -101,7 +104,7 @@ def test_a_line_replay_cannot_recompute_is_an_error_under_graph_or_ontology(tmp_
     """An ablated replay that decides nothing must not read as a changed verdict, which would earn a layer credit."""
     graph = tmp_path / "graph.json"
     graph.write_text(json.dumps(EMPTY_GRAPH), encoding="utf-8")
-    log = write(tmp_path / "attempts.jsonl", check("R-COPY", head=HEAD))  # a real diff, and no `ontofactory check`
+    log = write(tmp_path / "attempts.jsonl", check("R-COPY", head=HEAD))  # a real diff, and no lane line before it
     for mode in ("--graph", "--ontology"):
         assert replay(tmp_path, log, mode, str(graph)) == 1
         assert capsys.readouterr().out.startswith("1 ERROR R-COPY: ")

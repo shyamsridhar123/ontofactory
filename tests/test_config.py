@@ -139,6 +139,20 @@ def test_relative_tool_paths_are_repo_relative_and_bare_names_stay_for_path(tmp_
     assert config.tools.graphify == "graphify"
 
 
+def test_rules_table_sets_each_check_rules_mode_and_money_fields_load(tmp_path):
+    """[rules] holds one mode per `ontofactory check` rule (gates/MISSION.md, "Live configuration"); a rule it does not
+    list runs in shadow. R-MONEY reads [ontology] money_fields beside the Currency and Percent fields."""
+    config = load_config(write(tmp_path, '[rules]\nB1 = "block"\n"R-COPY" = "off"\n\n'
+                                         '[ontology]\nmoney_fields = ["Sales Order.additional_discount_percentage"]\n'))
+    assert config.rules == {"B1": "block", "R-COPY": "off"}
+    assert config.ontology.money_fields == ["Sales Order.additional_discount_percentage"]
+    assert Config().rules == {}
+    with pytest.raises(ConfigError, match=r"\[rules\]: unknown rule 'B4'; expected one of B1, B2, B3, R-COPY"):
+        from_dict({"rules": {"B4": "shadow"}})
+    with pytest.raises(ConfigError, match=r"\[rules\] B2: expected one of block, shadow, off, got 'soft'"):
+        from_dict({"rules": {"B2": "soft"}})
+
+
 def test_tests_approval_and_protected_path_keys_load(tmp_path):
     config = load_config(write(tmp_path, (
         '[tests]\ncommand = "bash sandbox/test-app.sh"\n'

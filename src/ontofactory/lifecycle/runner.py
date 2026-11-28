@@ -15,6 +15,12 @@ and a person's no at decide moves the item to the test lane. When the plan_test 
 `RESULT: needs proof lane`, the item moves to the proof lane and plans there, and the log keeps
 the disagreement as an agent-escalation line.
 
+Verify ends with `ontofactory check` (lifecycle/check.py) on base..verified head, read from git
+objects the way replay reads them: a decision line per rule that [rules] does not turn off, then an
+ontofactory/check commit status on the head. A rule in shadow mode (the default) only logs what it
+found. A rule in block mode that fired acts: the first time in a verify it fails verify and the fix
+agent gets its findings; after that its line still says acted and the status is a failure.
+
 Agent stages are fenced. Issue text reaches a prompt only as quoted data. After each agent run
 the runner restores, and fails the stage on, any path that stage may not change: the planning
 agents may touch only specs/<id>/; implement and fix may touch nothing under specs/,
@@ -116,6 +122,7 @@ IMPACT_MAX_TOKENS = 400  # the brief's budget too (brief.py), estimated as chara
 # decision lines the lane policy writes besides route lines (gates/MISSION.md, phase 2), each recomputed by replay
 DOWNGRADE = "router-downgrade"  # the router's lane below the keyword rule's: shadow only, acted false
 ESCALATION, ESCALATION_VERSION = "agent-escalation", 1  # a test-lane agent's NEEDS_PROOF moves the item to proof
+CHECK_CONTEXT = "ontofactory/check"  # the commit status that ends verify: what fired, a failure only when a rule acted
 D0_CARD = """## D0: Does this change alter money or access logic?
 
 Source: router abstention
@@ -521,7 +528,7 @@ class Runner:
         frozen = item.metrics.get("spec_hash")
         if not frozen:
             raise StageError("no frozen spec hash: decide has not passed")
-        attempts = 0
+        attempts, checked = 0, False
         while True:
             self._check_frozen(item, frozen)
             self._check_test_integrity(item)
@@ -531,25 +538,29 @@ class Runner:
             # The proof covers the target and the trusted tests; the rest of the repository's tests
             # run here too, so a regression outside them reaches the fix agent and not only CI.
             suite_ok, summary, shown, detail = self._repo_tests()
-            problems = proof.problems() + ([] if suite_ok else [f"`{shown}` failed: {summary}"])
+            problems, findings = proof.problems() + ([] if suite_ok else [f"`{shown}` failed: {summary}"]), ""
             if not problems:
-                break
+                (spec_dir / RECEIPT_FILE).write_text(proof.receipt_md, encoding="utf-8", newline="\n")
+                (spec_dir / RECEIPT_JSON).write_text(json.dumps(proof.evidence, indent=2) + "\n", encoding="utf-8",
+                                                     newline="\n")
+                sha = self._commit(f"{item.id}: receipt")
+                acted, said = self._check(item)
+                if checked or not acted:  # a block rule fails verify once
+                    break
+                checked, problems = True, _flagged(acted)
+                findings = "\n".join(problems)
             if attempts >= self.config.pdd.max_fix_attempts:
                 raise StageError(f"still failing after {attempts} fix attempt(s): " + "; ".join(problems))
             attempts += 1
-            values = self._fix_values(item, proof)
+            values = {**self._fix_values(item, proof), "check_findings": findings}
             if not suite_ok:
                 suite = f"`{shown}`:" + chr(10) + (detail or summary)
                 values["failing_tests"] = chr(10).join(filter(None, [values["failing_tests"], suite]))
             self._fix(item, values, problems, attempts)
-        (spec_dir / RECEIPT_FILE).write_text(proof.receipt_md, encoding="utf-8", newline="\n")
-        (spec_dir / RECEIPT_JSON).write_text(json.dumps(proof.evidence, indent=2) + "\n", encoding="utf-8",
-                                             newline="\n")
-        sha = self._commit(f"{item.id}: receipt")
         item.metrics["verified_sha"] = self._git("rev-parse", "HEAD")
         counts = ", ".join(f"{v} {k}" for k, v in proof.receipt.items() if k != "requirements")
         return "passed", (f"{counts}; mutation score {proof.mutation_score}; `{shown}` passed ({summary}); "
-                          f"{attempts} fix attempt(s); receipt commit {sha}")
+                          f"{attempts} fix attempt(s); receipt commit {sha}; {said}")
 
     def _check_test_integrity(self, item: Item) -> None:
         """Refuse a branch that deleted tests, removed test functions or added skip markers."""
@@ -564,31 +575,38 @@ class Runner:
 
     def _verify_tests(self, item: Item) -> tuple[str, str]:
         """Test lane: the repository tests, with the fix loop; the receipt says no proof was attempted."""
-        attempts = 0
+        attempts, checked = 0, False
         while True:
             self._check_test_integrity(item)
             passed, summary, shown, detail = self._repo_tests()
             item.metrics["fix_attempts"] = attempts
+            problems, findings = ([] if passed else [f"`{shown}` failed: {summary}"]), ""
             if passed:
-                break
+                receipt = "\n".join(["## Receipt", "", *_sandbox_notes(self.config), "",
+                                     "Test lane: the router judged this an ordinary change, so the factory attempted "
+                                     "no proof. No requirement here is proved, checked or trusted by the PDD engine.",
+                                     "", f"Repository tests: `{shown}` passed: {summary}."]).replace("\n\n\n", "\n\n")
+                (self._spec_dir(item) / RECEIPT_FILE).write_text(receipt + "\n", encoding="utf-8", newline="\n")
+                sha = self._commit(f"{item.id}: receipt (test lane)")
+                acted, said = self._check(item)
+                if checked or not acted:  # a block rule fails verify once
+                    break
+                checked, problems = True, _flagged(acted)
+                findings = "\n".join(problems)
             if attempts >= self.config.pdd.max_fix_attempts:
-                raise StageError(f"repository tests still failing after {attempts} fix attempt(s): `{shown}`: {summary}")
+                raise StageError((f"still failing after {attempts} fix attempt(s): " + "; ".join(problems)) if passed
+                                 else f"repository tests still failing after {attempts} fix attempt(s): `{shown}`: "
+                                      f"{summary}")
             attempts += 1
             values = {**self._values(item), "counterexamples": "", "surviving_mutants": "",
-                      "failing_tests": f"`{shown}`:" + chr(10) + (detail or summary),
-                      "uncovered_requirements": "", "vacuous_clauses": ""}
-            self._fix(item, values, [f"`{shown}` failed: {summary}"], attempts)
-        receipt = "\n".join(["## Receipt", "", *_sandbox_notes(self.config), "",
-                             "Test lane: the router judged this an ordinary change, so the factory attempted no "
-                             "proof. No requirement here is proved, checked or trusted by the PDD engine.", "",
-                             f"Repository tests: `{shown}` passed: {summary}."]).replace("\n\n\n", "\n\n")
-        (self._spec_dir(item) / RECEIPT_FILE).write_text(receipt + "\n", encoding="utf-8", newline="\n")
+                      "failing_tests": "" if passed else f"`{shown}`:" + chr(10) + (detail or summary),
+                      "uncovered_requirements": "", "vacuous_clauses": "", "check_findings": findings}
+            self._fix(item, values, problems, attempts)
         item.receipt = dict.fromkeys(("proved", "checked", "trusted", "uncovered"), 0)
         item.metrics["mutation_score"] = None
-        sha = self._commit(f"{item.id}: receipt (test lane)")
         item.metrics["verified_sha"] = self._git("rev-parse", "HEAD")
         return "passed", (f"test lane, no proof attempted: `{shown}` passed ({summary}); "
-                          f"{attempts} fix attempt(s); receipt commit {sha}")
+                          f"{attempts} fix attempt(s); receipt commit {sha}; {said}")
 
     def _pr(self, item: Item) -> tuple[str, str]:
         branch = self._checkout(item)
@@ -660,6 +678,32 @@ class Runner:
         return "passed", f"`{command}`: {self._shell(command, item)}"
 
     # ------------------------------------------------------------ verify helpers
+    def _check(self, item: Item) -> tuple[dict[str, list[str]], str]:
+        """`ontofactory check` (lifecycle/check.py) on base..HEAD, the head verify just passed, over the inputs replay
+        rebuilds from git objects. Each rule [rules] does not turn off gets a line, acted when it fired in block mode;
+        then the head gets an ontofactory/check status, a failure only when a line acted. Returns the findings of the
+        rules that acted and what the stage evidence says about the check."""
+        from .check import CHECK_RULE_VERSION, run
+
+        modes = {rule: self.config.rules.get(rule, "shadow") for rule in attempts.CHECK_RULES}
+        live = [rule for rule, mode in modes.items() if mode != "off"]
+        if not live:
+            return {}, "every check rule is off"
+        head, base, lane = self._git("rev-parse", "HEAD"), self._base(item), self._lane(item)
+        with tempfile.TemporaryDirectory(prefix="ontofactory-check-", ignore_cleanup_errors=True) as tmp:
+            inputs = Inputs(self.repo, tmp)
+            found, used = run(inputs, base, head, item.id, lane), inputs.at(head)
+        acted = {rule: found[rule] for rule in live if found[rule] and modes[rule] == "block"}
+        for rule in live:  # each line's status is posted before the next line, and all before the check's own
+            self._log(item, "decision", rule=rule, verdict="fail" if found[rule] else "pass", acted=rule in acted,
+                      rule_version=CHECK_RULE_VERSION, base=base, head=head, lane=lane, mode=modes[rule],
+                      findings=found[rule], graph_sha256=used.graph_sha256, ontology_sha256=used.ontology_sha256)
+        shadow = [rule for rule in live if found[rule] and rule not in acted]
+        said = "; ".join(([f"failed: {', '.join(acted)}"] if acted else [])
+                         + ([f"shadow: {', '.join(shadow)}"] if shadow else [])) or "no rule fired"
+        self.github.status(head, CHECK_CONTEXT, said, "failure" if acted else "success")
+        return acted, f"check on {head[:12]}: {said}"
+
     def _fix(self, item: Item, values: dict, problems: list[str], attempt: int) -> None:
         prompt, brief = self._render("fix", values, FIX_REQUIRED)
         cards = self._cards_bytes(item)
@@ -1059,6 +1103,7 @@ class Runner:
             "issue_title": _quoted(item.title),
             "ontology_brief": brief,
             "impact": impact,
+            "check_findings": "",  # the fix agent's, when a block-mode check rule fired
             "repo_conventions": rules.rstrip() + "\n\n" + self._protected_note(item),
         }
 
@@ -1267,6 +1312,11 @@ def _blocked(text: str) -> str | None:
     """The agent's `RESULT: blocked...` line, if it stopped on a contract problem."""
     line = _result_line(text)
     return line if line.startswith("RESULT: blocked") else None
+
+
+def _flagged(acted: dict[str, list[str]]) -> list[str]:
+    """The findings of the check rules that acted, as the fix agent gets them."""
+    return [f"ontofactory check {rule}: {finding}" for rule, found in acted.items() for finding in found]
 
 
 def _refuse_lane(results: Sequence, who: str) -> None:

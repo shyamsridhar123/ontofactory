@@ -19,6 +19,7 @@ import subprocess
 from datetime import datetime
 from pathlib import Path
 
+from ..config import CHECK_RULES  # the rule ids of check lines, which [rules] sets modes for
 from .model import OBSERVE, STAGES
 
 GENESIS = "0" * 64  # prev of line 1
@@ -34,7 +35,6 @@ KIND_FIELDS = {
     "ci": ("head", "passed"),
     "end": ("outcome",),
 }
-CHECK_RULES = ("B1", "B2", "B3", "R-COPY", "R-MONEY", "R-ACCESS", "R-GUARD")  # `ontofactory check` (phase 2)
 LANES = ("proof", "test", "human")
 LANE_SOURCES = ("keyword", "router", "typed-fact", "abstention")
 ACTIONS = ("card", "lane", "override", "approval")

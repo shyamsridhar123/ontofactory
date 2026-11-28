@@ -13,6 +13,10 @@ from pathlib import Path
 
 CONFIG_FILE = Path(".ontofactory") / "config.toml"
 ROUTER_BACKENDS = ("auto", "local", "md1")  # auto: Microsoft-Decision-1.1 in shadow when its endpoint is set
+CHECK_RULES = ("B1", "B2", "B3", "R-COPY", "R-MONEY", "R-ACCESS", "R-GUARD")  # `ontofactory check` (lifecycle/check.py)
+# [rules] modes: block acts on a fired rule (verify fails once and the fix agent gets its findings), shadow only logs
+# it, off writes no line
+RULE_MODES = ("block", "shadow", "off")
 
 
 class ConfigError(ValueError):
@@ -36,6 +40,8 @@ class OntologyConfig:
     modules: list[str] = field(default_factory=list)  # Frappe modules to keep; empty keeps all
     code_paths: list[str] = field(default_factory=list)  # source dirs the ontology build reads with pyast
     graph_paths: list[str] = field(default_factory=list)  # source dirs for the code graph (ontofactory index)
+    # "DocType.fieldname" of fields that hold money though they are neither Currency nor Percent (R-MONEY)
+    money_fields: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -106,6 +112,7 @@ class Config:
     smoke: SmokeConfig = field(default_factory=SmokeConfig)
     approval: ApprovalConfig = field(default_factory=ApprovalConfig)
     tools: ToolsConfig = field(default_factory=ToolsConfig)
+    rules: dict[str, str] = field(default_factory=dict)  # check rule id -> RULE_MODES; a rule not listed is shadow
 
 
 def load_config(repo: str | Path) -> Config:
@@ -138,9 +145,21 @@ def from_dict(data: dict, where: str = "config") -> Config:
             raise ConfigError(f"{where}: unknown section [{name}]; expected one of {', '.join(sections)}")
         if not isinstance(table, dict):
             raise ConfigError(f"{where}: [{name}] must be a table")
-        _fill(getattr(config, name), table, f"{where} [{name}]")
+        if name == "rules":  # keys are rule ids such as R-COPY, which no dataclass field can be named
+            config.rules = _rules(table, f"{where} [rules]")
+        else:
+            _fill(getattr(config, name), table, f"{where} [{name}]")
     _check(config, where)
     return config
+
+
+def _rules(table: dict, where: str) -> dict[str, str]:
+    for rule, mode in table.items():
+        if rule not in CHECK_RULES:
+            raise ConfigError(f"{where}: unknown rule {rule!r}; expected one of {', '.join(CHECK_RULES)}")
+        if mode not in RULE_MODES:
+            raise ConfigError(f"{where} {rule}: expected one of {', '.join(RULE_MODES)}, got {mode!r}")
+    return dict(table)
 
 
 def _fill(section: object, table: dict, where: str) -> None:

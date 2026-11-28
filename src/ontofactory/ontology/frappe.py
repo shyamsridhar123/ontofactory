@@ -152,7 +152,25 @@ def read_hooks(path: Path) -> dict:
     """
     path = Path(path)
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    value = None  # the last top-level `doc_events = ...` wins, as at import time
+    warnings: list[str] = []
+    entries = _doc_event_entries(_assignment(tree, "doc_events"), warnings)
+    return {"doc_events": _flatten(entries, warnings), "warnings": warnings}
+
+
+def read_hook(path: Path, name: str) -> object:
+    """The literal value hooks.py assigns to `name` (after_install, has_permission, ...); None when the file is
+    missing or does not parse, or the value is no literal."""
+    try:
+        tree = ast.parse(Path(path).read_bytes())
+    except (OSError, SyntaxError, ValueError, RecursionError):
+        return None
+    value = _assignment(tree, name)
+    return None if value is None else _literal(value)
+
+
+def _assignment(tree: ast.Module, name: str) -> ast.expr | None:
+    """The value of the last top-level `name = ...`, the one in force at import time."""
+    value = None
     for node in tree.body:
         if isinstance(node, ast.Assign):
             targets = node.targets
@@ -160,11 +178,9 @@ def read_hooks(path: Path) -> dict:
             targets = [node.target]
         else:
             continue
-        if any(isinstance(t, ast.Name) and t.id == "doc_events" for t in targets):
+        if any(isinstance(t, ast.Name) and t.id == name for t in targets):
             value = node.value
-    warnings: list[str] = []
-    entries = _doc_event_entries(value, warnings)
-    return {"doc_events": _flatten(entries, warnings), "warnings": warnings}
+    return value
 
 
 def _literal(node: ast.expr) -> object:

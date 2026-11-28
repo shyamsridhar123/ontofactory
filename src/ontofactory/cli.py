@@ -38,8 +38,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     repo = Path(args.repo).resolve()
     try:
-        # replay reads the config of each line's own commit, never the working tree's
-        return args.func(args, repo, None if args.command == "replay" else load_config(repo)) or 0
+        # replay and check read the config of a commit, never the working tree's
+        return args.func(args, repo, None if args.command in ("replay", "check") else load_config(repo)) or 0
     except (CliError, ConfigError, ValueError, FileNotFoundError) as exc:
         print(f"ontofactory {args.command}: {exc}", file=sys.stderr)
         return 2
@@ -130,6 +130,15 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--lean", action="store_true", help="print the lean factory's verdict for each line instead")
     p.add_argument("--graph", metavar="FILE", help="a saved code graph to use in place of the one replay builds")
     p.add_argument("--ontology", metavar="FILE", help="a saved ontology to use in place of the one replay builds")
+
+    p = command("check", cmd_check, "run the ontofactory check rules on the change between two commits, read from git "
+                                    "objects as verify reads it; prints each rule's verdict and findings")
+    p.add_argument("--base", required=True, metavar="COMMIT", help="the full SHA the change starts from")
+    p.add_argument("--head", required=True, metavar="COMMIT", help="the full SHA of the head to check")
+    p.add_argument("--item", required=True, help="work item id: the rules read its spec dir at the head")
+    p.add_argument("--lane", required=True, choices=("proof", "test"), help="the item's lane")
+    p.add_argument("--graph", metavar="FILE", help="a saved code graph to use in place of the one built at the head")
+    p.add_argument("--ontology", metavar="FILE", help="a saved ontology to use in place of the one built at the head")
     return top
 
 
@@ -452,6 +461,21 @@ def cmd_replay(args, repo: Path, config) -> int:
     for line in out:
         print(line)
     return code
+
+
+def cmd_check(args, repo: Path, config) -> int:
+    import tempfile
+
+    from .lifecycle.check import run
+    from .lifecycle.replay import Inputs
+
+    with tempfile.TemporaryDirectory(prefix="ontofactory-check-", ignore_cleanup_errors=True) as tmp:
+        found = run(Inputs(repo, tmp, args.graph, args.ontology), args.base, args.head, args.item, args.lane)
+    for rule, findings in found.items():
+        print(f"{rule} {'fail' if findings else 'pass'}")
+        for finding in findings:
+            print(f"  {finding}")
+    return 1 if any(found.values()) else 0
 
 
 def _tally(values) -> str:

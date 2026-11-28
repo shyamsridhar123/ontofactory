@@ -12,10 +12,10 @@ so are what they rest on: the snapshot's digest (compared first, so a changed sn
 the thresholds of the base's config, the training digest, FEATURE_VERSION, the question wording's digest and the
 rule version. A router-downgrade line matches when the route line before it, recomputed, has a router lane below
 its live lane, the downgrade's verdict, and the same rule version. An agent-escalation line matches when the reply
-it records is a test-lane agent's NEEDS_PROOF, which moves the item to proof. A check line matches when the
-verdict and rule_version are. This commit has no `ontofactory check`, so the only check verdict it can recompute
-is an empty diff (head equal to base), on which B1, B2, B3, R-COPY, R-MONEY and R-ACCESS pass. Every other line
-it cannot recompute is a MISMATCH, and under --graph or --ontology an ERROR.
+it records is a test-lane agent's NEEDS_PROOF, which moves the item to proof. A check line is recomputed with
+`ontofactory check` (lifecycle/check.py) on the base and head it names, in the lane the item's lines before it set
+(lane_of), and matches when the verdict and rule_version are the same; on an empty diff (head equal to base) only
+R-GUARD can fire. Every other line it cannot recompute is a MISMATCH, and under --graph or --ontology an ERROR.
 """
 
 from __future__ import annotations
@@ -35,9 +35,7 @@ from ..router.policy import keyword_lane, lane_source, router_downgrade
 from . import attempts
 from .model import WorkItem, route_record
 
-CHECK_RULES = attempts.CHECK_RULES  # `ontofactory check` (phase 2)
-EMPTY_DIFF_RULES = CHECK_RULES[:6]  # rules over changed code; R-GUARD fires on an empty input
-CHECK_RULE_VERSION = 1
+CHECK_RULES = attempts.CHECK_RULES  # `ontofactory check` (lifecycle/check.py)
 UPSTREAM = (".ontofactory", "upstream")  # untracked, so read where it is in --repo, never from git
 SHA = re.compile(r"[0-9a-f]{40}")
 # what a recomputed route line is compared on besides its verdict, lane_source and probabilities
@@ -64,9 +62,10 @@ def replay(repo: str | Path, record: str | Path, item: str, at: str, *, lean: bo
             if lean:
                 out.append(f"{seq} {lean_verdict(rec)}")
                 continue
-            route = next((r for r in reversed(mine) if r["seq"] < seq and r.get("kind") == "decision"
-                          and r.get("rule") == "route"), None)
-            got = recompute(rec, inputs, route)
+            before = [r for r in mine if r["seq"] < seq]
+            route = next((r for r in reversed(before) if r.get("kind") == "decision" and r.get("rule") == "route"),
+                         None)
+            got = recompute(rec, inputs, route, lane=lane_of(before))
             if (graph or ontology) and isinstance(got, str):
                 out.append(f"{seq} ERROR {got}")
                 code = 1
@@ -80,9 +79,11 @@ def replay(repo: str | Path, record: str | Path, item: str, at: str, *, lean: bo
     return out, code
 
 
-def recompute(rec: dict, inputs: Inputs, route: dict | None = None) -> dict | str:
+def recompute(rec: dict, inputs: Inputs, route: dict | None = None, lane: str | None = None) -> dict | str:
     """The fields replay compares, recomputed, or why this commit cannot recompute the line. route: the item's
-    route line before rec, which a router-downgrade line is recomputed from."""
+    route line before rec, which a router-downgrade line is recomputed from; lane: the item's lane before rec, which a
+    check line is recomputed in."""
+    from .check import CHECK_RULE_VERSION, run
     from .runner import DOWNGRADE, ESCALATION, ESCALATION_VERSION, NEEDS_PROOF
 
     rule = rec.get("rule")
@@ -92,19 +93,37 @@ def recompute(rec: dict, inputs: Inputs, route: dict | None = None) -> dict | st
         if route is None or route.get("backend") != "local":
             return f"{DOWNGRADE}: no route line of the local backend before it"
         decision = _decision(route, inputs)
-        lane = router_downgrade(decision)
-        return ({"verdict": lane, "rule_version": decision.provenance["rule_version"]} if lane
+        down = router_downgrade(decision)
+        return ({"verdict": down, "rule_version": decision.provenance["rule_version"]} if down
                 else f"{DOWNGRADE}: the route line before it, recomputed, has no router lane below its live lane")
     if rule == ESCALATION:  # a test-lane agent's NEEDS_PROOF moves the item to proof
         return ({"verdict": "proof", "rule_version": ESCALATION_VERSION}
                 if (rec.get("from_lane"), rec.get("result")) == ("test", NEEDS_PROOF)
                 else f"{ESCALATION}: the recorded reply asks for no lane switch from the test lane")
-    if rule in EMPTY_DIFF_RULES and rec.get("head") is not None and rec.get("head") == rec.get("base"):
-        return {"verdict": "pass", "rule_version": CHECK_RULE_VERSION}
     if rule in CHECK_RULES:
-        return (f"{rule}: this ontofactory commit has no `ontofactory check`; it recomputes B1, B2, B3, R-COPY, "
-                "R-MONEY and R-ACCESS on an empty diff only")
+        key = (rec.get("base"), rec.get("head"), rec.get("item"), lane)
+        if not all(isinstance(sha, str) and SHA.fullmatch(sha) for sha in key[:2]):  # git must never see an option
+            raise ValueError(f"line {rec.get('seq')}: base and head must be 40-hex commits")
+        if lane is None:
+            return f"{rule}: no route, agent-escalation or lane line of the item comes before it, so its lane is unknown"
+        if key not in inputs.checks:  # the item's seven lines on one head share one run
+            inputs.checks[key] = run(inputs, *key)
+        return {"verdict": "fail" if inputs.checks[key][rule] else "pass", "rule_version": CHECK_RULE_VERSION}
     return f"this ontofactory commit cannot recompute rule {rule!r}"
+
+
+def lane_of(lines: list[dict]) -> str | None:
+    """The item's lane after these lines, as the runner's item.route holds it: a route line's lane, a test-lane
+    agent's escalation to proof, or a person's lane line (an assigned lane, card D0's test lane)."""
+    from .runner import ESCALATION
+
+    lane = None
+    for rec in lines:
+        if rec.get("kind") == "decision" and rec.get("rule") in ("route", ESCALATION):
+            lane = rec.get("verdict")
+        elif rec.get("kind") == "human" and rec.get("action") == "lane":
+            lane = rec.get("lane")
+    return lane
 
 
 def _route(rec: dict, inputs: Inputs) -> dict | str:
@@ -184,6 +203,7 @@ class Inputs:
         self.ontology_file = Path(ontology) if ontology else None
         self._built: dict[str, SimpleNamespace] = {}
         self._upstream: list = []
+        self.checks: dict[tuple, dict] = {}  # `ontofactory check` findings per (base, head, item, lane)
 
     @property
     def upstream_sha256(self) -> str | None:
@@ -193,7 +213,8 @@ class Inputs:
         return self._upstream[0]
 
     def at(self, sha: str) -> SimpleNamespace:
-        """ontology, ontology_path, config, graph_sha256 and ontology_sha256 at commit sha."""
+        """ontology, ontology_path, config, graph (None without graph_paths), tree (the commit's files),
+        graph_sha256 and ontology_sha256 at commit sha."""
         if sha not in self._built:
             self._built[sha] = self._build(sha)
         return self._built[sha]
@@ -218,8 +239,8 @@ class Inputs:
             path = self.workdir / f"ontology-{sha}.json"
             onto.save(path)
         built_graph = tree / CODE_GRAPH_FILE if graph is not None and not self.graph_file else None
-        return SimpleNamespace(ontology=onto, ontology_path=path, config=config, ontology_sha256=_digest(path),
-                               graph_sha256=_digest(self.graph_file or built_graph))
+        return SimpleNamespace(ontology=onto, ontology_path=path, config=config, graph=graph, tree=tree,
+                               ontology_sha256=_digest(path), graph_sha256=_digest(self.graph_file or built_graph))
 
 
 def checkout(repo: Path, sha: str, dest: Path) -> None:

@@ -54,8 +54,9 @@ TEMPLATES = {  # first line names the prompt; fix has no brief placeholder, like
     "implement": "PROMPT implement {item_id}\n{issue_title}\n{ontology_brief}\n{impact}",
     "implement_test": "PROMPT implement_test {item_id}\n{issue_title}\n{ontology_brief}",
     "fix": "PROMPT fix {item_id}\n# Counterexamples\n{counterexamples}\n# Failing tests\n{failing_tests}\n"
-           "# Context\n{impact}",
+           "# Check findings\n{check_findings}\n# Context\n{impact}",
 }
+CHECK_RULES = ("B1", "B2", "B3", "R-COPY", "R-MONEY", "R-ACCESS", "R-GUARD")  # `ontofactory check`
 
 
 def git(cwd, *args):
@@ -720,6 +721,69 @@ def test_fix_loop_stops_after_max_fix_attempts(f):
     assert f.github.named("pr_create") == []
 
 
+# ---------------------------------------------------------------- ontofactory check at the end of verify
+UNPLANNED = "app/extra.py changed, and specs/LFS-1/build-plan.md names it by neither path nor module"
+
+
+def unplanned(root, spec):
+    """The implement agent also writes a module the build plan does not name, so B2 fires."""
+    (root / "app" / "extra.py").write_text("def extra():\n    return 1\n")
+
+
+def check_lines(f):
+    return [r for r, _ in log_lines(f) if r["kind"] == "decision" and r["rule"] in CHECK_RULES]
+
+
+def test_verify_ends_with_a_check_line_per_rule_on_the_verified_head_and_shadow_posts_success(f):
+    """gates/MISSION.md, phase 2: `ontofactory check` runs on base..verified head when verify passes. Every rule runs
+    in shadow unless [rules] says otherwise: one line per rule with acted false, then an ontofactory/check status of
+    success that names what fired, after the lines, as check 4 reads it."""
+    f.engine.actions["implement"] = unplanned
+    base = git(f.repo, "rev-parse", "main")
+    item = f.through_decide()
+    assert statuses(item) == [(name, "passed") for name in STAGES]
+    head = item.metrics["verified_sha"]
+    lines = check_lines(f)
+    assert [r["rule"] for r in lines] == list(CHECK_RULES)
+    assert {(r["base"], r["head"], r["sha"], r["rule_version"], r["acted"], r["mode"], r["lane"]) for r in lines} == {
+        (base, head, head, 1, False, "shadow", "proof")}
+    assert [(r["rule"], r["findings"]) for r in lines if r["verdict"] == "fail"] == [("B2", [UNPLANNED])]
+    stage = next(r for r, _ in log_lines(f) if r["kind"] == "stage" and r["stage"] == "verify")
+    assert stage["seq"] == lines[-1]["seq"] + 1  # the check ends verify
+    assert f"check on {head[:12]}: shadow: B2" in item.stage("verify").evidence
+    digest = dict((r["seq"], d) for r, d in log_lines(f))[lines[-1]["seq"]]
+    posted = [c[2:4] for c in f.github.named("status")]
+    assert posted.index(("ontofactory/check", "shadow: B2")) > posted.index(("ontofactory/log/LFS-1", digest))
+    assert [c[1:] for c in f.github.named("status") if c[2] == "ontofactory/check"] == [
+        (head, "ontofactory/check", "shadow: B2", "success")]
+    assert [c.name for c in f.engine.calls].count("fix") == 1  # shadow acts on nothing
+
+
+def test_a_block_rule_that_fires_fails_verify_once_and_hands_the_fix_agent_its_findings(f):
+    """[rules] B2 = "block": B2 firing fails verify once, and the fix agent gets its findings. When it fires again on
+    the head after the fix, verify passes, the line still acted (check 6: acted exactly when a block rule fired) and
+    the ontofactory/check status on that head is a failure naming B2. An off rule writes no line."""
+    f.config.rules = {"B2": "block", "R-COPY": "off"}
+    f.engine.actions["implement"] = unplanned
+    item = f.through_decide()
+    assert statuses(item) == [(name, "passed") for name in STAGES]
+    fixes = prompts(f, "fix")
+    assert len(fixes) == 2  # the red suite's, then the check's
+    assert f"ontofactory check B2: {UNPLANNED}" in fixes[1].prompt and "ontofactory check" not in fixes[0].prompt
+    lines = check_lines(f)
+    heads = list(dict.fromkeys(r["head"] for r in lines))
+    assert len(heads) == 2 and heads[1] == item.metrics["verified_sha"]
+    assert [r["rule"] for r in lines] == [rule for rule in CHECK_RULES if rule != "R-COPY"] * 2
+    assert [(r["rule"], r["acted"]) for r in lines if r["verdict"] == "fail"] == [("B2", True), ("B2", True)]
+    assert not any(r["acted"] for r in lines if r["verdict"] == "pass")
+    assert [c[1:] for c in f.github.named("status") if c[2] == "ontofactory/check"] == [
+        (heads[0], "ontofactory/check", "failed: B2", "failure"), (heads[1], "ontofactory/check", "failed: B2", "failure")]
+    fix = next(r for r, _ in log_lines(f) if r["kind"] == "agent" and r["role"] == "fix" and r["seq"] > lines[0]["seq"])
+    assert git(f.repo, "rev-parse", f"{fix['commit']}^") == heads[0]  # the fix commit sits on the head that failed
+    verify = item.stage("verify").evidence
+    assert "2 fix attempt(s)" in verify and f"check on {heads[1][:12]}: failed: B2" in verify
+
+
 def append_card(number, source):
     def action(root, spec):
         with open(spec / "decision-cards.md", "a") as cards:
@@ -1140,10 +1204,10 @@ def test_every_stage_attempt_decision_agent_call_and_push_is_a_line_in_a_hash_ch
         ("agent", "plan", "plan"), ("agent", "plan", "review_intent"), ("agent", "plan", "review_overpromise"),
         ("stage", "plan", "passed"), ("stage", "decide", "waiting"),
         ("human", "card"), ("stage", "decide", "passed"), ("agent", "implement", "implement"),
-        ("stage", "implement", "passed"), ("agent", "verify", "fix"), ("stage", "verify", "passed"),
-        ("push",), ("stage", "pr", "passed"), ("ci",), ("stage", "ci", "passed"), ("human", "approval"),
-        ("stage", "approve", "passed"), ("stage", "merge", "passed"), ("stage", "deploy", "passed"),
-        ("stage", "smoke", "passed"), ("end", "delivered")]
+        ("stage", "implement", "passed"), ("agent", "verify", "fix"), *(("decision", rule) for rule in CHECK_RULES),
+        ("stage", "verify", "passed"), ("push",), ("stage", "pr", "passed"), ("ci",), ("stage", "ci", "passed"),
+        ("human", "approval"), ("stage", "approve", "passed"), ("stage", "merge", "passed"),
+        ("stage", "deploy", "passed"), ("stage", "smoke", "passed"), ("end", "delivered")]
     assert {r["item"] for r in lines} == {"LFS-1"}
     same_as_record(f)
 
@@ -1153,11 +1217,12 @@ def test_every_stage_attempt_decision_agent_call_and_push_is_a_line_in_a_hash_ch
     assert (route["backend"], route["lane_source"], route["issue_text"]) == ("local", "router", text)
     assert route["issue_sha256"] == sha(text) and route["probabilities"]["lane"]["proof"] == 0.92
 
-    # each line goes on the route base until the item pushes, then on the pushed head
+    # each line goes on the route base until verify checks a head, then on that head, which the item pushes
     push, ci = next(r for r in lines if r["kind"] == "push"), next(r for r in lines if r["kind"] == "ci")
-    assert (push["head"], push["pr"]) == (item.metrics["verified_sha"], 3)
+    checked = next(r for r in lines if r["kind"] == "decision" and r["rule"] in CHECK_RULES)
+    assert (push["head"], push["pr"]) == (item.metrics["verified_sha"], 3) and checked["head"] == push["head"]
     assert (ci["head"], ci["passed"]) == (push["head"], True)
-    assert [r["sha"] for r in lines] == [base if r["seq"] < push["seq"] else push["head"] for r in lines]
+    assert [r["sha"] for r in lines] == [base if r["seq"] < checked["seq"] else push["head"] for r in lines]
 
     # agent lines: Copilot's counts, model and CLI version, the raw events kept and hashed, the prompt
     # templates and the brief the agent got
@@ -1179,9 +1244,10 @@ def test_every_stage_attempt_decision_agent_call_and_push_is_a_line_in_a_hash_ch
     assert (card["action"], card["cards"], card["approver_kind"], card["active_minutes"]) == ("card", [1], "simulated", 0)
     assert (approval["approver_kind"], approval["active_minutes"]) == ("simulated", 0)
 
-    # one status per line, on the line's commit, carrying the line's sha256
+    # one status per line, on the line's commit, carrying the line's sha256; and the check's own on the head
     posted = f.github.named("status")
-    assert sorted(posted) == sorted(("status", r["sha"], "ontofactory/log/LFS-1", d, "success") for r, d in log_lines(f))
+    assert sorted(posted) == sorted([("status", r["sha"], "ontofactory/log/LFS-1", d, "success") for r, d in log_lines(f)]
+                                    + [("status", push["head"], "ontofactory/check", "no rule fired", "success")])
     route_digest = log_lines(f)[1][1]  # the lane label comes after the route line, as the gate's check 4 reads it
     calls = [c[3] if c[0] == "status" else c[0] for c in f.github.calls]
     assert calls.index(route_digest) < calls.index("issue_add_labels")
@@ -1228,8 +1294,12 @@ def test_each_line_is_anchored_by_its_status_before_the_next_stage_starts(f):
     assert statuses(item) == [(name, "skipped" if name == "decide" else "passed") for name in STAGES]
     assert started == list(STAGES)
     lines = log_lines(f)
-    assert sorted(c[1:4] for c in f.github.named("status")) == sorted(
+    posted = sorted(c[1:4] for c in f.github.named("status"))
+    assert [p for p in posted if p[1] == "ontofactory/log/LFS-1"] == sorted(
         (r["sha"], "ontofactory/log/LFS-1", d) for r, d in lines)
+    # verify's check status goes on the head it checked, which GitHub has by then (the fake refuses others)
+    assert [p for p in posted if p[1] == "ontofactory/check"] == [
+        (item.metrics["verified_sha"], "ontofactory/check", "no rule fired")]
     assert git(f.tmp / "origin.git", "rev-parse", f"refs/ontofactory/LFS-1/{base}") == base
     assert lines[-1][0]["outcome"] == "delivered"
 
@@ -1571,6 +1641,58 @@ def test_replay_graph_and_ontology_print_the_digests_of_the_inputs_they_used(f, 
     assert recompute(route, Inputs(f.repo, tmp_path / "built"))["probabilities"] == route["probabilities"]
     emptied = recompute(route, Inputs(f.repo, tmp_path / "emptied", ontology=given["ontology"]))
     assert emptied["probabilities"] == route["probabilities"]  # the router reads text only: no concept to take away
+
+
+def test_the_check_lines_verify_writes_replay_and_the_gates_empty_inputs_change_their_verdicts(f, monkeypatch, tmp_path):
+    """The default runner on the Frappe app, proof lane (the keyword rule): implement adds a framework call no trusted
+    entry names to a hook handler and a field without copy flags to the submittable Field Order. Every decision line
+    replays to match in a fresh process, as the mission gate runs it; the gate's empty graph flips B1 and its empty
+    ontology flips R-COPY; a forged verdict is a MISMATCH, and head set to base recomputes pass (check 3)."""
+    frappe_sandbox(f, monkeypatch, tmp_path)
+
+    def glue(root, spec):
+        handlers = root / "frappe_app" / "handlers.py"
+        handlers.write_text(handlers.read_text().replace('frappe.throw("Quantity must be positive")',
+                                                         'frappe.throw("Quantity must be positive")\n'
+                                                         '    frappe.db.get_value("Item", doc.item_code)'))
+        order = root / "frappe_app" / "field_sales" / "doctype" / "field_order" / "field_order.json"
+        data = json.loads(order.read_text())
+        order.write_text(json.dumps({**data, "fields": [*data["fields"], {"fieldname": "region_code",
+                                                                           "fieldtype": "Data"}]}, indent=1))
+
+    f.engine.actions["implement"] = glue
+    config = load_config(f.repo)
+    config.tests = f.config.tests  # the sandbox's suite, which the fix agent turns green
+    default_runner(f, config).run("LFS-1", issue=1)
+    f.answer_cards()
+    item = default_runner(f, config).run("LFS-1", stop_after="verify")
+    assert statuses(item)[-1] == ("verify", "passed"), item.stages[-1].evidence
+    lines = {r["rule"]: r for r in check_lines(f)}
+    assert {rule for rule, r in lines.items() if r["verdict"] == "fail"} == {"B1", "B2", "B3", "R-COPY"}
+    assert lines["B1"]["findings"][0].startswith("frappe_app.handlers.check_item calls frappe.db.get_value")
+    record = tmp_path / "record" / "attempts.jsonl"
+    record.parent.mkdir()
+    shutil.copyfile(f.repo / "factory-runs" / "attempts.jsonl", record)
+    decided = [r["seq"] for r, _ in log_lines(f) if r["kind"] == "decision"]
+    r = replay_process(f, record, cwd=tmp_path)
+    assert (r.returncode, r.stdout) == (0, "".join(f"{n} match\n" for n in decided)), r.stdout + r.stderr
+
+    for name, empty, flipped in (("graph", EMPTY_GRAPH, "B1"), ("ontology", EMPTY_ONTOLOGY, "R-COPY")):
+        path = tmp_path / f"{name}.json"
+        path.write_text(json.dumps(empty), encoding="utf-8")
+        r = replay_process(f, record, f"--{name}", str(path), cwd=tmp_path)
+        verdicts = {int(line.split()[0]): line.split()[1] for line in r.stdout.splitlines()}
+        assert r.returncode == 0 and set(verdicts) == set(decided), r.stdout + r.stderr
+        assert {rule for rule, rec in lines.items() if verdicts[rec["seq"]] != rec["verdict"]} == {flipped}, name
+        assert all(f"{name}={sha(path.read_bytes())}" in line for line in r.stdout.splitlines())
+
+    b1 = lines["B1"]
+    rechained(record, b1["seq"], head=b1["base"], verdict="pass")
+    r = replay_process(f, record, cwd=tmp_path)
+    assert r.returncode == 0 and f"{b1['seq']} match" in r.stdout.splitlines(), r.stdout + r.stderr
+    rechained(record, b1["seq"], head=b1["head"], verdict="pass")
+    r = replay_process(f, record, cwd=tmp_path)
+    assert r.returncode == 1 and f"{b1['seq']} MISMATCH verdict fail (recorded pass)" in r.stdout, r.stdout
 
 
 # ---------------------------------------------------------------- what a route line rests on (review of phase 1)

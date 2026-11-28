@@ -61,7 +61,7 @@ evidence. A green receipt on a wrong spec is worse than no receipt, so decision 
 
 ```
 src/ontofactory/
-  cli.py              argparse entry: index | ontology | route | plan | prove | receipt | brief | run | metrics | replay
+  cli.py              argparse entry: index | ontology | route | plan | prove | receipt | brief | run | metrics | replay | check
   config.py           load <repo>/.ontofactory/config.toml (tomllib) -> Config dataclass
   pyast.py            stdlib ast facts for Python files
   ast_index.py        code graph: graphify adapter (subprocess, optional) + pyast fallback
@@ -98,6 +98,7 @@ src/ontofactory/
     runner.py         stage machine and resume
     attempts.py       the factory log: hash-chained factory-runs/attempts.jsonl (see below)
     replay.py         `ontofactory replay`: recompute logged decisions from the record and git objects
+    check.py          `ontofactory check`: the seven rules verify runs on base..verified head
     metrics.py        per-item and per-run metrics
 tests/                pytest; no network; engine and gh mocked
 ```
@@ -284,7 +285,13 @@ the untracked `.ontofactory/upstream/` snapshot (`upstream_sha256`). A router la
 rule's is a `router-downgrade` decision line right after the route line (`acted` false, the router's
 lane as its verdict); a plan_test agent's `RESULT: needs proof lane` is an `agent-escalation` decision
 line (`acted` true, verdict proof, the reply under `result`) before the `lane:proof` label; a person's
-no on card D0 is a human `lane` line before the `lane:test` label. The runner routes exactly as replay
+no on card D0 is a human `lane` line before the `lane:test` label. Verify ends with `ontofactory check`
+(lifecycle/check.py) on base..verified head: a decision line per rule that `[rules]` does not turn off,
+with the base, the head, the rule version, the item's lane, the rule's mode, its findings and the
+digests of the code graph and the ontology it read, `acted` true exactly when a block-mode rule fired;
+then an `ontofactory/check` status on the head, success unless a line acted, naming what fired. A
+block-mode rule that fires fails verify once and hands the fix agent its findings; shadow, the default,
+acts on nothing. The runner routes exactly as replay
 recomputes the line (`replay.route_at`): at the base the line names, over the issue text and the
 `[router]` config of the base's tree, never the working tree, with the local model trained in the
 process (`policy.fresh_model`), never the user-level model cache. Once a route line recorded a
@@ -314,11 +321,10 @@ rule version. The ontology digest is recorded, not compared, so a byte differenc
 concept hit (a build warning that names the checkout's path, say) cannot fail a matching decision. A
 router-downgrade line matches when the route line before it, recomputed, has the same router lane below
 its live lane and the same rule version; an agent-escalation line matches when its recorded reply is a
-test-lane agent's `RESULT: needs proof lane`. A check line matches when the verdict and `rule_version`
-agree. This
-commit has no `ontofactory check`, so it recomputes only an empty diff, where B1, B2, B3, R-COPY,
-R-MONEY and R-ACCESS pass, and reports every other check line, a line from the `md` backend and any
-other rule as MISMATCH. `--lean` prints `<seq> <verdict>` of the lean factory instead:
+test-lane agent's `RESULT: needs proof lane`. A check line is recomputed with `ontofactory check` on the
+base and head it names, in the lane the item's earlier lines set (a route line, an agent escalation, a
+person's lane line), and matches when the verdict and `rule_version` agree; on an empty diff only R-GUARD
+can fire. A line from the `md` backend and any other rule is a MISMATCH. `--lean` prints `<seq> <verdict>` of the lean factory instead:
 `policy.keyword_lane` for a route line, `pass` for a check line and `none` for any other rule.
 `--graph FILE` and `--ontology FILE` recompute with those files in place of the code graph or the
 ontology replay builds and print `<seq> <verdict> graph=<sha256> ontology=<sha256>`, the digests of the
