@@ -14,7 +14,8 @@ These come from the user's own measurements (TokenMaster, ATV-FDE) and the resea
    (Express: grep 15/15, graphify arm +78.8% cost; Django multi-hop: -72% input tokens, confounded
    with a prompt nudge). So the router decides per work item whether to load graph context.
 2. A compact brief built from the code graph reached the prompt and cut tokens 15.3%
-   (pre-registered, 96 sessions). So the ontology feeds a short brief into every agent prompt.
+   (pre-registered, 96 sessions). So the ontology feeds a short brief into the plan, implement and
+   review prompts (the fix prompt has no slot for it yet).
 3. Stateless per-turn routing made unneeded mid-session changes and failed certification.
    So routing runs once per work item at stage boundaries and the decision is stored.
 4. ATV-FDE v1: 776 green tests while the ontology never reached the prompt and actions never ran.
@@ -284,3 +285,11 @@ zero usage), routing probabilities and abstentions, clauses proved / checked / t
 mutation score, CI duration and result, deploy result, smoke result, incidents within the run that
 suspect the item's PR (change failure). The no-ontology control for the brief (random concepts at the
 same token budget) is a planned experiment, recorded as not run until it runs.
+
+Rework (fix attempts, receipts, pushed heads and CI rounds) is counted from the factory log, never
+from lifecycle.json: a restart drops the restarted stage and every later record, and `fix_attempts`
+holds only the last verify loop's count. The items that ran before the log existed were counted from
+git and GitHub in `../experiments/rework-1/rework-1.json`: factory/LFS-1 has 4 fix-attempt commits
+and 4 CI rounds, 3 of them failed, where lifecycle.json records 1 fix attempt and one ci stage, and
+factory/LFS-3 has 4 fix-attempt commits and 3 CI rounds, 2 of them failed, where it records 0 fix
+attempts and one ci stage.

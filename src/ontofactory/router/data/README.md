@@ -1,8 +1,12 @@
 # Router training data
 
 `routing_train.jsonl` trains the local router (`ontofactory.router.local`). One JSON object per
-line. `routing_heldout.jsonl` is the held-out evaluation set; a different author wrote it
-independently, and the router code never trains on it.
+line. `routing_heldout.jsonl` is the held-out evaluation set, and the router code never trains on
+it. Two Claude Opus 5.5 agents of one build session wrote the two files on 2026-11-26, and the one
+that wrote the held-out file was told not to read `routing_train.jsonl`. Git records both in one
+commit (fec0d42) made from the operator's account with Claude Opus 5.5 as co-author. The held-out
+rows are kept apart from the training rows, but they come from the same model and session, not
+from another author.
 
 ## Record schema
 

@@ -5,8 +5,10 @@ engine on a toy spec. plan and run use a real Runner and a real git repository w
 GitHub, router and ontology swapped for fakes, so no agent, gh or network call happens.
 """
 
+import argparse
 import importlib
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -70,6 +72,14 @@ def test_help_lists_every_command(capsys):
     assert stop.value.code == 0
     for name in COMMANDS:
         assert f"\n    {name} " in out
+
+
+def test_the_readme_documents_every_command():
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    section = readme.split("\n## Commands\n", 1)[1].split("\n## ", 1)[0]
+    sub = next(a for a in parser()._actions if isinstance(a, argparse._SubParsersAction))
+    missing = [name for name in sub.choices if not re.search(rf"^`{name}[` ]", section, re.M)]
+    assert missing == []
 
 
 @pytest.mark.parametrize("argv", [
