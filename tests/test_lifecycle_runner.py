@@ -19,7 +19,7 @@ from ontofactory.config import from_dict, load_config
 from ontofactory.engine.copilot import parse_events
 from ontofactory.engine.github import GhError
 from ontofactory.lifecycle import runner as runner_mod
-from ontofactory.lifecycle.model import STAGES, Item, load
+from ontofactory.lifecycle.model import STAGES, load
 from ontofactory.lifecycle.runner import (
     CODE_TOOLS, PLAN_TOOLS, PROMPTS_DIR, REVIEW_TOOLS, PddProver, Proof, Runner, _blocked, _default_router, spec_hash,
     split_command,
