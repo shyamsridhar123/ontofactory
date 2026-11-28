@@ -307,7 +307,26 @@ def test_trusted_tests_under_real_pytest_pass_only_when_the_test_ran_and_passed(
                               "test_absent"], start=1):
         spec.trusted(f"T{i}", guards="g", assumes="a", test=f"tests/test_b.py::{name}")
     results = run_trusted_tests(spec, cwd=tmp_path)
-    assert [r.status for r in results] == ["passed", "not run", "not run", "failed", "failed", "missing"]
+    # The details name the cause if this ever fails again (2026-11-27: one gate run got "not run" for all six).
+    assert [r.status for r in results] == ["passed", "not run", "not run", "failed", "failed", "missing"], [
+        (r.status, r.detail) for r in results]
+
+
+def test_trusted_test_runs_never_inherit_stdin(monkeypatch, tmp_path):
+    """Hardening (2026-11-27): a goal-gate run got "not run" for every real-pytest trusted test while
+    the MCP connection that owned the gate's stdin dropped. The cause is not established. Trusted runs
+    read nothing from stdin, so they no longer inherit it."""
+    spec = Spec("toy_policy:required_approval")
+    spec.trusted("T1", guards="g", assumes="a", test="tests/t.py::x")
+    seen = {}
+
+    def fake_run(argv, **kw):
+        seen.update(kw)
+        return subprocess.CompletedProcess(argv, 0, "1 passed in 0.01s\n", "")
+
+    monkeypatch.setattr(V.subprocess, "run", fake_run)
+    assert run_trusted_tests(spec, cwd=tmp_path)[0].status == "passed"
+    assert seen.get("stdin") is subprocess.DEVNULL
 
 
 def test_a_pytest_module_at_the_repo_root_is_never_run_as_pytest(monkeypatch, tmp_path):

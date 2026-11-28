@@ -515,8 +515,9 @@ def command_argv(template: Sequence[str], test: str) -> list[str]:
 
 def _run_test(argv: list[str], cwd: str | Path, timeout: float, pytest: bool) -> tuple[str, str]:
     try:
+        # stdin=DEVNULL: a trusted test reads nothing, and must not inherit a caller's pipe that may close.
         proc = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                              timeout=timeout)
+                              timeout=timeout, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         return "failed", f"timed out after {timeout:g} s"
     except OSError as e:
