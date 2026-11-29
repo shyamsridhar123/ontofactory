@@ -10,10 +10,11 @@ decide waits until a person answers every card and freezes the spec; verify prov
 test-lane item (an ordinary change) gets a short plan, no cards (decide is skipped), and a
 verify that runs the repository tests and says in the receipt that no proof was attempted.
 The lane is the strictest of the keyword rule, the router and the typed-fact rule (router/policy.py), the
-router's part acting as [rules] says. When the router abstained to the proof lane, plan adds card D0, "Does
-this change alter money or access logic?", and a person's no at decide moves the item to the test lane. When
-the plan_test or the implement_test agent answers `RESULT: needs proof lane`, the item moves to the proof lane
-and plans there, and the log keeps the disagreement as an agent-escalation line.
+router's part acting as [rules] says. When the router abstained to the proof lane and the typed-fact rule says
+test, plan adds card D0, "Does this change alter money or access logic?", and a person's no at decide moves the
+item to the test lane; when the typed-fact rule says proof too, a no could not lower the lane, so there is no D0.
+When the plan_test or the implement_test agent answers `RESULT: needs proof lane`, the item moves to the proof
+lane and plans there, and the log keeps the disagreement as an agent-escalation line.
 
 Verify ends with `ontofactory check` (lifecycle/check.py) on base..verified head, read from git
 objects the way replay reads them: a decision line per rule that [rules] does not turn off, then an
@@ -396,8 +397,9 @@ class Runner:
 
     def _plan(self, item: Item) -> tuple[str, str]:
         """The planning agents of the item's lane. A plan_test agent that answers NEEDS_PROOF moves the item to the
-        proof lane (an acted agent-escalation line) and the proof-lane agents plan it. An item in the proof lane
-        because the router abstained gets card D0, which asks a person whether it changes money or access logic."""
+        proof lane (an acted agent-escalation line) and the proof-lane agents plan it. An item in the proof lane only
+        because the router abstained (_abstained) gets card D0, which asks a person whether it changes money or access
+        logic."""
         from ..pdd.intent import parse_cards
 
         branch = self._checkout(item)
@@ -492,12 +494,15 @@ class Runner:
         self.github.issue_add_labels(item.issue_url, ["lane:proof"])
 
     def _abstained(self, item: Item) -> bool:
-        """The item is in the proof lane because the router abstained there: its last lane line is a route line
-        with verdict proof and lane_source abstention (an escalation since then is a lane of its own)."""
+        """The item is in the proof lane only because the router abstained there: its last lane line is a route line
+        with verdict proof and lane_source abstention (an escalation since then is a lane of its own) whose typed-fact
+        lane is not proof. A typed-fact proof that ties the abstention holds the item in the proof lane whatever card
+        D0 says, so the item gets no D0."""
         lines = [r for r in self._lines(item.id)
                  if r["kind"] == "decision" and r["rule"] in ("route", ESCALATION, CHECK_ESCALATION)]
         return (self._lane(item) == "proof" and bool(lines) and lines[-1]["rule"] == "route"
-                and (lines[-1]["verdict"], lines[-1]["lane_source"]) == ("proof", "abstention"))
+                and (lines[-1]["verdict"], lines[-1]["lane_source"]) == ("proof", "abstention")
+                and lines[-1].get("typed_fact_lane") != "proof")
 
     def _decide(self, item: Item) -> tuple[str, str]:
         from ..pdd.intent import parse_cards

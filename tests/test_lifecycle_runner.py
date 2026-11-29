@@ -2112,6 +2112,39 @@ def test_typed_fact_the_route_line_records_the_hits_of_the_ontology_built_at_the
     assert code == 1 and out == f"{route['seq']} MISMATCH typed_fact_hits ['Role:Auditor'] (recorded [])\n", out
 
 
+class Unsure:
+    """The local model with its lane answer below the 0.70 threshold, so the router abstains to proof."""
+
+    def predict_proba(self, work_item):
+        return {"work_type": {"feature": 0.9, "bug": 0.04, "incident": 0.02, "question": 0.02, "chore": 0.02},
+                "lane": {"proof": 0.3, "test": 0.6, "human": 0.1}, "touches_money_or_access": {"yes": 0.1, "no": 0.9}}
+
+
+@pytest.mark.parametrize("hits, lane", [(["Role:Auditor"], "proof"), ([], "test")], ids=["auditor-role", "no-hit"])
+def test_typed_fact_card_d0_comes_only_when_its_no_can_move_the_item_to_test(f, hits, lane):
+    """The live lane is the stricter of the lane the policy gives with no hits, card D0 included, and the typed-fact
+    lane (gates/MISSION.md, phase 2). The router abstains to proof on the Auditor text, where the keyword rule says
+    test. With the Auditor role among the hits the typed-fact lane ties the abstention, so lane_source stays
+    abstention, but a no on D0 could not lower the lane: plan adds no D0, the route line's reasons say why, and the
+    item stays in the proof lane through decide. With no hit, D0 comes as before and its no moves the item to test."""
+    from ontofactory.router import policy
+
+    f.github.issues[ISSUE] = AUDITOR
+    f.router = lambda wi, onto: policy.route(wi.to_dict(), hits, "local", model=Unsure())
+    f.runner().run("LFS-1", issue=1)
+    (route,) = [r for r, _ in log_lines(f) if r["kind"] == "decision" and r["rule"] == "route"]
+    assert (route["verdict"], route["lane_source"], route["keyword_lane"]) == ("proof", "abstention", "test")
+    assert (route["typed_fact_lane"], route["typed_fact_hits"]) == ("proof" if hits else "test", hits)
+    assert any(r.startswith("no card D0: ") for r in route["reasons"]) == bool(hits)
+    cards = git(f.repo, "show", "factory/LFS-1:specs/LFS-1/decision-cards.md")
+    assert ("## D0: " in cards) == (lane == "test")
+    f.answer_cards()  # a person answers every card the item got, D0 with no
+    if lane == "test":
+        answer_d0(f, "No. It only renames a column.")
+    item = f.runner().run("LFS-1", stop_after="decide")
+    assert statuses(item)[-1] == ("decide", "passed") and item.route["lane"] == lane
+
+
 def test_replay_graph_and_ontology_print_the_digests_of_the_inputs_they_used(f, monkeypatch, tmp_path):
     route, record = routed(f, monkeypatch, tmp_path)
     given = {"graph": tmp_path / "graph.json", "ontology": tmp_path / "ontology.json"}

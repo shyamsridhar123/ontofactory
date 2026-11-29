@@ -101,7 +101,7 @@ TYPED = {"Accounts Manager": ["Role:Accounts Manager"], "grand total": ["Field:S
     (ITEM, probs(lane="test", money=0.05), {}, "discount percentage", "proof", "typed-fact"),  # a Percent field
     (ITEM, probs(lane="test", money=0.05), {}, "remarks", "test", "keyword"),  # a Data field holds no money
     (ITEM, probs(lane="proof", money=0.95), {}, "grand total", "proof", "router"),  # a tie keeps the source
-    (ITEM, probs(lane="test", lane_p=0.6, money=0.05), {}, "Accounts Manager", "proof", "abstention"),  # card D0 stays
+    (ITEM, probs(lane="test", lane_p=0.6, money=0.05), {}, "Accounts Manager", "proof", "abstention"),  # no card D0
     (ITEM, probs(lane="proof", money=0.95), {"router-escalation": "shadow"}, "grand total", "proof", "typed-fact"),
     (MONEY, probs(lane="test", money=0.05), {}, "Accounts Manager", "proof", "keyword"),
     (MONEY, probs(lane="test", money=0.05), {"router-downgrade": "block"}, "Accounts Manager", "proof", "typed-fact"),
@@ -114,8 +114,9 @@ def test_typed_fact_the_live_lane_is_the_stricter_of_the_no_hit_lane_and_the_typ
     typed-fact rule, which says proof when a Role, or a Field of fieldtype Currency or Percent, is among the concept
     hits, and test otherwise (experiments/replay-1/make_replay_1.py:112-117). The lane the policy gives with no hits
     (keyword rule, router, abstention and [rules] modes) goes up to proof only when the typed-fact lane is strictly
-    stricter, and then lane_source is typed-fact; a tie keeps the source. The decision records the typed-fact lane and
-    the hits that made it proof, and the answers are the no-hit route's."""
+    stricter, and then lane_source is typed-fact; a tie keeps the source. A tie with an abstention to proof gets no
+    card D0, since its no could not lower the lane, and the reasons say so. The decision records the typed-fact lane
+    and the hits that made it proof, and the answers are the no-hit route's."""
     typed = TYPED[text]
     bare = route(p, item, modes=modes)
     full = route(p, item, modes=modes, concept_hits=concepts_for_text(LEDGER, text))
@@ -127,6 +128,8 @@ def test_typed_fact_the_live_lane_is_the_stricter_of_the_no_hit_lane_and_the_typ
         bare.answers, bare.abstained, bare.router_lane, bare.keyword_lane)
     assert policy.router_downgrade(full) == policy.router_downgrade(bare)
     assert any(r.startswith("typed-fact rule: ") for r in full.reasons) == (source == "typed-fact")
+    assert any(r.startswith("no card D0: ") for r in full.reasons) == (bool(typed) and (lane, source) == (
+        "proof", "abstention"))
 
 
 @pytest.mark.parametrize("item, lane", [(ITEM, "test"), (MONEY, "proof"), (QUESTION, "human")])

@@ -184,7 +184,8 @@ Thresholds (config, defaults): choice decided when top p >= 0.70; noul yes >= 0.
 else undecided. The router's lane: an undecided `lane` whose top answer is human abstains to
 `human`; any other undecided `lane`, or an undecided `touches_money_or_access`, abstains to `proof`,
 where plan adds card D0 ("Does this change alter money or access logic?") and a person's no at
-decide moves the item to `test`; `touches_money_or_access=yes` with `lane=test` escalates to `proof`.
+decide moves the item to `test` (no D0 when the typed-fact rule says proof too, below);
+`touches_money_or_access=yes` with `lane=test` escalates to `proof`.
 The live lane is the strictest (test, proof, human) of the router's lane, `policy.keyword_lane`,
 the lean factory's rule, and the typed-fact rule's lane, and `lane_source` names the part that set it:
 `keyword` (ties included, since the lean factory has that lane too), `router`, `abstention` or
@@ -205,13 +206,19 @@ held-out rows the keyword rule misses 4 of the 21 labelled-proof rows (heldout-0
 to test, heldout-002 and heldout-032 to human); the typed-fact rule sends 2 of those 4, heldout-002
 and heldout-008, to proof, and 7 of the 23 labelled test rows, under half. It raises the lane the rest
 of the policy gives with no hits only when its own lane is strictly stricter, and then `lane_source` is
-`typed-fact`; a tie keeps the source, so an abstention keeps card D0. It has no `[rules]` mode, and
+`typed-fact`; a tie keeps the source. A tie with an abstention to proof gets no card D0
+(`Runner._abstained`): the live lane is the stricter of the no-hit lane, D0 included, and the typed-fact
+lane, so a no could not lower it, and the route line's reasons say so. It has no `[rules]` mode, and
 backend `rule` never reads it. Its cost on today's policy: against the text-only lane it raises 5 of
 the 60 held-out rows from test to proof, heldout-012, 017, 021, 045 and 055, 3 labelled test and 2
 labelled human, on hits such as the Maintenance User, HR Manager and System Manager roles and the
-Currency field Shipping Rule.shipping_amount. The text-only lane sends no labelled proof row to test,
-so on these rows the rule catches nothing it misses. The route line records the typed-fact lane and the
-ids of the hits that made it proof (`typed_fact_lane`, `typed_fact_hits`).
+Currency field Shipping Rule.shipping_amount. Its gain: the text-only lane sends no labelled proof row
+straight to test, but it keeps heldout-008 and heldout-024 in proof only by abstention, where a no on
+card D0 would move them to test; the rule holds heldout-008 in proof, with no D0 card. That catch rests
+on two Role nodes whose only terms are plain words, Role:All ("all three teams") and Role:Employee ("An
+employee in Facilities"); Role:All is also one of heldout-021's hits ("with all its tasks"). The route
+line records the typed-fact lane and the ids of the hits that made it proof (`typed_fact_lane`,
+`typed_fact_hits`).
 
 Backends: `local` (default; trained on `data/routing_train.jsonl`, features = word n-grams; it
 reads no ontology concept hits, since live concepts did not beat placebo concepts in

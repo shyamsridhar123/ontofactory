@@ -7,13 +7,13 @@ or Percent, is among the item's ontology concept hits), and lane_source names th
 (gates/MISSION.md, phase 2). The concept hits reach the typed-fact rule only: the router and the decision service
 read no concepts, since live concepts did not beat placebo concepts in replay-1. An unsure router does
 not stop the factory: an undecided lane whose top answer is not human, or an undecided money or access answer,
-abstains to proof, where plan adds decision card D0. A router lane below the keyword rule's is a router
-downgrade, logged in shadow unless [rules] puts router-downgrade in block mode; [rules] modes turn each part of
-the router's side of the policy on or off (decide). When ONTOFACTORY_DECISION_ENDPOINT is set ("auto") or
-backend="md1", Microsoft-Decision-1.1 answers too, in shadow: its reply goes into the decision's provenance and sets
-no lane. Backend "rule" is the lean factory's router: the keyword lane alone, with no model, no service and no
-concept hits (keyword_route). The local model trains on first use from data/routing_train.jsonl and is cached as
-JSON, keyed by a digest of the data and trainer.
+abstains to proof, where plan adds decision card D0 unless the typed-fact rule says proof too. A router lane below
+the keyword rule's is a router downgrade, logged in shadow unless [rules] puts router-downgrade in block mode;
+[rules] modes turn each part of the router's side of the policy on or off (decide). When
+ONTOFACTORY_DECISION_ENDPOINT is set ("auto") or backend="md1", Microsoft-Decision-1.1 answers too, in shadow: its
+reply goes into the decision's provenance and sets no lane. Backend "rule" is the lean factory's router: the keyword
+lane alone, with no model, no service and no concept hits (keyword_route). The local model trains on first use from
+data/routing_train.jsonl and is cached as JSON, keyed by a digest of the data and trainer.
 """
 from __future__ import annotations
 
@@ -243,7 +243,8 @@ def decide(work_item_id: str, answers: dict[str, Answer], keyword: str | None = 
     only while router-escalation (strictest-path-abstention for an abstention) is in block mode, and one below it
     only while router-downgrade is; otherwise the keyword rule's lane stands. typed_facts, the ids typed_fact_hits
     found, make the typed-fact rule's lane proof (else test): it raises the lane those parts gave only when it is
-    strictly stricter, and then sets lane_source, which a tie leaves as it was. No [rules] mode governs it."""
+    strictly stricter, and then sets lane_source, which a tie leaves as it was. A tie with an abstention to proof gets
+    no card D0, since its no could not lower the lane. No [rules] mode governs the typed-fact rule."""
     modes = {**ROUTE_MODES, **(modes or {})}
     wt, lane_a, money = answers["work_type"], answers["lane"], answers["touches_money_or_access"]
     reasons = [_describe(a) for a in answers.values()]
@@ -277,6 +278,9 @@ def decide(work_item_id: str, answers: dict[str, Answer], keyword: str | None = 
         reasons.append(f"typed-fact rule: {', '.join(typed_facts)} among the ontology concepts raises lane {lane} to "
                        "proof")
         lane, source = "proof", "typed-fact"
+    elif typed_facts and (lane, source) == ("proof", "abstention"):
+        reasons.append(f"no card D0: the typed-fact rule says proof too ({', '.join(typed_facts)} among the ontology "
+                       "concepts), so a no could not lower the lane")
     return RoutingDecision(work_item_id, answers, lane, work_type, True, abstained, reasons, lane_source=source,
                            router_lane=router, keyword_lane=keyword)
 
