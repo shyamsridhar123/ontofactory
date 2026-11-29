@@ -314,6 +314,10 @@ its issue, so it gets no lane label and no resume until it restarts from intake.
 human-lane item from intake or route is a person sending it on, so an `override` human line comes
 before the new route; a re-route that would put a planned item in the human lane fails, because the
 log could never show a person's lane before that item's first plan.
+run() writes an item's end line when the last stage it ran failed or left nothing to run: delivered
+once merged, else stopped. `Runner.end` writes the end line of a run that ended outside run(),
+stopped for a cap or a stop rule and infra for an infrastructure failure, and refuses a merged item.
+The last end line of an item counts.
 Before the next stage starts it posts each line's sha256 as an `ontofactory/log/<item>` commit
 status; a commit GitHub lacks goes to `refs/ontofactory/<item>/<sha>` first, and so does the commit of
 a fix line, which check 4 compares with the head a block rule failed. A stage appends all of

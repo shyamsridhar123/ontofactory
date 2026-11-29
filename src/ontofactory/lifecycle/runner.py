@@ -328,6 +328,22 @@ class Runner:
         self._record(item, "route", "human", action="lane", **person, lane=lane, by=by)
         return item
 
+    def end(self, item_id: str, outcome: str) -> Item:
+        """End an item outside run(): outcome stopped when a cap or a stop rule ended it, infra when an
+        infrastructure failure did, so the run does not count as finished (gates/MISSION.md, "Factory log"). The
+        last end line counts, so a later run() that merges the item still ends it delivered. A merged item is
+        delivered, and run() writes that end line, so it is refused here."""
+        if outcome not in ("stopped", "infra"):
+            raise ValueError(f"an end line outside run() has outcome stopped or infra, not {outcome!r}")
+        item = load(self.record_path).item(item_id)
+        if item is None:
+            raise ValueError(f"{item_id} is not in {self.record_path}")
+        if item.done("merge"):
+            raise ValueError(f"{item_id} is merged, so it is delivered: run() writes its end line")
+        self._ready()
+        self._record(item, "end", "end", outcome=outcome)
+        return item
+
     # ------------------------------------------------------------ stage machine
     def _run_stage(self, item: Item, name: str) -> bool:
         stage = item.stage(name)
