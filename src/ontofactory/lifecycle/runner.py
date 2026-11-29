@@ -9,11 +9,11 @@ Lanes. A proof-lane item takes the PDD path: plan writes intent, decision cards 
 decide waits until a person answers every card and freezes the spec; verify proves it. A
 test-lane item (an ordinary change) gets a short plan, no cards (decide is skipped), and a
 verify that runs the repository tests and says in the receipt that no proof was attempted.
-The lane is the strictest of the keyword rule and the router (router/policy.py), each part acting as
-[rules] says. When the router abstained to the proof lane, plan adds card D0, "Does this change alter money
-or access logic?", and a person's no at decide moves the item to the test lane. When the plan_test or the
-implement_test agent answers `RESULT: needs proof lane`, the item moves to the proof lane and plans there, and
-the log keeps the disagreement as an agent-escalation line.
+The lane is the strictest of the keyword rule, the router and the typed-fact rule (router/policy.py), the
+router's part acting as [rules] says. When the router abstained to the proof lane, plan adds card D0, "Does
+this change alter money or access logic?", and a person's no at decide moves the item to the test lane. When
+the plan_test or the implement_test agent answers `RESULT: needs proof lane`, the item moves to the proof lane
+and plans there, and the log keeps the disagreement as an agent-escalation line.
 
 Verify ends with `ontofactory check` (lifecycle/check.py) on base..verified head, read from git
 objects the way replay reads them: a decision line per rule that [rules] does not turn off, then an
@@ -57,8 +57,9 @@ written after the stage's path guard ran, so
 the guard restores and fails any change an agent makes to the log, and the runner refuses to append to a log
 whose chain is broken or whose last line is not the one it wrote. A route line is decided the way replay
 recomputes it (lifecycle/replay.route_at: the router config and [rules] modes of the base's tree, the issue
-text and a model trained in this process; backend rule, the lean factory's keyword lane, uses no model and
-builds nothing) and records the digest of the untracked .ontofactory/upstream/ snapshot, which may not change
+text, a model trained in this process, and the concept hits the typed-fact rule reads from the ontology built at
+the base; backend rule, the lean factory's keyword lane, uses no model and builds nothing) and records the
+digest of the untracked .ontofactory/upstream/ snapshot, which may not change
 once a line recorded it and may hold no link. A router lane below the keyword rule's is a router-downgrade line
 after the route line, acted only when [rules] router-downgrade is in block mode.
 
@@ -1703,9 +1704,12 @@ def _default_github(config: Config):
 
 def _default_router(config: Config):
     """The local router with config's [router] thresholds and backend, its [rules] modes for the lane policy, and the
-    model trained in this process (policy.fresh_model): the router route lines are decided and replayed with. It reads
-    the issue text only: in replay-1, live ontology concepts did not beat placebo concepts (2 to 0 discordant pairs,
-    p 0.5), so the router takes none (experiments/replay-1/replay-1.json). Backend rule trains no model."""
+    model trained in this process (policy.fresh_model): the router route lines are decided and replayed with. The
+    router reads the issue text only: in replay-1, live ontology concepts did not beat placebo concepts (2 to 0
+    discordant pairs, p 0.5; experiments/replay-1/replay-1.json). The concept hits of onto, the ontology route_at built
+    at the base, go to the typed-fact rule, which joined the lane policy by replay-1's preregistered test. Backend rule
+    trains no model and gets no ontology (route_at builds none), so the lean factory passes no hits."""
+    from ontofactory.ontology import concepts_for_text
     from ontofactory.router.contract import Thresholds
     from ontofactory.router.policy import ROUTE_MODES, fresh_model, route
 
@@ -1714,7 +1718,8 @@ def _default_router(config: Config):
 
     def router_fn(work_item: WorkItem, onto) -> object:
         model = None if config.router.backend == "rule" else fresh_model()
-        return route(work_item.to_dict(), (), config.router.backend, thresholds=thresholds, model=model, modes=modes)
+        hits = () if onto is None else concepts_for_text(onto, work_item.text)
+        return route(work_item.to_dict(), hits, config.router.backend, thresholds=thresholds, model=model, modes=modes)
 
     return router_fn
 

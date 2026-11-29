@@ -158,7 +158,8 @@ map EXTRACTED -> confirmed, INFERRED -> proposed, AMBIGUOUS -> ambiguous.
 `validate() -> list[str]`, `save(path)`, `load(path)`, `stats() -> dict`, `merge(other)`.
 
 `query.py`: `concepts_for_text(onto, text) -> list[(node_id, score)]` (labels, field names, synonyms,
-case and plural folding); `impact(onto, symbol_id, depth=3) -> dict` (callers, DocTypes, requirements,
+case and plural folding; each hit is a `Hit` that keeps the node's `fieldtype` for the typed-fact rule);
+`impact(onto, symbol_id, depth=3) -> dict` (callers, DocTypes, requirements,
 contracts, tests); `trace(onto, requirement_id) -> dict`.
 
 `brief.py`: `brief(onto, work_item_text, max_tokens=400) -> str`, token estimate = chars/4.
@@ -184,31 +185,45 @@ else undecided. The router's lane: an undecided `lane` whose top answer is human
 `human`; any other undecided `lane`, or an undecided `touches_money_or_access`, abstains to `proof`,
 where plan adds card D0 ("Does this change alter money or access logic?") and a person's no at
 decide moves the item to `test`; `touches_money_or_access=yes` with `lane=test` escalates to `proof`.
-The live lane is the strictest (test, proof, human) of the router's lane and `policy.keyword_lane`,
-the lean factory's rule, and `lane_source` names the part that set it: `keyword` (ties included,
-since the lean factory has that lane too), `router` or `abstention`. `[rules]` turns each part on or
+The live lane is the strictest (test, proof, human) of the router's lane, `policy.keyword_lane`,
+the lean factory's rule, and the typed-fact rule's lane, and `lane_source` names the part that set it:
+`keyword` (ties included, since the lean factory has that lane too), `router`, `abstention` or
+`typed-fact`. `[rules]` turns each part of the router's side on or
 off: a router lane above the keyword rule's acts while `router-escalation` (for an abstention,
 `strictest-path-abstention`) is in block mode, the default; a router lane below it is a router
 downgrade, logged in shadow (the default) and acted on only in block mode, which waits for the public
 replay to clear it. A plan_test or implement_test agent's `RESULT: needs proof lane` moves the item to
-proof, and so do R-MONEY and R-ACCESS acting in the test lane. The typed-fact rule (a Role or a Currency
-or Percent field among the concept hits) is not part of the policy. Read literally, MISSION's test lets it
-join: in replay-1 it sends heldout-008, a labelled proof row the keyword rule sends to test, to proof, and
-7 of 23 labelled test rows to proof, under half. Against the policy it would join, the strictest of the
-keyword rule and the text-only router as replay-1 recorded them, it adds nothing: that pair sends no
-labelled proof row to test, and the typed-fact rule would raise 5 rows to proof, 3 labelled test and 2
-labelled human, catching no labelled proof row. Leaving it out is a call on those marginal numbers, made
-after the results, and it is for the user to record (gates/MISSION.md or GATE_CHANGELOG.md) before the
-protocol hash is posted.
+proof, and so do R-MONEY and R-ACCESS acting in the test lane.
 
-Backends: `local` (default; trained on `data/routing_train.jsonl`, features = word n-grams; the
-factory passes no ontology concept hits, since live concepts did not beat placebo concepts in
-replay-1, 2 to 0 discordant pairs, p 0.5), `rule` (the lean factory's router: `policy.keyword_route`,
+The typed-fact rule (`policy.typed_fact_hits`, as replay-1 ran it in
+`experiments/replay-1/make_replay_1.py:112-117`) says proof when a Role node, or a Field node of
+fieldtype Currency or Percent, is among the concept hits `concepts_for_text` finds for the issue text
+in the ontology built at the route base, and test otherwise. It joined the policy by MISSION's
+preregistered test (phase 2, "Lane policy"): it joins if replay-1 shows it catching labelled-proof rows
+the keyword rule misses while sending under half the labelled test rows to proof. On replay-1's 60
+held-out rows the keyword rule misses 4 of the 21 labelled-proof rows (heldout-008 and heldout-024 go
+to test, heldout-002 and heldout-032 to human); the typed-fact rule sends 2 of those 4, heldout-002
+and heldout-008, to proof, and 7 of the 23 labelled test rows, under half. It raises the lane the rest
+of the policy gives with no hits only when its own lane is strictly stricter, and then `lane_source` is
+`typed-fact`; a tie keeps the source, so an abstention keeps card D0. It has no `[rules]` mode, and
+backend `rule` never reads it. Its cost on today's policy: against the text-only lane it raises 5 of
+the 60 held-out rows from test to proof, heldout-012, 017, 021, 045 and 055, 3 labelled test and 2
+labelled human, on hits such as the Maintenance User, HR Manager and System Manager roles and the
+Currency field Shipping Rule.shipping_amount. The text-only lane sends no labelled proof row to test,
+so on these rows the rule catches nothing it misses. The route line records the typed-fact lane and the
+ids of the hits that made it proof (`typed_fact_lane`, `typed_fact_hits`).
+
+Backends: `local` (default; trained on `data/routing_train.jsonl`, features = word n-grams; it
+reads no ontology concept hits, since live concepts did not beat placebo concepts in
+replay-1, 2 to 0 discordant pairs, p 0.5, so the hits the factory passes reach the typed-fact rule
+alone), `rule` (the lean factory's router: `policy.keyword_route`,
 the keyword lane with every answer the rule's, no model, no ontology and no service), and
 Microsoft-Decision-1.1 in shadow (`auto` when
 `ONTOFACTORY_DECISION_ENDPOINT` is set, `md1` to require it; `systemone` route, `model` =
 `ONTOFACTORY_DECISION_DEPLOYMENT`, auth from `az account get-access-token --resource
-https://cognitiveservices.azure.com` or `ONTOFACTORY_DECISION_API_KEY`). Its reply (answers with
+https://cognitiveservices.azure.com`, with `--tenant` from `ONTOFACTORY_DECISION_TENANT` when that is
+set, or `ONTOFACTORY_DECISION_API_KEY`; it reads the issue text, never the concept hits). Its reply
+(answers with
 noul criteria keyed true and false, each choice answer's confidence, the model the reply names, or
 the HTTP status and the service's error code) goes into the decision's provenance and sets no lane.
 
@@ -298,7 +313,8 @@ a fix line, which check 4 compares with the head a block rule failed. A stage ap
 its agent lines before it posts their statuses, so a status GitHub refuses costs no line; the next
 run posts every missing status before its first stage. Route lines carry the issue text as the
 router read it, the probabilities and the router's provenance (training digest, feature and rule
-versions, thresholds, a digest of the question wording, labels, concept hits (none since phase 2),
+versions, thresholds, a digest of the question wording, labels, the concept hits of the ontology built
+at the base, the typed-fact lane and the ids of the hits that made it proof,
 the keyword rule's lane and the router's own lane, the `[rules]` modes of the lane policy, and under
 `md` a Microsoft-Decision-1.1 shadow reply when one was asked), the sha256 of the ontology built at the
 base (none for backend `rule`, which builds nothing) and the directory digest of the untracked
@@ -328,7 +344,8 @@ tested commit, each test run with its outcome at the head and the base, and the 
 digests, the assertion floor and the reviewer's `RESULT` line, after the reviewer's agent line). The runner routes exactly as replay
 recomputes the line (`replay.route_at`): at the base the line names, over the issue text and the
 `[router]` config and `[rules]` modes of the base's tree, never the working tree, with the local model
-trained in the process (`policy.fresh_model`), never the user-level model cache. Once a route line recorded a
+trained in the process (`policy.fresh_model`), never the user-level model cache, and with the concept
+hits of the ontology `route_at` builds there, which only the typed-fact rule reads (no second build). Once a route line recorded a
 snapshot digest, no item routes against another snapshot, and an agent stage that changes the
 snapshot fails. Agent lines carry Copilot's token counts, premium requests, model and CLI version,
 the raw events kept under `factory-runs/events/` with their sha256, the reply's `RESULT` line, and digests of
@@ -352,9 +369,12 @@ the working tree's. A route line is recomputed with `route_at`, as the runner de
 thresholds and `[rules]` modes of the base's config, and matches when the lane, its `lane_source` and the
 probabilities to 4 decimals agree and so do the snapshot digest (compared first, so a changed snapshot is
 named as the cause), the thresholds, the modes, the training digest, FEATURE_VERSION, the question
-wording's digest and the rule version; a line of backend `rule` is recomputed from its issue text alone.
+wording's digest, the rule version, the typed-fact lane and the hits that made it proof; a line of
+backend `rule` is recomputed from its issue text alone.
 The ontology digest is recorded, not compared, so a byte difference that changes no
-concept hit (a build warning that names the checkout's path, say) cannot fail a matching decision. A
+concept hit (a build warning that names the checkout's path, say) cannot fail a matching decision. Under
+`--ontology` with an empty ontology the typed-fact rule finds no hit, so a route line it set comes back
+with the lane the rest of the policy gives (check 4's credit for the ontology layer). A
 router-downgrade line matches when the route line before it, recomputed, has the same router lane below
 the keyword rule's, the same rule version and the same `acted` (block mode in the base's config); an
 agent-escalation line matches when the item is in the test lane and the agent line just before it is the

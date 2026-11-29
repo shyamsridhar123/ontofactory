@@ -1961,7 +1961,7 @@ def rechained(record, seq, **changes):
 
 def test_a_route_line_replays_to_match_in_a_fresh_process_and_leaves_the_repo_as_it_was(f, monkeypatch, tmp_path):
     route, record = routed(f, monkeypatch, tmp_path)
-    assert route["backend"] == "local" and route["concepts"] == []  # text only: replay-1 dropped concept inputs
+    assert route["backend"] == "local"
     tree = ("status", "--porcelain=v1", "--ignored", "--untracked-files=all")
     before = git(f.repo, *tree), git(f.repo, "rev-parse", "HEAD")
     r = replay_process(f, record, cwd=tmp_path)
@@ -2070,6 +2070,48 @@ def test_a_rule_backend_route_line_is_the_lean_factorys_lane_and_replays(f, monk
     assert r.returncode == 1 and f"{route['seq']} MISMATCH verdict proof (recorded test)" in r.stdout, r.stdout
 
 
+AUDITOR = ("Rename the Auditor column in the list view", "The list shows Auditor where it should say Reviewer.")
+
+
+def test_typed_fact_the_route_line_records_the_hits_of_the_ontology_built_at_the_base(f, monkeypatch, tmp_path,
+                                                                                     capsys):
+    """The typed-fact rule joined the lane policy by replay-1's preregistered test (gates/MISSION.md, phase 2). The
+    route stage finds the concept hits in the ontology route_at builds at the base, with no second build, and passes
+    them in: the Auditor role raises the text-only lane, test from the keyword rule and the router alike, to proof.
+    The route line records the hits, the typed-fact lane and the hits that set it, and lane_source typed-fact; it
+    replays to match in a fresh process, a forged typed-fact hit is a MISMATCH, replay --ontology with the mission
+    gate's empty ontology gives test (check 4's credit for the ontology layer), and --lean gives the keyword lane."""
+    from ontofactory.lifecycle import replay as replay_mod
+
+    built, build = [], replay_mod.Inputs._build
+    monkeypatch.setattr(replay_mod.Inputs, "_build", lambda inputs, sha: built.append(sha) or build(inputs, sha))
+    route, record = routed(f, monkeypatch, tmp_path, AUDITOR)
+    assert built == [route["base"]]
+    assert (route["verdict"], route["lane_source"], route["keyword_lane"], route["router_lane"]) == (
+        "proof", "typed-fact", "test", "test")
+    assert (route["typed_fact_lane"], route["typed_fact_hits"]) == ("proof", ["Role:Auditor"])
+    assert [hit[0] for hit in route["concepts"]] == ["Role:Auditor"] and route["rule_version"] == 4
+    assert f.github.named("issue_add_labels")[0][2][0] == "lane:proof"
+    assert "lane proof (set by typed-fact)" in f.record().stage("route").evidence
+    r = replay_process(f, record, cwd=tmp_path)
+    assert (r.returncode, r.stdout) == (0, f"{route['seq']} match\n"), r.stdout + r.stderr
+
+    def replayed(*extra):
+        capsys.readouterr()
+        code = cli_main(["replay", "--repo", str(f.repo), "--record", str(record), "--item", "LFS-1", "--at", COMMIT,
+                         *extra])
+        return code, capsys.readouterr().out
+
+    empty = tmp_path / "ontology.json"
+    empty.write_text(json.dumps(EMPTY_ONTOLOGY), encoding="utf-8")
+    code, out = replayed("--ontology", str(empty))
+    assert code == 0 and out.split()[:2] == [str(route["seq"]), "test"] and f"ontology={sha(empty.read_bytes())}" in out
+    assert replayed("--lean") == (0, f"{route['seq']} test\n")
+    rechained(record, route["seq"], typed_fact_hits=[])
+    code, out = replayed()
+    assert code == 1 and out == f"{route['seq']} MISMATCH typed_fact_hits ['Role:Auditor'] (recorded [])\n", out
+
+
 def test_replay_graph_and_ontology_print_the_digests_of_the_inputs_they_used(f, monkeypatch, tmp_path):
     route, record = routed(f, monkeypatch, tmp_path)
     given = {"graph": tmp_path / "graph.json", "ontology": tmp_path / "ontology.json"}
@@ -2161,7 +2203,7 @@ def test_a_route_made_while_another_items_branch_is_checked_out_reads_the_base_a
     git(f.repo, "commit", "-q", "-m", "LFS-7: plan")
 
     route, record = route_one(f, tmp_path)
-    assert route["base"] == base and route["concepts"] == []  # the router reads text only since phase 2
+    assert route["base"] == base and "Requirement:LFS-7.R1" not in [hit[0] for hit in route["concepts"]]
     r = replay_process(f, record, cwd=tmp_path)
     assert (r.returncode, r.stdout) == (0, f"{route['seq']} match\n"), r.stdout + r.stderr
 

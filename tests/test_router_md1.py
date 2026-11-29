@@ -249,3 +249,26 @@ def test_from_env():
     assert (c.endpoint, c.deployment, c.api_key, c.timeout) == ("https://x.test", "dep", "k", 3.0)
     c = Md1Client.from_env({md1.ENV_ENDPOINT: "https://x.test", md1.ENV_DEPLOYMENT: "dep"})
     assert c.api_key is None and c.timeout == md1.DEFAULT_TIMEOUT
+
+
+TENANT = "00000000-0000-4000-8000-000000000001"  # a made-up tenant id
+
+
+def test_the_decision_tenant_goes_to_az_as_tenant_and_unset_adds_nothing():
+    """The Decision deployment can sit in a tenant other than the one az picks by default, and a token of another
+    tenant is refused. ONTOFACTORY_DECISION_TENANT, when set, asks az for a token of that tenant with --tenant; unset,
+    az is called exactly as before."""
+    base = {md1.ENV_ENDPOINT: "https://x.test", md1.ENV_DEPLOYMENT: "dep"}
+    az = ["C:/az/az.cmd", "account", "get-access-token", "--resource", "https://cognitiveservices.azure.com",
+          "--query", "accessToken", "-o", "tsv"]
+    for env, argv in (({**base, md1.ENV_TENANT: f" {TENANT}\n"}, [*az, "--tenant", TENANT]), (base, az)):
+        run = FakeRun()
+        c = Md1Client.from_env(env, urlopen=FakeUrlopen(GOOD), run=run, which=lambda name: "C:/az/az.cmd")
+        assert c.ask("s", QUESTIONS)["error"] is None and run.calls[0][0] == argv
+
+
+@pytest.mark.parametrize("tenant", ["--subscription", "-t", "contoso.onmicrosoft.com --debug", "tenant\nid"])
+def test_a_tenant_that_could_pass_for_an_az_option_is_refused(tenant):
+    """The tenant reaches az as an argument of its own, so a value that az could read as an option is refused."""
+    with pytest.raises(ValueError, match=md1.ENV_TENANT):
+        Md1Client.from_env({md1.ENV_ENDPOINT: "https://x.test", md1.ENV_DEPLOYMENT: "dep", md1.ENV_TENANT: tenant})

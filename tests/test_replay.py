@@ -1,9 +1,12 @@
 """ontofactory replay on hand-written logs (gates/MISSION.md, "Commands"): which lines it answers, check lines on an
 empty diff, and records it refuses. Route lines replay in the runner's tests, where the runner writes them, and
-check lines on real diffs in test_check.py."""
+check lines on real diffs in test_check.py; the typed-fact route line here is written from route_at, as the runner
+writes it."""
 
 import json
+import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -14,6 +17,8 @@ AT = "1" * 40  # the ontofactory commit that wrote the lines
 BASE, HEAD = "b" * 40, "c" * 40
 EMPTY_DIFF_RULES = ("B1", "B2", "B3", "R-COPY", "R-MONEY", "R-ACCESS")  # an empty diff never fires these
 EMPTY_GRAPH = {"backend": "pyast", "backend_version": "empty", "paths": [], "nodes": [], "edges": [], "notes": []}
+EMPTY_ONTOLOGY = {"version": 1, "report": {"dropped": [], "warnings": []}, "nodes": [], "edges": []}  # the gate's
+FRAPPE_APP = Path(__file__).parent / "fixtures" / "frappe_app"
 LANE_TEST = {"kind": "human", "action": "lane", "approver_kind": "person", "active_minutes": 1, "lane": "test"}
 
 
@@ -187,6 +192,42 @@ def test_a_frozen_check_line_replays_from_the_manifest_and_the_reviewer_reply_it
                                                   ["5", "MISMATCH"], ["6", "MISMATCH"]]
     assert "verdict pass (recorded fail)" in out[1] and "verdict fail (recorded pass)" in out[4]
     assert "sha256" in out[5]
+
+
+AUDITOR = "Rename the Auditor column in the list view\n\nThe list shows Auditor where it should say Reviewer."
+
+
+def test_typed_fact_a_route_line_replays_and_an_empty_ontology_takes_its_lane_away(tmp_path, capsys):
+    """The typed-fact rule joined the lane policy by replay-1's preregistered test (gates/MISSION.md, phase 2): the
+    Auditor role among the concept hits of the ontology built at the base raises the text-only lane, test, to proof.
+    Replay builds that ontology again from git objects, so the line, written from route_at as the runner writes it,
+    matches, and a forged typed-fact hit does not. --ontology with the mission gate's empty ontology leaves no hit,
+    so the verdict falls to test, which is how check 4 credits the ontology layer; --lean ignores the rule."""
+    from ontofactory.lifecycle.model import route_record
+    from ontofactory.lifecycle.replay import Inputs, route_at
+
+    repo = tmp_path / "repo"
+    shutil.copytree(FRAPPE_APP, repo / "frappe_app")
+    base = committed(repo, {".ontofactory/config.toml": '[ontology]\ndoctype_sources = ["frappe_app"]\n'})
+    decision, _ = route_at(Inputs(repo, tmp_path), base, "T-1", AUDITOR, [])
+    route = {"kind": "decision", "rule": "route", "verdict": decision.lane, "acted": True, "issue": 1, "base": base,
+             "backend": "local", "lane_source": decision.lane_source, "issue_text": AUDITOR,
+             "issue_sha256": attempts.sha256(AUDITOR), "probabilities": route_record(decision)["probabilities"],
+             **decision.provenance}
+    assert (route["verdict"], route["lane_source"], route["keyword_lane"], route["router_lane"]) == (
+        "proof", "typed-fact", "test", "test")
+    assert (route["typed_fact_lane"], route["typed_fact_hits"]) == ("proof", ["Role:Auditor"])
+    log = write(tmp_path / "attempts.jsonl", route, {**route, "typed_fact_hits": ["Role:Guest"]})
+    assert replay(repo, log) == 1
+    assert capsys.readouterr().out.splitlines() == [
+        "1 match", "2 MISMATCH typed_fact_hits ['Role:Auditor'] (recorded ['Role:Guest'])"]
+
+    empty = tmp_path / "ontology.json"
+    empty.write_text(json.dumps(EMPTY_ONTOLOGY), encoding="utf-8")
+    assert replay(repo, log, "--ontology", str(empty)) == 0
+    assert [line.split()[:2] for line in capsys.readouterr().out.splitlines()] == [["1", "test"], ["2", "test"]]
+    assert replay(repo, log, "--lean") == 0
+    assert capsys.readouterr().out.split() == ["1", "test", "2", "test"]
 
 
 def test_a_missing_or_changed_record_and_mixed_modes_are_refused(tmp_path, capsys):

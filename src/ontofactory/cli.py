@@ -81,6 +81,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--label", action="append", default=[], help="an issue label (repeatable)")
     p.add_argument("--id", default="CLI-1", help="work item id (default: CLI-1)")
     p.add_argument("--backend", choices=("auto", "local", "md1", "rule"), help="default: [router] backend")
+    p.add_argument("--ontology", metavar="FILE", help="a saved ontology whose concept hits the typed-fact rule reads, "
+                                                      "in place of .ontofactory/ontology.json or one built in memory "
+                                                      "(the factory reads the ontology built at the route base)")
     p.add_argument("--json", action="store_true", help="print the full decision as JSON")
 
     p = command("plan", cmd_plan, "run intake, route and plan for an item, then show its spec landscape "
@@ -218,14 +221,15 @@ def cmd_brief(args, repo: Path, config) -> int:
 # ---------------------------------------------------------------- routing
 def cmd_route(args, repo: Path, config) -> int:
     from .lifecycle.model import WorkItem
-    from .ontology import concepts_for_text
+    from .ontology import Ontology, concepts_for_text
     from .router.contract import Thresholds
     from .router.policy import ROUTE_MODES, route
 
     item = WorkItem(args.id, " ".join(args.title), args.body, list(args.label))
-    hits = concepts_for_text(_ontology(repo, config), item.text)  # shown for the brief; the router reads text only
+    onto = Ontology.load(args.ontology) if args.ontology else _ontology(repo, config)
+    hits = concepts_for_text(onto, item.text)  # the typed-fact rule's input; the router reads the text only
     thresholds = Thresholds(config.router.act_threshold, config.router.noul_yes, config.router.noul_no)
-    decision = route(item.to_dict(), (), args.backend or config.router.backend, thresholds=thresholds,
+    decision = route(item.to_dict(), hits, args.backend or config.router.backend, thresholds=thresholds,
                      modes={rule: config.mode(rule) for rule in ROUTE_MODES})
     record = decision.route_record()
     if args.json:
@@ -236,7 +240,7 @@ def cmd_route(args, repo: Path, config) -> int:
     for name, answer in decision.answers.items():
         probs = ", ".join(f"{k} {v:.2f}" for k, v in sorted(answer.probabilities.items(), key=lambda kv: -kv[1]))
         print(f"  {name}: {answer.choice or 'undecided'} ({probs})")
-    print("concepts (brief only, not a router input): "
+    print("concepts (the typed-fact rule's input; the router reads the text only): "
           + (", ".join(f"{nid} {score:.2f}" for nid, score in hits) or "none matched"))
     print("reasons:")
     for reason in decision.reasons:

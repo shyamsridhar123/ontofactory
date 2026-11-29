@@ -7,7 +7,8 @@ reply's own `model` names the model behind the deployment. policy.route records 
 it until the service clears a bar in shadow (gates/MISSION.md, phase 2).
 
 Auth is an `api-key` header when ONTOFACTORY_DECISION_API_KEY is set, else an Entra bearer
-token from `az account get-access-token`. The credential is never logged, printed or put in
+token from `az account get-access-token`, for the tenant ONTOFACTORY_DECISION_TENANT names when it is set
+(`--tenant`), else for az's default. The credential is never logged, printed or put in
 an error message, and never follows a redirect: the endpoint must be https and a 3xx reply
 is a failure. Any failure, or a missing or malformed answer, yields None for that question.
 The error ask() returns names only the exception type, the HTTP status and the service's own error
@@ -38,8 +39,10 @@ ENV_ENDPOINT = "ONTOFACTORY_DECISION_ENDPOINT"
 ENV_DEPLOYMENT = "ONTOFACTORY_DECISION_DEPLOYMENT"
 ENV_API_KEY = "ONTOFACTORY_DECISION_API_KEY"
 ENV_TIMEOUT = "ONTOFACTORY_DECISION_TIMEOUT"
+ENV_TENANT = "ONTOFACTORY_DECISION_TENANT"  # the Entra tenant az gets the token for (--tenant); unset: az's default
 NOUL_KEYS = {"yes": "true", "no": "false"}  # Decision-1.1 keys a noul question's criteria true and false
 _CODE = re.compile(r"[A-Za-z][\w.-]{0,63}")  # a service error code such as PermissionDenied, never free text
+_TENANT = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]*")  # a tenant id or domain, never anything az reads as an option
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -95,6 +98,7 @@ class Md1Client:
     urlopen: Callable = _OPEN
     run: Callable = subprocess.run
     which: Callable = shutil.which
+    tenant: str | None = None  # az's --tenant; None leaves the choice to az
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None, **kw) -> Md1Client | None:
@@ -111,8 +115,11 @@ class Md1Client:
         key = (env.get(ENV_API_KEY) or "").strip()
         if any(ord(ch) < 32 or ord(ch) == 127 for ch in key):
             raise ValueError(f"{ENV_API_KEY} contains a control character")  # never the key itself
+        tenant = (env.get(ENV_TENANT) or "").strip()
+        if tenant and not _TENANT.fullmatch(tenant):
+            raise ValueError(f"{ENV_TENANT} must be a tenant id or domain name")
         timeout = float(env.get(ENV_TIMEOUT) or DEFAULT_TIMEOUT)
-        return cls(endpoint.rstrip("/"), deployment, key or None, timeout, **kw)
+        return cls(endpoint.rstrip("/"), deployment, key or None, timeout, tenant=tenant or None, **kw)
 
     def _credential(self) -> tuple[str, str]:
         """(header name, secret). The secret stays in this call chain only."""
@@ -121,9 +128,10 @@ class Md1Client:
         az = self.which("az")
         if not az:
             raise Md1Error(f"Azure CLI 'az' not found and {ENV_API_KEY} is not set")
+        tenant = ["--tenant", self.tenant] if self.tenant else []
         try:
             proc = self.run([az, "account", "get-access-token", "--resource", RESOURCE,
-                             "--query", "accessToken", "-o", "tsv"],
+                             "--query", "accessToken", "-o", "tsv", *tenant],
                             capture_output=True, text=True, timeout=AZ_TIMEOUT)
         except (OSError, subprocess.SubprocessError) as e:
             raise Md1Error(f"az get-access-token failed: {type(e).__name__}") from None

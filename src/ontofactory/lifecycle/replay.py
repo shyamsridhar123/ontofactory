@@ -6,12 +6,15 @@ repository through `git archive` into a temporary directory, so the --repo worki
 never consults GitHub or any other remote service.
 
 The runner routes with route_at, the function replay recomputes route lines with: the [router] config and [rules]
-modes of the base's tree, the snapshot read in place, and the local model trained in this process, over the issue
-text alone. A route line matches when the lane, its lane_source and the router probabilities to 4 decimals are the
-same, and so are what they rest on: the snapshot's digest (compared first, so a changed snapshot is named as the
-cause), the thresholds and modes of the base's config, the training digest, FEATURE_VERSION, the question wording's
-digest and the rule version. A line of backend rule (the lean factory's keyword lane) is recomputed from its issue
-text alone. A router-downgrade line matches when the route line before it, recomputed, has a router lane below the
+modes of the base's tree, the snapshot read in place, the local model trained in this process over the issue text
+alone, and the concept hits the typed-fact rule reads from the ontology built at the base (--ontology names another
+ontology, and an empty one leaves no hit). A route line matches when the lane, its lane_source and the router
+probabilities to 4 decimals are the same, and so are what they rest on: the snapshot's digest (compared first, so a
+changed snapshot is named as the cause), the thresholds and modes of the base's config, the training digest,
+FEATURE_VERSION, the question wording's digest, the rule version, the typed-fact lane and the hits that made it
+proof. A line of backend rule (the lean factory's keyword lane) is recomputed from its issue text alone, and so is
+--lean's verdict for any route line, which the typed-fact rule never touches. A router-downgrade line matches when
+the route line before it, recomputed, has a router lane below the
 keyword rule's, the downgrade's verdict, whether it acted (the base's router-downgrade mode) and the same rule
 version. An agent-escalation line matches when the item is in the test lane and the agent line just before it is
 the named agent's call, whose recorded RESULT line is NEEDS_PROOF. A check-escalation line matches when every rule it
@@ -48,7 +51,8 @@ CHECK_RULES = attempts.CHECK_RULES  # `ontofactory check` (lifecycle/check.py)
 UPSTREAM = (".ontofactory", "upstream")  # untracked, so read where it is in --repo, never from git
 SHA = re.compile(r"[0-9a-f]{40}")
 # what a recomputed route line is compared on besides its verdict, lane_source and probabilities
-ROUTE_INPUTS = ("thresholds", "train_sha256", "feature_version", "questions_sha256", "rule_version", "modes")
+ROUTE_INPUTS = ("thresholds", "train_sha256", "feature_version", "questions_sha256", "rule_version", "modes",
+                "typed_fact_lane", "typed_fact_hits")
 
 
 def replay(repo: str | Path, record: str | Path, item: str, at: str, *, lean: bool = False,
