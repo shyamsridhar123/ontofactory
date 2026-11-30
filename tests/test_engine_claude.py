@@ -4,7 +4,9 @@ frozen mission gate's own reading of the same bytes (scratch/gate-v2-evidence/ha
 
 import contextlib
 import hashlib
+import io
 import json
+import os
 import re
 import string
 import subprocess
@@ -66,29 +68,52 @@ def with_result(change, data=OK):
     return b"\n".join(lines)
 
 
+class Stdin(io.BytesIO):
+    """The child's stdin: what was written to it goes to inputs when it is closed."""
+
+    def __init__(self, inputs):
+        super().__init__()
+        self.inputs = inputs
+
+    def close(self):
+        if not self.closed:
+            self.inputs.append(self.getvalue())
+        super().close()
+
+
 class FakeProc:
-    """Stands in for subprocess.Popen: records each launch; communicate answers with stdout, after one
-    TimeoutExpired when hang is set."""
+    """Stands in for subprocess.Popen: records each launch and the bytes its stdin got; stdout and stderr read from
+    memory; wait raises TimeoutExpired once when hang is set, and every time when stuck is set, where kill does
+    nothing either (a process that outlives every kill)."""
 
     pid = 4242
 
-    def __init__(self, stdout=b"", returncode=0, stderr=b"", hang=False):
-        self.out, self.code, self.err, self.hang = stdout, returncode, stderr, hang
-        self.calls, self.inputs, self.returncode, self.on_communicate = [], [], None, None
+    def __init__(self, stdout=b"", returncode=0, stderr=b"", hang=False, stuck=False):
+        self.out, self.code, self.err, self.hang, self.stuck = stdout, returncode, stderr, hang, stuck
+        self.calls, self.inputs, self.waits, self.returncode, self.on_launch = [], [], [], None, None
 
     def __call__(self, argv, **kwargs):
         self.calls.append((argv, kwargs))
+        self.returncode, self.stdin = None, Stdin(self.inputs)
+        self.stdout, self.stderr = io.BytesIO(self.out), io.BytesIO(self.err)
+        if self.on_launch:
+            self.on_launch(kwargs["env"])
         return self
 
-    def communicate(self, input=None, timeout=None):
-        self.inputs.append((input, timeout))
-        if self.on_communicate:
-            self.on_communicate(self.calls[-1][1]["env"])
-        if self.hang:
+    def wait(self, timeout=None):
+        self.waits.append(timeout)
+        if self.hang or self.stuck:
             self.hang = False
             raise subprocess.TimeoutExpired("claude", timeout)
         self.returncode = self.code
-        return self.out, self.err
+        return self.code
+
+    def poll(self):
+        return self.returncode
+
+    def kill(self):
+        if not self.stuck:
+            self.returncode = 1
 
 
 @pytest.fixture
@@ -103,6 +128,7 @@ def ready(monkeypatch, tmp_path):
     monkeypatch.setattr(claude, "managed_settings", lambda: [])
     monkeypatch.setattr(claude, "az_tenant", lambda env: TENANT)
     monkeypatch.setattr(claude, "processes", lambda: [])
+    monkeypatch.setattr(claude, "LEFT_FILE", tmp_path / "left.json")  # never the operator's temp folder
     for name in REFUSED:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("ANTHROPIC_FOUNDRY_RESOURCE", RESOURCE)
@@ -141,7 +167,7 @@ def test_argv_matches_the_step_1_probe(ready, popen):
     prompt = "Plan LFS-1: café, naïve {item_id}"
     assert e.run(prompt, cwd="work", allowed_tools=CODE_TOOLS).ok
     ((argv, kwargs),) = proc.calls
-    assert argv == [ready, *PROBE_CODE] and proc.inputs == [(prompt.encode("utf-8"), 3600)]
+    assert argv == [ready, *PROBE_CODE] and proc.inputs == [prompt.encode("utf-8")] and proc.waits == [3600]
     assert kwargs["cwd"] == "work" and not kwargs.get("shell")
     assert (kwargs["stdin"], kwargs["stdout"], kwargs["stderr"]) == (subprocess.PIPE,) * 3
 
@@ -294,7 +320,7 @@ def test_each_call_gets_its_own_config_dir(ready, popen):
     dirs = [Path(kwargs["env"]["CLAUDE_CONFIG_DIR"]) for _, kwargs in proc.calls]
     assert dirs[0] != dirs[1] and all(d.name.startswith("ontofactory-claude-") and not d.exists() for d in dirs)
     held = []  # a file the call left open: removing the folder fails on Windows, and the call still returns
-    proc.on_communicate = lambda env: held.append(open(Path(env["CLAUDE_CONFIG_DIR"]) / "held.txt", "w"))
+    proc.on_launch = lambda env: held.append(open(Path(env["CLAUDE_CONFIG_DIR"]) / "held.txt", "w"))
     try:
         assert e.run("p", "work", ["Read"]).ok
     finally:
@@ -309,31 +335,160 @@ def test_timeout_kills_the_tree_and_keeps_partial_events_and_any_full_counts(rea
     for data, complete in ((OK, True), (fixture("partial"), False)):
         proc = popen(FakeProc(data, returncode=1, hang=True))
         result = engine(ready, timeout_s=5).run("p", "work", CODE_TOOLS)
-        assert killed[-1] == ["taskkill", "/T", "/F", "/PID", "4242"] and proc.inputs[0][1] == 5
+        assert killed[-1] == [claude.TASKKILL, "/T", "/F", "/PID", "4242"] and proc.waits[0] == 5
         assert result.events == data and not result.ok and result.error.startswith("timed out after 5s")
         assert counted(result) is complete and result.usage == (R1_TOKENS if complete else {})
 
 
-def test_survivors_after_a_call_are_killed_and_block_the_next_call(ready, popen, monkeypatch, tmp_path):
-    """Processes started during a call whose command line names its folder are killed after it and reported; one
-    that outlives taskkill refuses the next call. Older processes (an editor on the folder, the factory itself) and
-    processes naming other folders are left alone."""
-    work, later = tmp_path / "clone", int(time.time()) + 60
-    stray = (31, later, f'"C:\\Python\\python.exe" "{work}\\tests\\server.py"')
-    listed = iter([[stray, (32, 0, f"code.exe {work}"), (33, later, "notepad.exe C:\\notes.txt")], [],
-                   [stray], [stray]])
+def stray_and_kills(monkeypatch, listings):
+    """processes() answers with each listing in turn; returns the list taskkill's argv lists go to."""
+    listed = iter(listings)
     monkeypatch.setattr(claude, "processes", lambda: next(listed))
     killed = []
     monkeypatch.setattr(claude.subprocess, "run",
                         lambda argv, **kw: killed.append(argv) or subprocess.CompletedProcess(argv, 0, "", ""))
+    return killed
+
+
+def test_survivors_after_a_call_are_killed_and_block_the_next_call(ready, popen, monkeypatch, tmp_path):
+    """Processes started during a call whose command line names its folder are killed after it and reported; one
+    that outlives taskkill refuses the next call until a new process list shows it gone. Older processes (an editor
+    on the folder, the factory itself) and processes naming other folders are left alone."""
+    work, later = tmp_path / "clone", int(time.time()) + 60
+    stray = (31, later, f'"C:\\Python\\python.exe" "{work}\\tests\\server.py"')
+    first = [stray, (32, 0, f"code.exe {work}"), (33, later, "notepad.exe C:\\notes.txt")]
+    killed = stray_and_kills(monkeypatch, [first, [], [stray], [stray], [stray], [], []])
     proc = popen(FakeProc(OK))
     e = engine(ready)
     result = e.run("p", str(work), CODE_TOOLS)
-    assert result.ok and result.survivors == [f"31 {stray[2]}"] and killed == [["taskkill", "/T", "/F", "/PID", "31"]]
+    assert result.ok and result.survivors == [f"31 {stray[2]}"]
+    assert killed == [[claude.TASKKILL, "/T", "/F", "/PID", "31"]]
     result = e.run("p", str(work), CODE_TOOLS)  # this time the process outlives taskkill
     assert result.survivors == [f"31 {stray[2]}"] and len(proc.calls) == 2
-    result = e.run("p", str(work), CODE_TOOLS)  # refused: no third launch
+    result = e.run("p", str(work), CODE_TOOLS)  # refused while the process list still shows it: no third launch
     assert len(proc.calls) == 2 and result.ok is False and result.events is None and "31" in result.error
+    result = e.run("p", str(work), CODE_TOOLS)  # gone now: the block clears
+    assert result.ok and len(proc.calls) == 3 and e.left == []
+
+
+def test_a_new_engine_is_refused_while_a_process_an_earlier_one_left_still_runs(ready, popen, monkeypatch, tmp_path):
+    """Each driver run builds its own engine, so what a call left goes to LEFT_FILE as well; a later engine reads it,
+    refuses while the process list still shows that pid with that creation time, and starts once it is gone. A pid
+    that came back with another creation time is another process."""
+    work, later = tmp_path / "clone", int(time.time()) + 60
+    stray = (31, later, f'"C:\\Python\\python.exe" "{work}\\tests\\server.py"')
+    reused = (31, later + 5, "another.exe")
+    stray_and_kills(monkeypatch, [[stray], [stray], [stray], [reused], []])
+    proc = popen(FakeProc(OK))
+    assert engine(ready).run("p", str(work), CODE_TOOLS).survivors == [f"31 {stray[2]}"]
+    assert json.loads(claude.LEFT_FILE.read_text(encoding="utf-8")) == [list(stray)]
+    later_engine = engine(ready)  # a new factory process
+    result = later_engine.run("p", str(work), CODE_TOOLS)
+    assert result.ok is False and result.events is None and "31" in result.error and len(proc.calls) == 1
+    result = later_engine.run("p", str(work), CODE_TOOLS)
+    assert result.ok and len(proc.calls) == 2 and not claude.LEFT_FILE.exists()
+
+
+def test_a_call_that_outlives_every_kill_blocks_the_next_call(ready, popen, monkeypatch):
+    """Claude Code's own command line never names the folder, so a claude.exe that taskkill and TerminateProcess could
+    not end is kept by its pid."""
+    later = int(time.time()) + 60
+    child = (4242, later, '"C:\\tools\\claude.exe" -p --output-format stream-json')
+    killed = stray_and_kills(monkeypatch, [[], [child], [child], [], []])
+    proc = popen(FakeProc(OK, stuck=True))
+    e = engine(ready, timeout_s=5)
+    result = e.run("p", "work", CODE_TOOLS)
+    assert killed == [[claude.TASKKILL, "/T", "/F", "/PID", "4242"]] and result.error.startswith("timed out after 5s")
+    assert result.survivors == [f"4242 {child[2]}"] and e.left == [child]
+    assert "4242" in e.run("p", "work", CODE_TOOLS).error and len(proc.calls) == 1
+    proc.stuck = False
+    assert e.run("p", "work", CODE_TOOLS).ok and len(proc.calls) == 2
+
+
+def test_a_process_list_that_cannot_be_read_is_reported_and_blocks_the_next_call(ready, popen, monkeypatch):
+    """A list that cannot be read never reads as no process left: the call reports it, and the next call waits for
+    a list that can be read."""
+    stray_and_kills(monkeypatch, [None, None, [], []])
+    proc = popen(FakeProc(OK))
+    e = engine(ready)
+    result = e.run("p", "work", CODE_TOOLS)
+    assert result.ok and result.survivors == ["the process list could not be read after the call"]
+    result = e.run("p", "work", CODE_TOOLS)
+    assert result.ok is False and "could not be read" in result.error and len(proc.calls) == 1
+    assert e.run("p", "work", CODE_TOOLS).ok and len(proc.calls) == 2
+
+
+def test_processes_is_none_when_windows_cannot_list_them(monkeypatch):
+    """PowerShell from System32 by its full path, never a powershell.exe in the working folder; a failed, empty or
+    timed-out listing is None."""
+    if os.name != "nt":
+        assert claude.processes() == []
+        return
+    seen = []
+
+    def listing(answer):
+        def run(argv, **kw):
+            seen.append(argv[0])
+            if isinstance(answer, Exception):
+                raise answer
+            return subprocess.CompletedProcess(argv, *answer)
+        return run
+
+    for answer in ((1, "", "WMI error"), (0, "", ""), subprocess.TimeoutExpired("powershell", 120), OSError("gone")):
+        monkeypatch.setattr(claude.subprocess, "run", listing(answer))
+        assert claude.processes() is None
+    monkeypatch.setattr(claude.subprocess, "run", listing((0, "8\t1796000000\tC:\\Windows\\a.exe x\n", "")))
+    assert claude.processes() == [(8, 1796000000, "C:\\Windows\\a.exe x")]
+    assert set(seen) == {claude.POWERSHELL} and Path(claude.POWERSHELL).is_absolute()
+
+
+def test_az_found_in_the_working_folder_is_not_run(monkeypatch):
+    """shutil.which searches the factory's working folder first unless NoDefaultCurrentDirectoryInExePath is set in
+    the factory's own environment, so a relative answer is an az planted there: no tenant, and the call is refused."""
+    ran = []
+    monkeypatch.setattr(claude.shutil, "which", lambda name, path=None: ".\\az.CMD")
+    monkeypatch.setattr(claude.subprocess, "run", lambda argv, **kw: ran.append(argv))
+    assert claude.az_tenant({"PATH": "C:\\bin"}) is None and ran == []
+
+
+# a stand-in for Claude Code: python running this code with the prompt on stdin
+@pytest.fixture
+def child(monkeypatch, ready):
+    def install(code):
+        argv = [sys.executable, "-c", code]
+        monkeypatch.setattr(claude.ClaudeEngine, "argv", lambda self, tools, max_turns=None: argv)
+        monkeypatch.setattr(claude, "_binary_problem", lambda path: None)
+    return install
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows writes a pipe synchronously; taskkill is Windows only")
+def test_a_child_that_never_reads_its_stdin_is_still_killed_at_the_limit(child, tmp_path):
+    """Popen.communicate on Windows writes stdin before its timed wait starts, so a prompt larger than the pipe
+    buffer, sent to a child that never reads it, held the call until the child exited by itself."""
+    child("import time; time.sleep(60)")
+    started = time.monotonic()
+    result = engine("claude", timeout_s=2).run("x" * 1_000_000, str(tmp_path), CODE_TOOLS)
+    assert time.monotonic() - started < 20 and result.error.startswith("timed out after 2s")
+
+
+def test_a_descendant_holding_stdout_open_does_not_hold_up_a_finished_call(child, monkeypatch, tmp_path):
+    """A process the call started that inherits stdout keeps the pipe open after Claude Code exits: the call ends
+    when Claude Code does, and keeps every byte it wrote, instead of waiting for an EOF that never comes."""
+    monkeypatch.setattr(claude, "READ_GRACE_S", 2)
+    pid_file = tmp_path / "grandchild.pid"
+    child("import subprocess, sys; sys.stdin.buffer.read()\n"
+          f"g = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'], stdout=sys.stdout, "
+          f"stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+          f"open({str(pid_file)!r}, 'w').write(str(g.pid))\n"
+          f"sys.stdout.buffer.write({OK!r}); sys.stdout.flush()")
+    try:
+        started = time.monotonic()
+        result = engine("claude", timeout_s=30).run("p", str(tmp_path), CODE_TOOLS)
+        assert time.monotonic() - started < 20
+        assert result.ok and result.events == OK and counted(result)
+    finally:
+        with contextlib.suppress(OSError, ValueError):
+            os.kill(int(pid_file.read_text()), 9)
 
 
 # ---------------------------------------------------------------- reading the stream

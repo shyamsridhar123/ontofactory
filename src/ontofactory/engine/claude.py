@@ -8,12 +8,16 @@ stream-json on stdout, manual permission mode with prompts off, --restricted and
 stage names, git, gh, docker, curl and wget denied, a 10 US dollar cap per call, and an allowlisted environment.
 
 The prompt goes on stdin as UTF-8 bytes, never in argv: Windows caps a command line at 32,767 characters, and the
-prompt holds issue text, which should never pass through command-line parsing.
+prompt holds issue text, which should never pass through command-line parsing. It is written from a thread of its own,
+and stdout and stderr are read as they arrive, because Windows writes a pipe synchronously and a process the call
+started can hold a pipe open after Claude Code exits: the time limit holds while stdin is written, and a call ends when
+Claude Code does, keeping what it wrote.
 
 A call starts nothing, and returns ok False with no events, while a credential, host or gateway variable is set in
 the factory's environment, the resource is missing or is not a bare resource name, there is no tenant to check az
 against, the binary's sha256 is not the pinned build's, managed settings would reach the call, az's default account
-is in another tenant, or a process an earlier call left is still running.
+is in another tenant, or a process an earlier call left, in this factory process or an earlier one (LEFT_FILE), is
+still running or cannot be checked because the process list cannot be read.
 
 parse_stream reads stdout as mission gate version 2 reads it (claude_events): lines split on LF only, the CLI version
 from the init event, the model ids from every assistant event except Claude Code's own <synthetic> one and from every
@@ -23,6 +27,7 @@ model a count above 0. events keeps stdout as bytes, as it arrived, for the fact
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -30,6 +35,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -69,6 +75,12 @@ POLICY_DIRS = ("C:\\Program Files\\ClaudeCode", "C:\\ProgramData\\ClaudeCode")
 TOKENS = {"input": "inputTokens", "cache_read": "cacheReadInputTokens", "cache_write": "cacheCreationInputTokens",
           "output": "outputTokens"}  # the factory log's token kinds and the modelUsage fields they sum
 SYNTHETIC = "<synthetic>"  # the model id Claude Code writes on a message it made itself, such as an API error notice
+SYSTEM32 = Path(os.environ.get("SYSTEMROOT", "C:\\Windows")) / "System32"  # by full path, never a copy in the cwd
+POWERSHELL = str(SYSTEM32 / "WindowsPowerShell" / "v1.0" / "powershell.exe")
+TASKKILL = str(SYSTEM32 / "taskkill.exe")
+LEFT_FILE = Path(tempfile.gettempdir()) / "ontofactory-claude-left.json"  # what calls left running, for later processes
+READ_GRACE_S = 10.0  # how long output may trail Claude Code's exit: a process it started can hold a pipe for good
+UNLISTED = (-1, -1, "the process list could not be read after the call")  # waits for a list that can be read
 
 
 @dataclass
@@ -87,7 +99,7 @@ class EngineResult:
     env_sha256: str | None = None  # sha256 of the child's sorted variable names, LF-joined
     foundry_resource: str | None = None  # the resource the child got
     azure_tenant: str | None = None  # the tenant az's default account was in just before the call
-    survivors: list[str] = field(default_factory=list)  # "<pid> <command line>" of processes killed after the call
+    survivors: list[str] = field(default_factory=list)  # "<pid> <command line>" killed or still running after it
 
 
 class _KeepUnknown(dict):
@@ -196,7 +208,7 @@ class ClaudeEngine:
         self.timeout_s = timeout_s
         self.foundry_resource = foundry_resource  # else ANTHROPIC_FOUNDRY_RESOURCE of the factory's environment
         self.azure_tenant = azure_tenant  # else ONTOFACTORY_ENGINE_TENANT of the factory's environment
-        self.left: list[str] = []  # processes an earlier call left that taskkill could not end: the next call waits
+        self.left: list[tuple[int, int, str]] = []  # (pid, creation time, command line) left running: calls wait
 
     def argv(self, allowed_tools: Sequence[str], max_turns: int | None = None) -> list[str]:
         """probe_foundry.py argv() for these tools: --tools carries their base names, --allowedTools the rules."""
@@ -242,22 +254,32 @@ class ClaudeEngine:
                                         stderr=subprocess.PIPE)
             except OSError as exc:
                 return _refused(start, f"could not start {argv[0]!r}: {exc}")
-            timed_out = False
+            out, err, timed_out = [], [], False
+            pumps = [threading.Thread(target=_drain, args=(proc.stdout, out), daemon=True),
+                     threading.Thread(target=_drain, args=(proc.stderr, err), daemon=True),
+                     threading.Thread(target=_feed, args=(proc.stdin, prompt.encode("utf-8")), daemon=True)]
+            for pump in pumps:
+                pump.start()
             try:
-                out, err = proc.communicate(prompt.encode("utf-8"), timeout=limit)
+                proc.wait(timeout=limit)  # the process, not its pipes, which a process it started may hold open
             except subprocess.TimeoutExpired:
                 timed_out = True
                 _kill(proc.pid)
-                try:
-                    out, err = proc.communicate(timeout=60)
-                except subprocess.TimeoutExpired:  # ponytail: a process outside the tree holds stdout; its bytes are lost
-                    out, err = b"", b""
-        result = parse_stream(out, proc.returncode, err.decode("utf-8", "replace"))
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    proc.wait(timeout=60)
+            if proc.poll() is None:  # taskkill could not end it: TerminateProcess through this process's own handle
+                with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                    proc.kill()
+                    proc.wait(timeout=10)
+            until = time.monotonic() + READ_GRACE_S
+            for pump in pumps:  # what arrived by the exit; a pipe a descendant still holds gives no EOF
+                pump.join(max(0.0, until - time.monotonic()))
+        result = parse_stream(b"".join(out), proc.returncode, b"".join(err).decode("utf-8", "replace"))
         if timed_out:
             result.ok, result.error = False, _join(f"timed out after {limit:g}s", result.error or "")
         result.duration_s, result.env_sha256 = time.monotonic() - start, env_sha256(env)
         result.foundry_resource, result.azure_tenant = resource, found
-        result.survivors = self._reap(str(cwd), begun)
+        result.survivors = self._reap(str(cwd), begun, proc.pid if proc.poll() is None else None)
         return result
 
     def _refusal(self, resource: str, tenant: str) -> str | None:
@@ -271,18 +293,51 @@ class ClaudeEngine:
         if not tenant:
             return (f"refusing to start: no tenant to check az's sign-in against; pass azure_tenant or set {TENANT_ENV} "
                     "to protocol.md's azure_tenant")
-        if self.left:
-            return f"refusing to start: processes an earlier call left are still running: {'; '.join(self.left)}"
+        if (left := self._left_running()) is None:
+            return "refusing to start: the process list could not be read to check what earlier calls left running"
+        if left:
+            return ("refusing to start: processes an earlier call left are still running: "
+                    + "; ".join(f"{pid} {cmd}" for pid, _, cmd in left))
         return None
 
-    def _reap(self, cwd: str, begun: float) -> list[str]:
+    def _left_running(self) -> list[tuple[int, int, str]] | None:
+        """What earlier calls left, in this process (self.left) or an earlier one (LEFT_FILE), that still runs: an entry
+        whose pid and creation time no longer appear together has ended. None when the process list cannot be read."""
+        try:
+            saved = [(pid, created, cmd) for pid, created, cmd in json.loads(LEFT_FILE.read_text(encoding="utf-8"))]
+        except (OSError, ValueError, TypeError):  # no file, or not this list
+            saved = []
+        want = {(pid, created) for pid, created, _ in (*self.left, *saved)}
+        if not want:
+            return []
+        listed = processes()
+        return None if listed is None else self._keep([p for p in listed if (p[0], p[1]) in want])
+
+    def _keep(self, left: list) -> list:
+        """What later calls wait on, here and, through LEFT_FILE, in later factory processes."""
+        self.left = left
+        with contextlib.suppress(OSError):
+            if left:
+                LEFT_FILE.write_text(json.dumps(left), encoding="utf-8")
+            else:
+                LEFT_FILE.unlink(missing_ok=True)
+        return left
+
+    def _reap(self, cwd: str, begun: float, child: int | None = None) -> list[str]:
         """Kill each process started since `begun` whose command line names cwd (taskkill /T reaches only the tree it
-        can see); any still listed afterwards blocks the next call. Returns what was found."""
+        can see), then list again. What still runs, with the call's own process when no kill ended it (its command line
+        never names cwd), is kept for later calls to wait on, and so is a list that could not be read. Returns what
+        was found."""
         found = survivors(cwd, begun)
-        for pid, _ in found:
+        for pid, _, _ in found or ():
             _kill(pid)
-        self.left = [f"{pid} {cmd}" for pid, cmd in survivors(cwd, begun)] if found else []
-        return [f"{pid} {cmd}" for pid, cmd in found]
+        listed = processes() if found or child is not None else []
+        if found is None or listed is None:
+            self._keep([*(found or ()), UNLISTED])
+            return [f"{pid} {cmd}" for pid, _, cmd in found or ()] + [UNLISTED[2]]
+        killed = {(pid, created) for pid, created, _ in found}
+        left = self._keep([p for p in listed if (p[0], p[1]) in killed or p[0] == child])
+        return [f"{pid} {cmd}" for pid, _, cmd in (*found, *(p for p in left if p[0] == child))]
 
 
 def managed_settings() -> list[str]:
@@ -308,7 +363,7 @@ def az_tenant(env: Mapping[str, str]) -> str | None:
     """The tenant az's default account is in (`az account show --query tenantId -o tsv`), run with the child's
     environment from SystemRoot, as Claude Code runs az; None when az cannot say."""
     az = shutil.which("az", path=env.get("PATH"))
-    if not az:
+    if not az or not os.path.isabs(az):  # which() looks in the factory's own working folder first: an az planted there
         return None
     try:
         proc = subprocess.run([az, "account", "show", "--query", "tenantId", "-o", "tsv"], capture_output=True,
@@ -318,44 +373,64 @@ def az_tenant(env: Mapping[str, str]) -> str | None:
     return (proc.stdout.strip() or None) if proc.returncode == 0 else None
 
 
-def processes() -> list[tuple[int, int, str]]:
-    """(pid, creation time in epoch seconds, command line) of every process Windows lists; [] elsewhere, or when the
-    list cannot be read."""
+def processes() -> list[tuple[int, int, str]] | None:
+    """(pid, creation time in epoch seconds, command line) of every process Windows lists, [] elsewhere, and None when
+    the list cannot be read (PowerShell failed, timed out or listed nothing, which a running system never does), so a
+    failure never reads as no process left."""
     if os.name != "nt":
         return []  # ponytail: Windows only, where the pinned binary runs
     script = ("Get-CimInstance Win32_Process | Where-Object CreationDate | ForEach-Object { \"$($_.ProcessId)`t"
               "$(([DateTimeOffset]$_.CreationDate).ToUnixTimeSeconds())`t$($_.CommandLine)\" }")
     try:
-        proc = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+        proc = subprocess.run([POWERSHELL, "-NoProfile", "-NonInteractive", "-Command", script],
                               capture_output=True, encoding="utf-8", errors="replace", timeout=120)
     except (OSError, subprocess.SubprocessError):
-        return []
+        return None
     out = []
     for line in proc.stdout.splitlines():
         pid, _, rest = line.partition("\t")
         created, _, cmd = rest.partition("\t")
         if pid.isdigit() and created.isdigit():
             out.append((int(pid), int(created), cmd))
-    return out
+    return out if proc.returncode == 0 and out else None
 
 
-def survivors(cwd: str, begun: float) -> list[tuple[int, str]]:
-    """(pid, command line) of each process created at or after `begun` whose command line names cwd. Older processes
-    (an editor open on the folder, the factory itself) are never touched. ponytail: a process started with relative
-    paths only is not seen; a job object around the call would catch every descendant."""
+def survivors(cwd: str, begun: float) -> list[tuple[int, int, str]] | None:
+    """(pid, creation time, command line) of each process created at or after `begun` whose command line names cwd;
+    None when the list cannot be read. Older processes (an editor open on the folder, the factory itself) are never
+    touched. ponytail: a process started with relative paths only is not seen; a job object around the call would
+    catch every descendant."""
     def norm(text: str) -> str:
         return text.replace("\\", "/").lower()
 
+    listed = processes()
+    if listed is None:
+        return None
     want = norm(os.path.abspath(cwd))
-    return [(pid, cmd) for pid, created, cmd in processes()
+    return [(pid, created, cmd) for pid, created, cmd in listed
             if created >= int(begun) and pid != os.getpid() and want in norm(cmd)]
 
 
 def _kill(pid: int) -> None:
-    try:
-        subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True, timeout=60)
-    except (OSError, subprocess.SubprocessError):
-        pass
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        subprocess.run([TASKKILL, "/T", "/F", "/PID", str(pid)], capture_output=True, timeout=60)
+
+
+def _drain(pipe, chunks: list) -> None:
+    """Read a pipe to EOF in pieces, so what arrived is kept when EOF never comes; closed at EOF."""
+    with contextlib.suppress(OSError, ValueError):
+        while chunk := pipe.read1(65536):
+            chunks.append(chunk)
+        pipe.close()
+
+
+def _feed(pipe, data: bytes) -> None:
+    """Write the prompt and close stdin. On the caller's thread a child that never reads would hold the call past its
+    time limit: Windows writes a pipe synchronously."""
+    with contextlib.suppress(OSError):  # the child exited or closed stdin: BrokenPipeError, or EINVAL on Windows
+        pipe.write(data)
+    with contextlib.suppress(OSError):
+        pipe.close()
 
 
 def _binary_problem(path: str) -> str | None:

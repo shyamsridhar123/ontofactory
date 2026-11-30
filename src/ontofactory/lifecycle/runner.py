@@ -49,9 +49,12 @@ a person answers a card. The runner's own git calls never run repository hooks o
 A call that stops the run. A call that is not counted (metrics.counted: it left no accounting record with all four
 token counts, a cost and raw events, and a lost sign-in or network would fail every later call the same way), a call
 whose raw events hold a credential shape, and a call during which .git/config or a file under .git/hooks/ changed
-stop the run as systemic: no other agent call starts, and the stage fails with evidence that starts `systemic:` and
-names the call's line once it is written. Once the item's calls cost spend_ceiling_usd by Claude Code's estimates,
-the next call is refused, starting nothing.
+stop the run as systemic: no other agent call starts, nothing the call changed is committed, and the stage fails with
+evidence that starts `systemic:` and names the call's line once it is written. Agent-written code also runs outside
+agent calls, as the operator (prove, the test runs, deploy and smoke), so .git/config and .git/hooks/ must stay as
+run() found them: a change seen before a call starts refuses the call, and one seen when a stage ends fails the
+stage, both as systemic. The runner's own git never writes either. Once the item's calls cost spend_ceiling_usd by
+Claude Code's estimates, the next call is refused, starting nothing.
 
 The factory log. lifecycle.json keeps one record per stage and a restart drops records, so every
 stage attempt, route decision, agent call, human action, push, CI round and end of an item is also
@@ -135,6 +138,9 @@ CREDENTIAL_SHAPES = {
     "jwt": re.compile(rb"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"),
     "bearer": re.compile(rb"\bBearer\s+[A-Za-z0-9._~+/=-]{20,}"),
 }
+# a line break or tab inside a stream-json string is a backslash and a letter (two backslashes for JSON text inside a
+# result), which \b takes for no boundary, so a token at the start of a line went unseen: read as a space instead
+_ESCAPES = re.compile(rb"\\+(?:u[0-9a-fA-F]{4}|[nrtbf])")
 # per item, by Claude Code's estimates: the engine design's default (risk Q7), a protocol value the user may change
 SPEND_CEILING_USD = 60.0
 CACHE_DIR = Path(".ontofactory") / "cache"  # code graph and graphify output
@@ -261,6 +267,7 @@ class Runner:
         self._published: set[str] = set()  # commits GitHub has
         self._stop: tuple[object, str] | None = None  # (result, why) of the call that stops this run (_call)
         self._stopped: str | None = None  # the stage evidence for it, naming its line once that is written
+        self._git_seen: dict | None = None  # .git/config and .git/hooks/ as run() found them (_call, _run_stage)
 
     # ------------------------------------------------------------ public
     def run(self, item_id: str, issue: int | str | None = None, restart_from: str | None = None,
@@ -275,6 +282,7 @@ class Runner:
         the runner does not time people, so a driver that does passes them (default: _person)."""
         self._ready()
         self._stop = self._stopped = None  # a rerun after a systemic stop is the protocol's to decide
+        self._git_seen = self._git_state()
         person = self._person(approver_kind, active_minutes)
         if restart_from is not None and restart_from not in STAGES:  # observe is recorded once, and always kept
             raise ValueError(f"unknown stage {restart_from!r}; expected one of {', '.join(STAGES)}")
@@ -382,6 +390,10 @@ class Runner:
             status, evidence = getattr(self, f"_{name}")(item)
         except Exception as exc:  # the stage boundary: record any failure and stop
             status, evidence = "failed", str(exc) if isinstance(exc, StageError) else f"{type(exc).__name__}: {exc}"
+        moved = _changed(self._git_seen, self._git_state()) if self._stop is None else []  # a stop names it already
+        if moved:  # agent-written code ran in the stage outside any call: prove, the test runs, deploy or smoke
+            status, evidence = "failed", (f"systemic: {_git_moved(moved, f'during {name}, outside any agent call')}; "
+                                          f"{evidence}")
         stage.status, stage.evidence, stage.finished_at = status, _clip(evidence, 2000), self._now()
         self._record(item, name, "stage", stage=name, status=status)
         return status in DONE
@@ -864,7 +876,7 @@ class Runner:
         receipt = self._spec_dir(item) / RECEIPT_FILE
         if not receipt.is_file():
             raise StageError(f"no {RECEIPT_FILE} in {self._spec_rel(item)}: verify has not passed")
-        self._git("push", "-u", "origin", branch)
+        self._git("push", "origin", branch)  # no -u: the runner's git writes nothing to .git/config (_run_stage)
         body = self._pr_body(item, receipt.read_text(encoding="utf-8"))
         if item.pr_url:  # a re-run after verify: the PR body must carry the receipt verify just wrote
             self.github.pr_edit(item.pr_url, body)
@@ -976,7 +988,8 @@ class Runner:
                 result = self._call(item, prompt, CODE_TOOLS)
             finally:
                 new, _ = self._settle(item, "fix agent", before, upstream, cards, **self._code_rules(item))
-            if getattr(result, "ok", True):  # a blocked fixer's new card is kept on the branch
+            if getattr(result, "ok", True) and self._stop is None:  # a blocked fixer's new card is kept on the branch;
+                # a call that stops the run leaves its work uncommitted and unpushed, for the operator to look at
                 commit = self._commit(f"{item.id}: fix attempt {attempt}") and self._git("rev-parse", "HEAD")
         except StageError as exc:
             guard = exc
@@ -1314,7 +1327,8 @@ class Runner:
         checks 7 and 8) and the Claude Code version its events report, its raw events kept under factory-runs/events/
         byte for byte and hashed, digests of the prompt templates and of the brief and impact text it got, and the
         reply's RESULT line (what replay recomputes an agent-escalation line from). engine_env_sha256,
-        foundry_resource and azure_tenant ride along for the pilot driver; the gate reads none of them. A call that
+        foundry_resource and azure_tenant ride along for the pilot driver, and survivors names what the engine killed
+        or found still running after the call; the gate reads none of them. A call that
         is not counted (metrics.counted: a refusal, a start failure, a call cut off before its first accounting
         record, an engine that kept no events) is a failed call: an error, none of the counts and the events that
         arrived, so it is counted as unmetered and never as a call with a null. A counted call that stopped badly
@@ -1340,7 +1354,8 @@ class Runner:
                            result=_result_line(getattr(result, "text", None) or ""),
                            engine_env_sha256=getattr(result, "env_sha256", None),
                            foundry_resource=getattr(result, "foundry_resource", None),
-                           azure_tenant=getattr(result, "azure_tenant", None), **extra)
+                           azure_tenant=getattr(result, "azure_tenant", None),
+                           survivors=list(getattr(result, "survivors", None) or []), **extra)
         if self._stop is not None and self._stop[0] is result and not self._stopped:
             self._stopped = f"systemic: line {rec['seq']} ({role}): {self._stop[1]}"
 
@@ -1443,15 +1458,22 @@ class Runner:
 
     def _call(self, item: Item, prompt: str, tools: list[str]):
         """One agent call, counted in the item's metrics. Its log line is written once the stage's
-        guards ran (_settle), or after the fix attempt's commit (_fix). Refused, starting nothing, once the item's
-        calls cost the spend ceiling by Claude Code's estimates. A call that is not counted, whose raw events hold a
-        credential shape, or during which .git/config or a file under .git/hooks/ changed stops the run (_stop): no
-        later agent call starts, and the stage fails as systemic once the call's line is written."""
+        guards ran (_settle), or after the fix attempt's commit (_fix). Refused, starting nothing, once a call stopped
+        the run (whatever the caller does next), once the item's calls cost the spend ceiling by Claude Code's
+        estimates, and as systemic when .git/config or .git/hooks/ differ from what run() found. A call that is not
+        counted, whose raw events hold a credential shape, or during which .git/config or a file under .git/hooks/
+        changed stops the run (_stop): no later agent call starts, and the stage fails as systemic once the call's line
+        is written."""
+        if self._stop is not None:
+            raise StageError(self._stopped or self._stop[1])
         spent = item.metrics.get("agent_cost_usd", 0.0)
         if spent >= self.spend_ceiling_usd:
             raise StageError(f"refused: {item.id}'s agent calls cost {spent:.4f} USD by Claude Code's estimates, the "
                              f"per-run ceiling of {self.spend_ceiling_usd:g} USD, so no further agent call starts")
         git_before = self._git_state()
+        if moved := _changed(self._git_seen, git_before):  # agent-written code ran outside a call: prove, the tests
+            self._stop = (None, f"systemic: {_git_moved(moved, 'outside any agent call since the run started')}")
+            raise StageError(self._stop[1])
         result = self.engine.run(prompt, cwd=str(self.repo), allowed_tools=tools,
                                  max_turns=self.config.engine.max_turns, timeout=self.timeout_s)
         add_engine_result(item.metrics, result)
@@ -1462,19 +1484,19 @@ class Runner:
         if kinds := credential_shapes(getattr(result, "events", None)):
             why.append(f"its raw events, kept because the gate recounts the call from them, hold a {', '.join(kinds)} "
                        "credential shape: rotate the secret before anything else runs")
-        if changed := sorted(p for p in git_before.keys() | git_after.keys() if git_before.get(p) != git_after.get(p)):
-            why.append(f".git/config or .git/hooks/ changed during the call ({', '.join(changed)}): a hook or an "
-                       "fsmonitor there runs the next time a person uses git in the clone, so restore them first")
+        if changed := _changed(git_before, git_after):
+            why.append(_git_moved(changed, "during the call"))
         if why and self._stop is None:
             self._stop = (result, "; ".join(why))
         return result
 
     def _git_state(self) -> dict[str, bytes | None]:
         """.git/config and every file under .git/hooks/ in the clone, which a later git run by a person executes (a
-        hook, or an fsmonitor in config); the runner's own git disables both (_git_proc)."""
+        hook, or an fsmonitor in config); the runner's own git disables both (_git_proc). A file that cannot be read,
+        held locked by a process an agent started, say, reads as its error, so it shows as a change."""
         git_dir = self.repo / ".git"
         files = [git_dir / "config", *(p for p in (git_dir / "hooks").rglob("*") if p.is_file())]
-        return {p.relative_to(self.repo).as_posix(): _read_bytes(p) for p in files}
+        return {p.relative_to(self.repo).as_posix(): _state_bytes(p) for p in files}
 
     def _spec_dir(self, item: Item) -> Path:
         return self.repo / self.config.pdd.specs_dir / item.id
@@ -1499,7 +1521,7 @@ class Runner:
         if self._git_proc("rev-parse", "--verify", "--quiet", f"refs/heads/{branch}").returncode == 0:
             self._git("checkout", branch)
         else:
-            self._git("checkout", "-b", branch, self.config.project.default_branch)
+            self._git("checkout", "--no-track", "-b", branch, self.config.project.default_branch)
         return branch
 
     def _commit(self, message: str) -> str | None:
@@ -1657,8 +1679,20 @@ def _require_ok(result: object) -> object:
 
 
 def credential_shapes(data: object) -> list[str]:
-    """The kinds of credential shape (CREDENTIAL_SHAPES) in a call's raw event bytes: kinds only, never a match."""
-    return [kind for kind, shape in CREDENTIAL_SHAPES.items() if isinstance(data, bytes) and shape.search(data)]
+    """The kinds of credential shape (CREDENTIAL_SHAPES) in a call's raw event bytes, each JSON escape of a line break
+    or tab read as a space (_ESCAPES): kinds only, never a match."""
+    text = _ESCAPES.sub(b" ", data) if isinstance(data, bytes) else b""
+    return [kind for kind, shape in CREDENTIAL_SHAPES.items() if shape.search(text)]
+
+
+def _changed(before: dict | None, after: dict) -> list[str]:
+    """The paths whose bytes differ between two Runner._git_state readings; none without a reading to compare with."""
+    return [] if before is None else sorted(p for p in before.keys() | after.keys() if before.get(p) != after.get(p))
+
+
+def _git_moved(paths: Sequence[str], when: str) -> str:
+    return (f".git/config or .git/hooks/ changed {when} ({', '.join(paths)}): a hook or an fsmonitor there runs the "
+            "next time a person uses git in the clone, so restore them first")
 
 
 def _number(url: str | None) -> int | None:
@@ -1756,6 +1790,13 @@ def _bytecode(path: str) -> bool:
 
 def _read_bytes(path: Path) -> bytes | None:
     return path.read_bytes() if path.is_file() else None
+
+
+def _state_bytes(path: Path) -> bytes | None:
+    try:
+        return _read_bytes(path)
+    except OSError as exc:  # a change like any other, never an error that loses the call's line
+        return f"unreadable: errno {exc.errno}".encode()
 
 
 def _links(root: Path) -> list[str]:

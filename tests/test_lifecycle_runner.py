@@ -2663,3 +2663,133 @@ def test_a_credential_shape_in_a_stream_is_stored_and_stops_the_run(f):
     evidence = item.stage("plan").evidence
     assert evidence.startswith("systemic: ") and f"line {call['seq']}" in evidence and "github" in evidence
     assert token not in evidence and [c.name for c in f.engine.calls] == ["plan"]
+
+
+TOKEN = "gh" + "p_" + "A1b2C3d4" * 5  # shapes assembled so that this file holds none
+JWT = "ey" + "JhbGciOiJIUzI1NiJ9.ey" + "JzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJlLXZhbHVl"
+KEY_ID = "AK" + "IA" + "Z7Q2" * 4
+
+
+def tool_result(text):
+    return {"type": "user", "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "toolu_1", "content": text}]}}
+
+
+def write_input(text):
+    return {"type": "assistant", "message": {"model": "claude-opus-5", "content": [
+        {"type": "tool_use", "id": "toolu_1", "name": "Write", "input": {"file_path": "C:/w/x.py", "content": text}}]}}
+
+
+@pytest.mark.parametrize("event, kind", [
+    (tool_result("     1\tfirst = 1\n     2\t" + TOKEN + "\n"), "github"),  # Read puts a tab before every line
+    (write_input("first = 1\n" + TOKEN + "\n"), "github"),
+    (tool_result("x\n" + JWT), "jwt"),
+    (tool_result("out\t" + KEY_ID), "aws_key_id"),
+    (tool_result("h\nBearer " + "a" * 30), "bearer"),
+    (tool_result(json.dumps({"token": "line\n" + TOKEN})), "github"),  # JSON text inside a result: escaped twice
+], ids=["read result line 2", "write input line 2", "jwt after a newline", "key id after a tab",
+        "bearer after a newline", "escaped twice"])
+def test_credential_shapes_see_a_token_after_an_escaped_line_break_or_tab(event, kind):
+    """In stream-json a line break or a tab inside a string is a backslash and a letter, so a token at the start of a
+    line followed a word character and the shapes' leading \\b never matched it there. The same token glued to a
+    word is still no hit."""
+    line = json.dumps(event, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    assert runner_mod.credential_shapes(line) == [kind]
+    assert runner_mod.credential_shapes(line.replace(b"\\n", b"x").replace(b"\\t", b"x")) == []
+
+
+@pytest.mark.parametrize("stop", ["credential shape", "git config"])
+def test_a_fix_call_that_stops_the_run_commits_and_pushes_nothing(f, stop):
+    """A fix call that stops the run leaves its work uncommitted in the clone for the operator: no fix-attempt commit,
+    nothing pushed, so a secret it also wrote into a file never reaches origin, and the runner's own git never commits
+    or pushes under a .git/config the call planted. Verify fails as systemic naming the fix line, and no second fix
+    call starts."""
+    run = f.engine.run
+
+    def fix_stops(prompt, cwd, allowed_tools, max_turns, timeout):
+        result = run(prompt, cwd, allowed_tools, max_turns, timeout)
+        if prompt.startswith("PROMPT fix"):
+            if stop == "credential shape":
+                result = streamed(STREAM.replace(b'"result":"OK"', b'"result":"OK ' + TOKEN.encode() + b'"'),
+                                  result.text)
+            else:
+                config = Path(cwd) / ".git" / "config"
+                config.write_text(config.read_text() + "[core]\n\tfsmonitor = planted.exe\n")
+        return result
+
+    f.engine.run = fix_stops
+    item = f.through_decide()
+    (fix,) = [r for r in agent_calls(f) if r["role"] == "fix"]
+    evidence = item.stage("verify").evidence
+    assert statuses(item)[-1] == ("verify", "failed") and evidence.startswith(f"systemic: line {fix['seq']} (fix): ")
+    assert fix["commit"] is None and [c.name for c in f.engine.calls].count("fix") == 1
+    assert "fix attempt" not in git(f.repo, "log", "--format=%s", "main..factory/LFS-1")
+    assert git(f.tmp / "origin.git", "for-each-ref", "refs/ontofactory") == ""
+    assert git(f.repo, "-c", "core.fsmonitor=false", "status", "--porcelain", "--", "app/discount.py")  # kept
+
+
+@pytest.mark.parametrize("when", ["before the fix call", "after the last call"])
+def test_a_hook_planted_outside_any_agent_call_stops_the_run(f, when):
+    """Agent-written code also runs outside agent calls, as the operator: verify's prove and test runs, deploy and
+    smoke. A hook it plants under .git/hooks/ is seen before the next call starts, or else when the stage it ran in
+    ends, and the run stops as systemic before anything later runs."""
+    proved, prove = [], f.prover.prove
+
+    def planting(spec_dir):
+        proved.append(spec_dir)
+        if len(proved) == (1 if when == "before the fix call" else 2):
+            (f.repo / ".git" / "hooks" / "pre-push").write_text("#!/bin/sh\necho planted\n")
+        return prove(spec_dir)
+
+    f.prover.prove = planting
+    item = f.through_decide()
+    evidence = item.stage("verify").evidence
+    assert statuses(item)[-1] == ("verify", "failed") and evidence.startswith("systemic: ")
+    assert ".git/hooks/pre-push" in evidence and "outside any agent call" in evidence
+    assert [c.name for c in f.engine.calls].count("fix") == (0 if when == "before the fix call" else 1)
+    assert item.stage("pr") is None and not [r for r, _ in log_lines(f) if r["kind"] == "push"]
+
+
+def test_an_unreadable_file_under_git_hooks_still_logs_the_call(f, monkeypatch):
+    """A file under .git/hooks/ that a process the call started holds locked cannot be read after the call: that is a
+    change, which stops the run, and never an error that loses the call's line."""
+    read = runner_mod._read_bytes
+
+    def locked(path):
+        if path.name == "locked-by-agent":
+            raise PermissionError(13, "Permission denied", str(path))
+        return read(path)
+
+    monkeypatch.setattr(runner_mod, "_read_bytes", locked)
+    f.engine.actions["plan"] = lambda root, spec: (root / ".git" / "hooks" / "locked-by-agent").write_text("x")
+    item = f.runner().run("LFS-1", issue=1)
+    evidence = item.stage("plan").evidence
+    assert statuses(item)[-1] == ("plan", "failed") and evidence.startswith("systemic: line ")
+    assert ".git/hooks/locked-by-agent" in evidence and len(agent_calls(f)) == 1
+
+
+def test_no_agent_call_starts_once_a_call_stopped_the_run(f):
+    """Every call site goes through _call, which refuses once a call stopped the run, so a caller that went on after
+    a stop still starts nothing."""
+    runner = f.runner()
+    runner._stop = (object(), "its raw events hold a github credential shape")
+    with pytest.raises(runner_mod.StageError, match="github credential shape"):
+        runner._call(runner_mod.Item(id="LFS-1", issue_url=ISSUE), "PROMPT fix LFS-1\n", CODE_TOOLS)
+    assert f.engine.calls == []
+
+
+def test_agent_lines_name_the_processes_the_engine_killed_after_the_call(f):
+    """What the adapter killed after a call (EngineResult.survivors) goes on the call's line, a field the gate does not
+    read, so a process an agent left running shows in the log."""
+    f.route, run = TEST_LANE, f.engine.run
+    left = ['31 "C:\\Python\\python.exe" tests\\server.py']
+
+    def leaves_one(*args, **kwargs):
+        result = run(*args, **kwargs)
+        result.survivors = list(left)
+        return result
+
+    f.engine.run = leaves_one
+    f.runner().run("LFS-1", issue=1, stop_after="plan")
+    (call,) = agent_calls(f)
+    assert call["survivors"] == left
