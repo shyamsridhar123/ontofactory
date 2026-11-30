@@ -217,6 +217,8 @@ Rules:
 - Every requirement appears in the intent map, and every C and T id named there exists in contracts.py.
 - Every ensures clause names a requirement that exists in intent.md.
 - Every trusted entry has a trust card and an Empirical verification entry with the same test id.
-- `python -m py_compile specs/{item_id}/contracts.py` succeeds.
+- `python -P -m py_compile specs/{item_id}/contracts.py` succeeds.
+
+Run every shell command as its own Bash call, from the folder you start in, written only as `python -P -m py_compile <files>`. Do not add cd, &&, ;, ||, a pipe, a redirection or a $ variable such as $?. Other forms and other programs may be denied without running, and the Bash result already shows the output and whether the command failed.
 
 End your reply with the line `RESULT: planned, <n> decision cards`.

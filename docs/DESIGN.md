@@ -89,8 +89,7 @@ src/ontofactory/
     receipt.py        Markdown receipt for the PR body; JSON receipt for the ontology
     intent.py         intent.md + decision-cards.md parsing and validation (all cards answered?)
   engine/
-    claude.py         headless `claude -p --output-format json` adapter; usage/cost capture
-    copilot.py        headless GitHub Copilot CLI adapter (`copilot -p`, JSON events); the default engine here
+    claude.py         headless Claude Code adapter (`claude -p`, stream-json events) on Microsoft Foundry
     github.py         gh wrapper: issue view/comment/label, pr create/view/checks/merge, commit statuses
     prompts/          plan.md, plan_test.md, review_intent.md, review_overpromise.md, plan_checks.md, implement.md,
                       implement_test.md, fix.md, review_check.md
@@ -264,10 +263,7 @@ whose outputs equal the original's everywhere is `equivalent`, not a spec gap.
 
 ### Engine
 
-`ClaudeEngine.run(prompt, cwd, allowed_tools, max_turns, timeout) -> EngineResult(text, usage, cost_usd, duration_s, session_id)` using
-`claude -p <prompt> --output-format json --permission-mode acceptEdits --allowedTools ...`.
-
-`CopilotEngine` has the same `run` signature and is chosen when `[engine] command` names copilot (the Claude CLI on this machine is not signed in; Copilot CLI is). The prompt goes to a file under the gitignored `.ontofactory/cache/prompts/` with a random name, so issue text never reaches a command line, and a `.cmd` or `.bat` shim is refused. The stage's tool list maps to Copilot permission rules (`write`, `shell(python)`, `shell(pytest)`), never `--allow-all-tools`; `git push`, `gh`, `docker`, `curl` and `wget` are always denied and the built-in GitHub MCP server is disabled.
+`ClaudeEngine(command, model, max_turns).run(prompt, cwd, allowed_tools, max_turns=, timeout=) -> EngineResult` runs Claude Code 2.1.295, the build whose sha256 `engine/claude.py` pins, on the Microsoft Foundry deployment `model` names, with the argv and child environment of every call recorded before mission gate version 2 froze (scratch/engine-claude-design.md, revision 4): `claude -p --output-format stream-json --verbose --permission-mode manual --permission-prompts none --restricted --safe-mode --strict-mcp-config --no-session-persistence`, `--tools` and `--allowedTools` from the stage's list, `git`, `gh`, `docker`, `curl` and `wget` denied, `--max-budget-usd 10`, the prompt on stdin and a fresh `CLAUDE_CONFIG_DIR` per call. The child environment is an allowlist plus `CLAUDE_CODE_USE_FOUNDRY=1`, `ANTHROPIC_FOUNDRY_RESOURCE` and `AZURE_TOKEN_CREDENTIALS=dev`, so Claude Code signs in through the operator's az login and no key. A call starts nothing while a key, token, gateway or other host variable is set, the resource (`foundry_resource`, else `ANTHROPIC_FOUNDRY_RESOURCE`) is not a bare resource name, the binary's sha256 differs, managed settings would reach it, az's default account is in another tenant than `azure_tenant` (else `ONTOFACTORY_ENGINE_TENANT`), or a process an earlier call left still runs; a `.cmd` or `.bat` shim is refused. `parse_stream` reads stdout as mission gate version 2's `claude_events` does, split on LF only: the CLI version from the init event, the model ids from the assistant events and every `modelUsage` key, and the four token counts and `total_cost_usd` of the last accounting record. On the time limit the process tree is killed and the partial stdout kept; processes started during the call whose command line names its folder are killed after it.
 
 ### Test-integrity guard
 
@@ -358,12 +354,15 @@ recomputes the line (`replay.route_at`): at the base the line names, over the is
 trained in the process (`policy.fresh_model`), never the user-level model cache, and with the concept
 hits of the ontology `route_at` builds there, which only the typed-fact rule reads (no second build). Once a route line recorded a
 snapshot digest, no item routes against another snapshot, and an agent stage that changes the
-snapshot fails. Agent lines carry Copilot's token counts, premium requests, model and CLI version,
-the raw events kept under `factory-runs/events/` with their sha256, the reply's `RESULT` line, and digests of
+snapshot fails. Agent lines carry the four token counts and `cost_usd` of the call's last accounting record,
+the model ids and the Claude Code version its events report, the raw events kept under `factory-runs/events/`
+as they arrived with their sha256, the reply's `RESULT` line, and digests of
 the prompt templates and of the brief and impact text the agent got (empty unless `[rules] brief-impact` is in
-block mode, the default; the check reviewer gets the brief too). A call whose engine reported less than all
-of that (a timeout, a start failure, a Copilot call that ended before its result event, any Claude
-Code call) is a failed, unmetered call with its error. The log, its
+block mode, the default; the check reviewer gets the brief too). A call that is not counted (`metrics.counted`:
+no accounting record with all four counts, a cost and raw events) is a failed, unmetered call with its error,
+and it stops the run as systemic, as does a call whose events hold a credential shape or during which
+`.git/config` or `.git/hooks/` changed; a counted call that stopped badly after its record keeps its counts and
+its error under `detail`. The log, its
 anchor mark (`attempts.anchored`) and the events stay out of commits. `pr_checks_wait` ignores
 `ontofactory/` and `mission-gate/` statuses, waits for an Actions check run and for the PR head to
 be the head of the item's last push line, which is the head the ci line names; a wait that times out
@@ -417,9 +416,9 @@ in every artifact.
 
 ## Measurement
 
-Per item: lead time, stage durations, agent tokens, premium requests, models and cost, failed agent
-calls (a timeout, a start failure or an error before any usage was reported; counted, never added as
-zero usage), routing probabilities and abstentions, clauses proved / checked / trusted / uncovered,
+Per item: lead time, stage durations, agent tokens, models and cost, failed agent
+calls (no accounting record: a refusal, a start failure or a call cut off before its first record; counted,
+never added as zero usage), routing probabilities and abstentions, clauses proved / checked / trusted / uncovered,
 mutation score, CI duration and result, deploy result, smoke result, incidents within the run that
 suspect the item's PR (change failure). The no-ontology control for the brief (random concepts at the
 same token budget) is a planned experiment, recorded as not run until it runs.

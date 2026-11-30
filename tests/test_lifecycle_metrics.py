@@ -1,16 +1,21 @@
-import subprocess
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
-from ontofactory.engine import copilot
-from ontofactory.lifecycle.metrics import add_engine_result, escaped_defects, item_metrics, summarize
+import pytest
+
+from ontofactory.engine.claude import parse_stream
+from ontofactory.lifecycle import runner
+from ontofactory.lifecycle.metrics import add_engine_result, counted, escaped_defects, failed_call, item_metrics, summarize
 from ontofactory.lifecycle.model import Item, Run, Stage
 
 ENGINE_FIXTURES = Path(__file__).parent / "fixtures" / "engine"
+R1_TOKENS = {"input": 4, "cache_read": 9071, "cache_write": 876, "output": 88}
 
 
-def copilot_result(name):
-    return copilot.parse_events((ENGINE_FIXTURES / name).read_text(encoding="utf-8").splitlines())
+def stream(name, returncode=0):
+    """The EngineResult ClaudeEngine.run builds from this recorded stdout."""
+    return parse_stream((ENGINE_FIXTURES / f"claude_stream_{name}.jsonl").read_bytes(), returncode, "")
 
 
 def stage(name, start, end, status="passed"):
@@ -23,52 +28,33 @@ def merged_item(item_id, pr, lane="proof", abstained=False):
                 stages=[stage("merge", "00:00", "00:01")])
 
 
-def test_engine_results_accumulate_cost_tokens_and_calls():
+def test_failed_call_is_not_counted():
+    """One test decides counted against failed, the one the runner logs agent lines by: integer counts for the four
+    token kinds, a numeric cost_usd and raw events as bytes, whatever ok or the subtype says."""
+    ok = stream("ok")
+    assert counted(ok) and not failed_call(ok) and runner.counted is counted
+    assert counted(stream("max_turns")) and not stream("max_turns").ok  # a turn cap after the record is counted
+    failed = [stream("token_failure", 1), stream("unreachable", 1), stream("partial"), stream("zeroed"),
+              replace(ok, events=None), replace(ok, events=b""), replace(ok, events=ok.events.decode()),
+              replace(ok, cost_usd=None), replace(ok, cost_usd=True), replace(ok, usage={**R1_TOKENS, "output": 88.0}),
+              replace(ok, usage={k: v for k, v in R1_TOKENS.items() if k != "cache_write"}),
+              SimpleNamespace(text="", usage=dict(R1_TOKENS), cost_usd=0.1, duration_s=1.0, ok=True, error=None)]
+    assert [counted(r) for r in failed] == [False] * len(failed)
+    assert all(failed_call(r) for r in failed)
+
+
+def test_claude_token_kinds_cost_and_model_are_kept():
+    """A counted call adds its four token kinds, its cost and its model; a failed call counts in agent_failed_calls and
+    adds no tokens or model, so it never reads as a call that used nothing."""
     metrics = {}
-    for cost in (0.25, None):
-        add_engine_result(metrics, SimpleNamespace(
-            cost_usd=cost, duration_s=10.0,
-            usage={"input_tokens": 100, "output_tokens": 7, "cache_read_input_tokens": 50, "service_tier": "x"}))
-    assert metrics["agent_calls"] == 2
-    assert metrics["agent_cost_usd"] == 0.25
-    assert metrics["agent_duration_s"] == 20.0
-    assert metrics["agent_tokens"] == {"input_tokens": 200, "output_tokens": 14, "cache_read_input_tokens": 100}
-
-
-def test_copilot_token_counts_premium_requests_and_model_are_kept():
-    """Copilot names its token kinds input, cache_read, cache_write and output (copilot_ok.jsonl:4).
-    Keeping only keys that end in _tokens left agent_tokens {} on every Larkspur item."""
-    metrics = {}
-    for _ in range(2):
-        add_engine_result(metrics, copilot_result("copilot_ok.jsonl"))
-    assert metrics["agent_calls"] == 2 and metrics["agent_failed_calls"] == 0
-    assert metrics["agent_tokens"] == {"input": 6, "cache_read": 22234, "cache_write": 19392, "output": 10}
-    assert metrics["agent_premium_requests"] == 2
-    assert metrics["agent_models"] == ["gpt-6.1-sol"]
-
-
-def test_failed_calls_are_recorded_as_failed_and_add_no_usage(monkeypatch, tmp_path):
-    """A timeout, a start failure and an error before any usage checkpoint (copilot_error.jsonl, built
-    from the event types Copilot writes) are failed calls: counted as failed, never as calls that used
-    nothing, and their tokens, premium requests and model stay unknown."""
-    monkeypatch.setattr(copilot.shutil, "which", lambda c: r"C:\Tools\copilot.EXE")
-    failures = iter([subprocess.TimeoutExpired("copilot", 1), OSError("the system cannot find the file")])
-
-    def fake_run(argv, **kw):
-        raise next(failures)
-
-    monkeypatch.setattr(copilot.subprocess, "run", fake_run)
-    engine = copilot.CopilotEngine(timeout_s=1)
-    results = [engine.run("x", cwd=tmp_path, allowed_tools=["Read"]) for _ in range(2)]
-    results.append(copilot_result("copilot_error.jsonl"))  # its result event still reports premiumRequests 0
-    assert [r.ok for r in results] == [False, False, False]
-
-    metrics = {}
-    for result in results:
+    for result in (stream("ok"), stream("ok"), stream("two_models"), stream("token_failure", 1), stream("partial")):
+        result.duration_s = 10.0
         add_engine_result(metrics, result)
-    assert metrics["agent_calls"] == 3 and metrics["agent_failed_calls"] == 3
-    assert metrics["agent_tokens"] == {}
-    assert "agent_premium_requests" not in metrics and "agent_models" not in metrics
+    assert (metrics["agent_calls"], metrics["agent_failed_calls"], metrics["agent_duration_s"]) == (5, 2, 50.0)
+    assert metrics["agent_tokens"] == {"input": 22, "cache_read": 27213, "cache_write": 2828, "output": 294}
+    assert metrics["agent_cost_usd"] == pytest.approx(0.0122305 * 2 + 0.0125805, abs=2e-6)
+    assert metrics["agent_models"] == ["claude-opus-5", "claude-haiku-4-5,claude-opus-5"]
+    assert "agent_premium_requests" not in metrics
 
 
 def test_item_metrics_derives_times_routing_and_receipt():

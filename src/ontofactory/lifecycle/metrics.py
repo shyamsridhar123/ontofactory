@@ -11,22 +11,33 @@ from collections import Counter
 from collections.abc import Iterable, Sequence
 from datetime import datetime
 
+from .attempts import TOKENS, number, whole
 from .model import Item, Run
 
 RECEIPT_KEYS = ("proved", "checked", "trusted", "uncovered")
 
 
+def counted(result: object) -> bool:
+    """A call mission gate version 2 recounts from its raw events (check 8): an integer for each of the four token
+    kinds, a numeric cost_usd and the events as non-empty bytes, whatever ok or the subtype says. A turn cap, a budget
+    stop, a timeout or a crash after the call's accounting record is counted; a refusal, a start failure, a call cut
+    off before its first record and an engine that kept no events are not."""
+    usage, events = getattr(result, "usage", None), getattr(result, "events", None)
+    return (isinstance(usage, dict) and all(whole(usage.get(kind)) for kind in TOKENS)
+            and number(getattr(result, "cost_usd", None)) and isinstance(events, bytes) and bool(events))
+
+
 def failed_call(result: object) -> bool:
-    """A timeout, a start failure or an error before any usage was reported: not ok and no usage."""
-    return not getattr(result, "ok", True) and not result.usage
+    """A call that is not counted: the factory log's failed (unmetered) call."""
+    return not counted(result)
 
 
 def add_engine_result(metrics: dict, result: object) -> None:
-    """Add one engine run's cost, tokens, premium requests, model and wall time to an item's metrics.
+    """Add one engine run's cost, tokens, model and wall time to an item's metrics.
 
-    usage holds token counts by kind: Claude's keys end in _tokens, Copilot's are input, cache_read,
-    cache_write and output. A failed call (see failed_call) counts in agent_failed_calls and adds no
-    tokens, premium requests or model, so it never reads as a call that used nothing.
+    usage holds the four token kinds of the call's last accounting record (input, cache_read, cache_write and
+    output). A failed call (see failed_call) counts in agent_failed_calls and adds no tokens or model, so it
+    never reads as a call that used nothing.
     """
     metrics["agent_calls"] = metrics.get("agent_calls", 0) + 1
     metrics["agent_cost_usd"] = round(metrics.get("agent_cost_usd", 0.0) + (result.cost_usd or 0.0), 6)
@@ -36,12 +47,8 @@ def add_engine_result(metrics: dict, result: object) -> None:
     metrics["agent_failed_calls"] = metrics.get("agent_failed_calls", 0) + int(failed)
     if failed:
         return
-    for key, value in (result.usage or {}).items():
-        if isinstance(value, (int, float)):
-            tokens[key] = tokens.get(key, 0) + value
-    premium = getattr(result, "premium_requests", None)
-    if isinstance(premium, (int, float)):
-        metrics["agent_premium_requests"] = round(metrics.get("agent_premium_requests", 0) + premium, 6)
+    for kind in TOKENS:
+        tokens[kind] = tokens.get(kind, 0) + result.usage[kind]
     model = getattr(result, "model", None)
     if model and model not in metrics.setdefault("agent_models", []):
         metrics["agent_models"].append(model)

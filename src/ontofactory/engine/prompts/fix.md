@@ -62,6 +62,8 @@ Check findings. B1: a changed function calls a framework function that no truste
 - After the fix, run the tests that failed and the fast checks from the repository conventions, and report the results. Some tests need the live sandbox, a Frappe test site, or a command you are not allowed to run: name each one you could not run and say why, and do not stop as blocked for that reason. The runner reruns the repository tests after you finish. `RESULT: blocked` is only for a contract or requirement problem, recorded as a decision card as described below.
 - Do not commit, push, open pull requests or deploy.
 
+Run every shell command as its own Bash call, from the folder you start in, written only as `python -m pytest <args>`, `pytest <args>`, `python -m py_compile <files>` or `python -m ruff <args>`. Do not add cd, &&, ;, ||, a pipe, a redirection or a $ variable such as $?. Other forms and other programs may be denied without running, and the Bash result already shows the output and whether the command failed.
+
 # When the contract is wrong
 
 Stop when a counterexample shows that a clause demands something the requirements and the answered cards do not support, when two clauses contradict each other, when a surviving mutant exposes a requirement the spec does not protect, or when a trusted assumption is false. Make no code change for that problem. Append one card to the end of specs/{item_id}/decision-cards.md, numbered after the highest existing D number, in exactly this shape:

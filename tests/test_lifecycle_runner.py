@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -16,7 +17,7 @@ import pytest
 
 from ontofactory.cli import main as cli_main
 from ontofactory.config import from_dict, load_config
-from ontofactory.engine.copilot import parse_events
+from ontofactory.engine.claude import EngineResult, parse_stream
 from ontofactory.engine.github import GhError
 from ontofactory.lifecycle import runner as runner_mod
 from ontofactory.lifecycle.model import STAGES, load
@@ -26,7 +27,9 @@ from ontofactory.lifecycle.runner import (
 )
 
 ENGINE_FIXTURES = Path(__file__).parent / "fixtures" / "engine"
-COPILOT_EVENTS = (ENGINE_FIXTURES / "copilot_ok.jsonl").read_text(encoding="utf-8")
+STREAM = (ENGINE_FIXTURES / "claude_stream_ok.jsonl").read_bytes()  # R1, a real Claude Code call on Foundry
+R1_TOKENS = {"input": 4, "cache_read": 9071, "cache_write": 876, "output": 88}
+RESOURCE, TENANT = "aihubeastus26267492086", "16b3c013-d300-468d-ac64-7eda0820b6d3"
 DEFAULT_COMMIT = runner_mod._default_commit  # before the autouse fixture below replaces it
 COMMIT = "0123456789abcdef0123456789abcdef01234567"  # the ontofactory commit the log lines name
 ISSUE = "https://github.com/o/r/issues/1"
@@ -81,6 +84,17 @@ class FakeClock:
         return self.t
 
 
+def streamed(data, text="done\nRESULT: done", error=None, returncode=0):
+    """What ClaudeEngine.run returns for this stdout: parse_stream's reading, with the reply text, the child's
+    environment digest, the resource and the tenant; error, when given, marks the call not ok (a timeout, say)."""
+    result = parse_stream(data, returncode, "")
+    result.text, result.duration_s = text, 3.0
+    result.env_sha256, result.foundry_resource, result.azure_tenant = "e" * 64, RESOURCE, TENANT
+    if error:
+        result.ok, result.error = False, error
+    return result
+
+
 class FakeEngine:
     """Does what each prompt asks for in the repo; tests override per-prompt actions or replies."""
 
@@ -89,7 +103,7 @@ class FakeEngine:
         self.cards = UNANSWERED
         self.actions = {}
         self.replies = {}
-        self.copilot = False  # True: answer as the Copilot CLI does, with its raw event stream
+        self.stream = STREAM  # the stdout every call answers with, read as ClaudeEngine reads it
         self.tests = True  # implement writes F2P_TEST beside the change
 
     def run(self, prompt, cwd, allowed_tools, max_turns, timeout):
@@ -113,13 +127,7 @@ class FakeEngine:
                 (root / "tests" / "test_discount.py").write_text(F2P_TEST)
         if name in self.actions:
             self.actions[name](root, spec)
-        reply = self.replies.get(name, f"wrote what {name} asked\nRESULT: done")
-        if self.copilot:
-            result = parse_events(COPILOT_EVENTS.splitlines())
-            result.text, result.events = reply, COPILOT_EVENTS
-            return result
-        return SimpleNamespace(text=reply, usage={"input_tokens": 1000, "output_tokens": 100},
-                               cost_usd=0.25, duration_s=3.0, session_id="s1", ok=True, error=None)
+        return streamed(self.stream, self.replies.get(name, f"wrote what {name} asked\nRESULT: done"))
 
 
 class FakeGitHub:
@@ -234,9 +242,9 @@ class Factory:
         self.views += 1
         return "ONTO", BRIEF, IMPACT
 
-    def runner(self):
+    def runner(self, **kw):
         return Runner(self.repo, self.config, self.engine, self.github, self.router, self.ontology, self.prover,
-                      self.clock, prompts_dir=self.prompts)
+                      self.clock, prompts_dir=self.prompts, **kw)
 
     def answer_cards(self, item_id="LFS-1"):
         path = self.repo / "specs" / item_id / "decision-cards.md"
@@ -406,8 +414,8 @@ def test_item_runs_every_stage_end_to_end_and_resumes_after_decision_cards(f):
     assert "deployed ok" in item.stage("deploy").evidence and "3 scenarios passed" in item.stage("smoke").evidence
 
     m = item.metrics
-    assert (m["agent_calls"], m["agent_cost_usd"]) == (5, 1.25)
-    assert m["agent_tokens"] == {"input_tokens": 5000, "output_tokens": 500}
+    assert m["agent_calls"] == 5 and m["agent_cost_usd"] == pytest.approx(5 * 0.0122305, abs=5e-6)
+    assert m["agent_tokens"] == {k: 5 * v for k, v in R1_TOKENS.items()} and m["agent_models"] == ["claude-opus-5"]
     assert (m["mutation_score"], m["fix_attempts"]) == (0.9, 1)
     assert m["spec_hash"] == spec_hash(f.repo / "specs" / "LFS-1")
     assert m["brief_tokens"] == math.ceil(len(BRIEF) / 4)
@@ -1311,7 +1319,8 @@ def test_failing_engine_run_fails_the_stage_and_counts_the_cost(f):
     f.engine.run = broken
     item = f.runner().run("LFS-1", issue=1)
     assert statuses(item)[-1] == ("plan", "failed")
-    assert item.stage("plan").evidence == "engine run failed: timed out after 3600s"
+    evidence = item.stage("plan").evidence
+    assert evidence.startswith("systemic: ") and "(timed out after 3600s)" in evidence
     assert item.metrics["agent_cost_usd"] == 0.1
 
 
@@ -1536,7 +1545,7 @@ LINE_FIELDS = {
     None: {"seq", "prev", "ts", "item", "sha", "kind", "ontofactory_commit"},  # every line
     "stage": {"stage", "status"},
     "decision": {"rule", "verdict", "acted", "rule_version"},
-    "agent": {"stage", "role", "tokens", "premium_requests", "model", "copilot_cli", "events", "events_sha256",
+    "agent": {"stage", "role", "tokens", "cost_usd", "model", "claude_cli", "events", "events_sha256",
               "prompts_sha256", "brief_sha256"},
     "human": {"action", "approver_kind", "active_minutes"},
     "push": {"head", "pr"},
@@ -1582,7 +1591,6 @@ def dir_digest(path):
 
 
 def test_every_stage_attempt_decision_agent_call_and_push_is_a_line_in_a_hash_chained_log(f):
-    f.engine.copilot = True
     f.prover.proofs = [BAD, GOOD]  # one fix attempt
     base = git(f.repo, "rev-parse", "main")
     item = f.through_decide()
@@ -1615,14 +1623,14 @@ def test_every_stage_attempt_decision_agent_call_and_push_is_a_line_in_a_hash_ch
     assert (ci["head"], ci["passed"]) == (push["head"], True)
     assert [r["sha"] for r in lines] == [base if r["seq"] < checked["seq"] else push["head"] for r in lines]
 
-    # agent lines: Copilot's counts, model and CLI version, the raw events kept and hashed, the prompt
+    # agent lines: Claude Code's counts, cost, model and CLI version, the raw events kept and hashed, the prompt
     # templates and the brief the agent got
     agents = {r["role"]: r for r in lines if r["kind"] == "agent"}
     for call in agents.values():
-        assert call["tokens"] == {"input": 3, "cache_read": 11117, "cache_write": 9696, "output": 5}
-        assert (call["premium_requests"], call["model"], call["copilot_cli"]) == (1, "gpt-6.1-sol", "1.0.115-3")
+        assert (call["tokens"], call["cost_usd"]) == (R1_TOKENS, 0.0122305)
+        assert (call["model"], call["claude_cli"]) == ("claude-opus-5", "2.1.295")
         kept = f.repo / call["events"]
-        assert call["events"].startswith("factory-runs/") and kept.read_text(encoding="utf-8") == COPILOT_EVENTS
+        assert call["events"].startswith("factory-runs/") and kept.read_bytes() == STREAM
         assert sha(kept.read_bytes()) == call["events_sha256"]
         assert call["prompts_sha256"] == dir_digest(f.prompts) and "error" not in call
     assert agents["plan"]["brief_sha256"] == sha(f"{BRIEF}\n\n{IMPACT}")
@@ -1787,20 +1795,15 @@ def test_the_default_commit_refuses_a_checkout_that_moved_after_this_process_loa
 
 
 def test_a_failed_agent_call_is_a_line_with_its_error_and_the_events_that_arrived(f):
-    events = (ENGINE_FIXTURES / "copilot_error.jsonl").read_text(encoding="utf-8")
-
-    def failing(prompt, cwd, allowed_tools, max_turns, timeout):
-        result = parse_events(events.splitlines())
-        result.events = events
-        return result
-
-    f.engine.run = failing
+    events = (ENGINE_FIXTURES / "claude_stream_token_failure.jsonl").read_bytes()  # A1: az could not sign in
+    f.engine.run = lambda prompt, cwd, allowed_tools, max_turns, timeout: streamed(events, "", returncode=1)
     item = f.runner().run("LFS-1", issue=1)
     assert statuses(item)[-1] == ("plan", "failed")
     lines = [rec for rec, _ in log_lines(f)]
     (call,) = [r for r in lines if r["kind"] == "agent"]  # the reviewers never ran
-    assert call["error"] == "copilot exit code 1" and call["role"] == "plan"
-    assert all(call[k] is None for k in ("tokens", "premium_requests", "model", "copilot_cli"))
+    assert call["error"].startswith("exit 1; is_error true; terminal_reason api_error; ")
+    assert "az login" in call["error"] and call["role"] == "plan"
+    assert all(call[k] is None for k in ("tokens", "cost_usd", "model", "claude_cli"))
     assert sha((f.repo / call["events"]).read_bytes()) == call["events_sha256"]
     assert [what(r) for r in lines[-2:]] == [("stage", "plan", "failed"), ("end", "stopped")]
 
@@ -2467,48 +2470,196 @@ def test_a_merged_item_whose_deploy_fails_ends_delivered(f):
 
 
 # ---------------------------------------------------------------- agent lines the mission gate accepts
-def test_a_call_with_no_copilot_usage_is_logged_as_an_unmetered_call(f):
-    """Claude Code reports no Copilot events, token kinds or premium requests, so its calls cannot be counted the
-    way the factory log counts them: each is a failed (unmetered) call with its reason, never a line with null
-    counts that the mission gate would refuse."""
-    f.route = {"lane": "test", "work_type": "chore", "load_graph": False, "abstained": False}
-    f.runner().run("LFS-1", issue=1, stop_after="implement")
-    calls = [r for r, _ in log_lines(f) if r["kind"] == "agent"]
-    assert [r["role"] for r in calls] == ["plan_test", "implement_test"]
-    for r in calls:
-        assert r["error"] and r["events"] is None and r["events_sha256"] is None
-        assert all(r[k] is None for k in ("tokens", "premium_requests", "model", "copilot_cli"))
+TEST_LANE = {"lane": "test", "work_type": "chore", "load_graph": False, "abstained": False}
 
 
-def copilot_reply(events, error=None):
-    """An engine.run that answers with these Copilot events, as CopilotEngine.run builds its result."""
-    def run(prompt, cwd, allowed_tools, max_turns, timeout):
-        result = parse_events(events.splitlines())
-        result.text, result.events = "done\nRESULT: done", events
-        if error:
-            result.ok, result.error = False, error
-        return result
-    return run
+def agent_calls(f):
+    return [r for r, _ in log_lines(f) if r["kind"] == "agent"]
 
 
-def test_a_copilot_call_that_ends_without_its_result_event_is_a_failed_call(f):
-    """Copilot exited non-zero after a usage checkpoint but before its result event: the premium requests are
-    unknown, so the call is failed (unmetered) with its events kept, not a counted call with a null."""
-    events = "".join(line + "\n" for line in COPILOT_EVENTS.splitlines() if '"type": "result"' not in line)
-    assert "premiumRequests" not in events and "usage_checkpoint" in events
-    f.engine.run = copilot_reply(events, error="copilot process exit code 1")
+def test_a_claude_call_is_logged_with_counts_cost_model_cli_events_and_env_digest(f):
+    """A counted call's line carries what mission gate version 2 recounts from its raw events: the four token counts
+    and the cost of the last accounting record, the model ids and the CLI version, and the stored events with their
+    sha256. The digest of the child's variable names rides along as a field the gate does not read."""
+    f.route = TEST_LANE
+    f.runner().run("LFS-1", issue=1, stop_after="plan")
+    (call,) = agent_calls(f)
+    assert (call["tokens"], call["cost_usd"], call["model"], call["claude_cli"]) == (
+        R1_TOKENS, 0.0122305, "claude-opus-5", "2.1.295")
+    assert call["events"] == f"factory-runs/events/LFS-1/{sha(STREAM)[:16]}.jsonl"
+    assert call["events_sha256"] == sha(STREAM) and (f.repo / call["events"]).read_bytes() == STREAM
+    assert call["engine_env_sha256"] == "e" * 64 and "error" not in call and "detail" not in call
+
+
+def test_agent_lines_carry_resource_and_tenant(f):
+    """The resource the child got and the tenant az's default account was in just before the call: driver.py compares
+    both with protocol.md; the gate reads neither."""
+    f.route = TEST_LANE
+    f.runner().run("LFS-1", issue=1, stop_after="plan")
+    (call,) = agent_calls(f)
+    assert (call["foundry_resource"], call["azure_tenant"]) == (RESOURCE, TENANT)
+
+
+def test_a_claude_call_cut_off_before_its_record_is_a_failed_call_with_events(f):
+    """Killed at the time limit before its first accounting record: a failed call with its error, null counts and the
+    events that arrived, hashed, so check 8 can read that they hold no record."""
+    partial = (ENGINE_FIXTURES / "claude_stream_partial.jsonl").read_bytes()
+    f.engine.run = lambda prompt, cwd, allowed_tools, max_turns, timeout: streamed(partial, "",
+                                                                                  error="timed out after 3600s")
     item = f.runner().run("LFS-1", issue=1)
     assert statuses(item)[-1] == ("plan", "failed")
-    (call,) = [r for r, _ in log_lines(f) if r["kind"] == "agent"]
-    assert call["error"] == "copilot process exit code 1"
-    assert all(call[k] is None for k in ("tokens", "premium_requests", "model", "copilot_cli"))
-    assert sha((f.repo / call["events"]).read_bytes()) == call["events_sha256"]
+    (call,) = agent_calls(f)
+    assert call["error"] == "timed out after 3600s"
+    assert all(call[k] is None for k in ("tokens", "cost_usd", "model", "claude_cli"))
+    assert (f.repo / call["events"]).read_bytes() == partial and call["events_sha256"] == sha(partial)
 
 
-def test_a_copilot_call_that_failed_after_its_result_event_keeps_its_counts(f):
-    f.engine.run = copilot_reply(COPILOT_EVENTS.replace('"exitCode": 0', '"exitCode": 1'))
-    f.runner().run("LFS-1", issue=1)
-    (call,) = [r for r, _ in log_lines(f) if r["kind"] == "agent"]
-    assert "error" not in call and call["detail"] == "copilot exit code 1"
-    assert call["tokens"] == {"input": 3, "cache_read": 11117, "cache_write": 9696, "output": 5}
-    assert call["premium_requests"] == 1
+@pytest.mark.parametrize("name, error", [("max_turns", None), ("ok", "timed out after 3600s"),
+                                         ("crash_after_result", None)],
+                         ids=["turn cap", "timeout after the result", "crash after the result"])
+def test_a_claude_call_that_stopped_after_its_record_is_counted_with_detail(f, name, error):
+    """A call that ended badly after its accounting record is counted: the counts, cost, model and CLI of that record,
+    its error under detail and no error key, so the gate's pins still read it. Its stage fails as before."""
+    result = streamed((ENGINE_FIXTURES / f"claude_stream_{name}.jsonl").read_bytes(), "", error=error)
+    assert not result.ok and result.error
+    f.engine.run = lambda prompt, cwd, allowed_tools, max_turns, timeout: result
+    item = f.runner().run("LFS-1", issue=1)
+    assert statuses(item)[-1] == ("plan", "failed")
+    assert item.stage("plan").evidence == f"engine run failed: {result.error}"  # not systemic: the call counted
+    (call,) = agent_calls(f)
+    assert "error" not in call and call["detail"] == result.error
+    assert (call["tokens"], call["cost_usd"], call["model"], call["claude_cli"]) == (
+        R1_TOKENS, 0.0122305, "claude-opus-5", "2.1.295")
+
+
+def test_a_call_whose_engine_gave_no_events_is_an_unmetered_call(f):
+    """Counts with no raw events, from an engine object that is not the adapter, and a call the adapter refused before
+    it started are failed (unmetered) calls: an error, null counts and no events, never a counted line the gate could
+    not recount from a file. Neither left an accounting record, so each stops its run after that one call."""
+    f.route = TEST_LANE
+    no_events = SimpleNamespace(text="RESULT: done", usage=dict(R1_TOKENS), cost_usd=0.0122305, duration_s=1.0,
+                                session_id="s", ok=True, error=None)
+    refused = EngineResult("", {}, None, 0.0, None, False, "refusing to start: ANTHROPIC_BASE_URL is set")
+    for answer, item_id, issue in ((no_events, "LFS-1", 1), (refused, "LFS-2", 2)):
+        f.engine.run = lambda prompt, cwd, allowed_tools, max_turns, timeout, answer=answer: answer
+        item = f.runner().run(item_id, issue=issue)
+        assert statuses(item)[-1] == ("plan", "failed") and item.stage("plan").evidence.startswith("systemic: ")
+        (call,) = [r for r in agent_calls(f) if r["item"] == item_id]
+        assert call["error"] and call["events"] is None and call["events_sha256"] is None
+        assert all(call[k] is None for k in ("tokens", "cost_usd", "model", "claude_cli"))
+    assert agent_calls(f)[-1]["error"] == "refusing to start: ANTHROPIC_BASE_URL is set"
+
+
+def test_events_bytes_are_stored_as_they_arrived(f):
+    data = (ENGINE_FIXTURES / "claude_stream_separators.jsonl").read_bytes()  # U+2028, U+0085 and a cut-off line
+    f.engine.stream, f.route = data, TEST_LANE
+    f.runner().run("LFS-1", issue=1, stop_after="plan")
+    (call,) = agent_calls(f)
+    assert (f.repo / call["events"]).read_bytes() == data and call["events_sha256"] == sha(data)
+    assert call["tokens"] == {"input": 6, "cache_read": 9500, "cache_write": 900, "output": 120}
+    assert call["cost_usd"] == 0.01395
+
+
+def test_default_engine_is_claude_code(f):
+    from ontofactory.engine.claude import ClaudeEngine
+
+    for command in ("claude", "C:/tools/copilot.exe"):
+        f.config.engine.command = command
+        engine = runner_mod._default_engine(f.config)
+        assert type(engine) is ClaudeEngine
+        assert (engine.command, engine.max_turns) == (command, f.config.engine.max_turns)
+    assert not (PROMPTS_DIR.parent / "copilot.py").exists()
+
+
+def test_tool_lists_add_ruff_and_compile_plans_with_dash_P():
+    """Revision 4: implement and fix run the lint fast checks through python -m ruff, as phase 1's shell(python) did,
+    and the planners compile with python -P, so a py_compile.py an agent writes into the working folder never runs.
+    Both lists equal probe_foundry.py's code and plan lists."""
+    assert CODE_TOOLS == ["Read", "Grep", "Glob", "Edit", "Write", "Bash(python -m pytest:*)", "Bash(pytest:*)",
+                          "Bash(python -m py_compile:*)", "Bash(python -m ruff:*)"]
+    assert PLAN_TOOLS == ["Read", "Grep", "Glob", "Edit", "Write", "Bash(python -P -m py_compile:*)"]
+
+
+GUIDANCE = ("Run every shell command as its own Bash call, from the folder you start in, written only as {forms}. Do "
+            "not add cd, &&, ;, ||, a pipe, a redirection or a $ variable such as $?. Other forms and other programs may "
+            "be denied without running, and the Bash result already shows the output and whether the command failed.")
+FORMS = {"python -m pytest": "`python -m pytest <args>`", "pytest": "`pytest <args>`",
+         "python -m py_compile": "`python -m py_compile <files>`", "python -m ruff": "`python -m ruff <args>`",
+         "python -P -m py_compile": "`python -P -m py_compile <files>`"}
+
+
+def test_bash_guidance_matches_each_stage_rules():
+    """Every template whose stage has Bash rules carries the design's guidance paragraph, naming exactly the forms
+    those rules allow, in their order; the reviewers have no Bash and get none; the planners compile with python -P."""
+    stages = {**runner_mod.PROMPT_TOOLS, "implement": CODE_TOOLS, "implement_test": CODE_TOOLS, "fix": CODE_TOOLS,
+              "review_check": runner_mod.CHECK_REVIEW_TOOLS}
+    assert sorted(stages) == sorted(p.stem for p in PROMPTS_DIR.glob("*.md"))
+    for name, tools in stages.items():
+        text = (PROMPTS_DIR / f"{name}.md").read_text(encoding="utf-8")
+        rules = [t[len("Bash("):-len(":*)")] for t in tools if t.startswith("Bash(")]
+        said = [p for p in text.split("\n\n") if p.startswith("Run every shell command as its own Bash call")]
+        if not rules:
+            assert said == [] and "Bash" not in text, name
+            continue
+        shown = [FORMS[rule] for rule in rules]
+        forms = shown[0] if len(shown) == 1 else ", ".join(shown[:-1]) + " or " + shown[-1]
+        assert said == [GUIDANCE.format(forms=forms)], name
+        assert re.findall(r"`([^`]+) <(?:args|files)>`", said[0]) == rules, name
+        if "Bash(python -P -m py_compile:*)" in tools:
+            assert "python -m py_compile" not in text and "python -P -m py_compile" in text, name
+
+
+# ---------------------------------------------------------------- what stops a run (revision 4)
+def test_a_failed_call_stops_the_run_as_systemic(f):
+    """A call with no accounting record stops the run: R2 (no network) and A1 (no sign-in) would fail every later call
+    the same way. The call is logged as a failed call, no other agent call starts, and the stage evidence names the
+    class systemic for the protocol's infrastructure rule to read. No error text is matched."""
+    f.engine.stream = (ENGINE_FIXTURES / "claude_stream_unreachable.jsonl").read_bytes()  # R2
+    item = f.runner().run("LFS-1", issue=1)
+    assert statuses(item)[-1] == ("plan", "failed") and item.stage("plan").evidence.startswith("systemic: ")
+    assert [c.name for c in f.engine.calls] == ["plan"]  # the reviewers never ran
+    (call,) = agent_calls(f)
+    assert call["error"] and call["tokens"] is None
+    assert [r["outcome"] for r, _ in log_lines(f) if r["kind"] == "end"] == ["stopped"]
+
+
+def test_the_spend_ceiling_refuses_the_next_call(f):
+    """Once the item's calls cost the per-run ceiling by Claude Code's estimates, the next call is refused as a stage
+    error and never starts; the calls that ran keep their lines."""
+    item = f.runner(spend_ceiling_usd=0.02).run("LFS-1", issue=1)  # each call costs 0.0122305 USD
+    assert [c.name for c in f.engine.calls] == ["plan", "review_intent"]
+    evidence = item.stage("plan").evidence
+    assert statuses(item)[-1] == ("plan", "failed") and evidence.startswith("refused: ")
+    assert "0.0245 USD" in evidence and "ceiling of 0.02 USD" in evidence
+    assert [r["role"] for r in agent_calls(f)] == ["plan", "review_intent"]
+
+
+@pytest.mark.parametrize("path", ["config", "hooks/post-checkout"])
+def test_a_changed_git_config_or_hook_stops_the_run(f, path):
+    """An fsmonitor or a hook an agent plants runs the next time a person uses git in the clone, so a call that changes
+    .git/config or anything under .git/hooks/ stops the run before the next call."""
+    def plant(root, spec):
+        target = root / ".git" / path
+        target.write_text(target.read_text() + "[core]\n\tfsmonitor = planted.exe\n" if path == "config"
+                          else "#!/bin/sh\necho planted\n")
+
+    f.engine.actions["plan"] = plant
+    item = f.runner().run("LFS-1", issue=1)
+    evidence = item.stage("plan").evidence
+    assert statuses(item)[-1] == ("plan", "failed") and evidence.startswith("systemic: ") and ".git/config" in evidence
+    assert [c.name for c in f.engine.calls] == ["plan"] and len(agent_calls(f)) == 1
+
+
+def test_a_credential_shape_in_a_stream_is_stored_and_stops_the_run(f):
+    """A stream holding a credential shape is still stored, since the gate recounts the call from it, and the run
+    stops naming the line and the shape's kind, never the match, so the secret is rotated before anything else runs."""
+    token = "gh" + "p_" + "A1b2C3d4" * 5  # a GitHub token's shape, assembled so that this file holds none
+    assert STREAM.count(b'"result":"OK"') == 1
+    data = STREAM.replace(b'"result":"OK"', b'"result":"OK ' + token.encode() + b'"')
+    f.engine.stream = data
+    item = f.runner().run("LFS-1", issue=1)
+    (call,) = agent_calls(f)
+    assert (f.repo / call["events"]).read_bytes() == data and call["tokens"] == R1_TOKENS  # stored, and counted
+    evidence = item.stage("plan").evidence
+    assert evidence.startswith("systemic: ") and f"line {call['seq']}" in evidence and "github" in evidence
+    assert token not in evidence and [c.name for c in f.engine.calls] == ["plan"]

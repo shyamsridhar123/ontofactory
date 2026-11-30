@@ -39,6 +39,8 @@ Repository conventions:
 9. Run the fast checks listed in build-plan.md and in the repository conventions, and fix what they report in the code you wrote. Some tests need the live sandbox or a Frappe test site and may not run here; name each one you could not run and say why.
 10. Do not commit, push, open pull requests or deploy. The factory does that after verification.
 
+Run every shell command as its own Bash call, from the folder you start in, written only as `python -m pytest <args>`, `pytest <args>`, `python -m py_compile <files>` or `python -m ruff <args>`. Do not add cd, &&, ;, ||, a pipe, a redirection or a $ variable such as $?. Other forms and other programs may be denied without running, and the Bash result already shows the output and whether the command failed.
+
 # If the contract cannot be met
 
 If the approved contract cannot be implemented as written (two clauses contradict each other, a clause demands behaviour a binding answer rules out, or a trusted assumption is false for this framework version), stop. Do not work around the contract in code. Append one card to the end of specs/{item_id}/decision-cards.md, numbered after the highest existing D number, in exactly this shape:

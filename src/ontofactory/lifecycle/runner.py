@@ -46,6 +46,13 @@ a card to the item's own decision-cards.md. Existing decision cards stay exactly
 and any answer or approver an agent writes on a new card is emptied before the commit, so only
 a person answers a card. The runner's own git calls never run repository hooks or fsmonitor.
 
+A call that stops the run. A call that is not counted (metrics.counted: it left no accounting record with all four
+token counts, a cost and raw events, and a lost sign-in or network would fail every later call the same way), a call
+whose raw events hold a credential shape, and a call during which .git/config or a file under .git/hooks/ changed
+stop the run as systemic: no other agent call starts, and the stage fails with evidence that starts `systemic:` and
+names the call's line once it is written. Once the item's calls cost spend_ceiling_usd by Claude Code's estimates,
+the next call is refused, starting nothing.
+
 The factory log. lifecycle.json keeps one record per stage and a restart drops records, so every
 stage attempt, route decision, agent call, human action, push, CI round and end of an item is also
 a line in factory-runs/attempts.jsonl (lifecycle/attempts.py; gates/MISSION.md, "Factory log"),
@@ -65,9 +72,9 @@ once a line recorded it and may hold no link. A router lane below the keyword ru
 after the route line, acted only when [rules] router-downgrade is in block mode.
 
 Dependencies are injected; None wires the default named on the right:
-  engine.run(prompt, cwd=, allowed_tools=, max_turns=, timeout=) -> result with text, usage,
-      cost_usd, duration_s, and ok/error when the engine reports failure; Copilot results also
-      carry premium_requests, model, copilot_cli and the raw events   engine.ClaudeEngine
+  engine.run(prompt, cwd=, allowed_tools=, max_turns=, timeout=) -> result with text, usage
+      (the four token kinds), cost_usd, model, cli, the raw events as bytes, duration_s, and
+      ok/error when the engine reports failure (claude.EngineResult)   engine.ClaudeEngine
   github: issue_view, issue_comment, issue_add_labels, issue_create, pr_create, pr_edit,
       pr_checks_wait, pr_comment, pr_merge, status; a `calls` list, when present, is
       appended to factory-runs/<item>.gh.jsonl after every stage             engine.GitHub
@@ -106,7 +113,7 @@ from .integrity import (
     FROZEN_FILE, changed_tests, check_digest, diff, first_fail_to_pass, frozen_check_edits, frozen_manifest,
     frozen_paths, integrity_problems, run_outcome, test_side,
 )
-from .metrics import add_engine_result, failed_call, item_metrics
+from .metrics import add_engine_result, counted, item_metrics
 from .model import DONE, OBSERVE, STAGES, Item, Stage, WorkItem, load, route_record, save_items
 from .replay import UPSTREAM, Inputs, route_at, upstream_digest
 
@@ -119,6 +126,17 @@ RECORD_FILE = Path("factory-runs") / "lifecycle.json"
 LOG_FILE = "attempts.jsonl"  # the factory log, beside the run record
 ANCHORED_FILE = "attempts.anchored"  # sha256 of the last log line whose status is posted
 EVENTS_DIR = "events"  # beside the log: each agent call's raw events, kept for the gate to recount
+NOT_COUNTED = "the engine reported no accounting record (four token counts and a cost) with raw events for this call"
+# scratch/gate-v2-evidence/cred_scan.py's shapes: a hit is a shape, not proof of a live secret, and is never shown
+CREDENTIAL_SHAPES = {
+    "anthropic": re.compile(rb"sk-ant-[a-z]{3,5}\d{2}-[A-Za-z0-9_-]{20,}"),
+    "github": re.compile(rb"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,})"),
+    "aws_key_id": re.compile(rb"\bAKIA[0-9A-Z]{16}\b"),
+    "jwt": re.compile(rb"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"),
+    "bearer": re.compile(rb"\bBearer\s+[A-Za-z0-9._~+/=-]{20,}"),
+}
+# per item, by Claude Code's estimates: the engine design's default (risk Q7), a protocol value the user may change
+SPEND_CEILING_USD = 60.0
 CACHE_DIR = Path(".ontofactory") / "cache"  # code graph and graphify output
 CODE_GRAPH_FILE = CACHE_DIR / "code-graph.json"
 # never in an item commit
@@ -129,10 +147,11 @@ CARDS_FILE = "decision-cards.md"
 RECEIPT_FILE = "receipt.md"  # written by verify, outside the frozen spec hash
 RECEIPT_JSON = "receipt.json"  # the evidence behind receipt.md, read by the ontology build
 APPROVED_FILE = "approved.sha256"  # the spec hash decide froze; `prove --ci` checks the spec still has it
-PLAN_TOOLS = ["Read", "Grep", "Glob", "Edit", "Write", "Bash(python -m py_compile:*)"]
+# -P: a py_compile.py an agent writes into the working folder is never imported, so planners run no agent code
+PLAN_TOOLS = ["Read", "Grep", "Glob", "Edit", "Write", "Bash(python -P -m py_compile:*)"]
 REVIEW_TOOLS = ["Read", "Grep", "Glob", "Edit"]
 CODE_TOOLS = ["Read", "Grep", "Glob", "Edit", "Write", "Bash(python -m pytest:*)", "Bash(pytest:*)",
-              "Bash(python -m py_compile:*)"]
+              "Bash(python -m py_compile:*)", "Bash(python -m ruff:*)"]
 PROMPT_TOOLS = {"plan": PLAN_TOOLS, "plan_test": PLAN_TOOLS, "plan_checks": PLAN_TOOLS,
                 "review_intent": REVIEW_TOOLS, "review_overpromise": REVIEW_TOOLS}
 CHECK_REVIEW_TOOLS = ["Read", "Grep", "Glob"]  # the check reviewer reads both versions and changes nothing
@@ -215,7 +234,8 @@ class Runner:
     def __init__(self, repo_path: str | Path, config: Config | None = None, engine=None, github=None,
                  router_fn=None, ontology_fn=None, prover=None, clock=None, *,
                  record_path: str | Path | None = None, prompts_dir: str | Path | None = None,
-                 timeout_s: float = 3600.0, ci_timeout_s: float = 3600.0, ci_poll_s: float = 30.0) -> None:
+                 timeout_s: float = 3600.0, ci_timeout_s: float = 3600.0, ci_poll_s: float = 30.0,
+                 spend_ceiling_usd: float = SPEND_CEILING_USD) -> None:
         self.commit = _default_commit()  # the ontofactory commit every line of this runner names
         self.repo = Path(repo_path).resolve()
         self.config = config or load_config(self.repo)
@@ -231,6 +251,7 @@ class Runner:
         self.log_path = self.record_path.parent / LOG_FILE
         self.prompts_dir = Path(prompts_dir) if prompts_dir else PROMPTS_DIR
         self.timeout_s, self.ci_timeout_s, self.ci_poll_s = timeout_s, ci_timeout_s, ci_poll_s
+        self.spend_ceiling_usd = spend_ceiling_usd
         self._issues: dict[str, WorkItem] = {}
         self._views: dict[str, tuple] = {}
         self._gh_logged = len(getattr(self.github, "calls", None) or [])  # earlier calls are not this run's
@@ -238,6 +259,8 @@ class Runner:
         self._human: dict | None = None  # approver_kind and active_minutes of the card answers this run accepts
         self._tail: str | None = None  # sha256 of the last line this runner wrote
         self._published: set[str] = set()  # commits GitHub has
+        self._stop: tuple[object, str] | None = None  # (result, why) of the call that stops this run (_call)
+        self._stopped: str | None = None  # the stage evidence for it, naming its line once that is written
 
     # ------------------------------------------------------------ public
     def run(self, item_id: str, issue: int | str | None = None, restart_from: str | None = None,
@@ -251,6 +274,7 @@ class Runner:
         cards it accepts, or who sent a human-lane item on by restarting it from intake or route;
         the runner does not time people, so a driver that does passes them (default: _person)."""
         self._ready()
+        self._stop = self._stopped = None  # a rerun after a systemic stop is the protocol's to decide
         person = self._person(approver_kind, active_minutes)
         if restart_from is not None and restart_from not in STAGES:  # observe is recorded once, and always kept
             raise ValueError(f"unknown stage {restart_from!r}; expected one of {', '.join(STAGES)}")
@@ -477,16 +501,16 @@ class Runner:
 
     def _planning(self, item: Item, prompts: Sequence[str], values: dict, allowed: Sequence[str] | None = None,
                   who: str = "planning agents") -> tuple[list, list[int]]:
-        """Run planning agents in order (a failed call ends the run, so the later agents do not run), then guard what
-        they changed (allowed: the item's spec dir unless given) and log their calls. Returns their results and the
-        cards whose agent answers were emptied."""
+        """Run planning agents in order (a failed call, or one that stops the run, ends the run, so the later agents do
+        not run), then guard what they changed (allowed: the item's spec dir unless given) and log their calls. Returns
+        their results and the cards whose agent answers were emptied."""
         cards = self._cards_bytes(item)
         before, upstream, calls = self._snapshot(), upstream_digest(self.repo), []
         try:
             for name in prompts:
                 prompt, brief = self._render(name, values)
                 calls.append((name, brief, self._call(item, prompt, PROMPT_TOOLS[name])))
-                if not getattr(calls[-1][2], "ok", True):
+                if not getattr(calls[-1][2], "ok", True) or self._stop:
                     break
         finally:  # a failed agent run is checked too: what it left behind must not reach the next run
             _, cleared = self._settle(item, who, before, upstream, cards, calls,
@@ -946,7 +970,7 @@ class Runner:
         prompt, brief = self._render("fix", values, FIX_REQUIRED)
         cards = self._cards_bytes(item)
         before, upstream = self._snapshot(), upstream_digest(self.repo)
-        result = commit = None
+        result = commit = guard = None
         try:
             try:
                 result = self._call(item, prompt, CODE_TOOLS)
@@ -954,10 +978,13 @@ class Runner:
                 new, _ = self._settle(item, "fix agent", before, upstream, cards, **self._code_rules(item))
             if getattr(result, "ok", True):  # a blocked fixer's new card is kept on the branch
                 commit = self._commit(f"{item.id}: fix attempt {attempt}") and self._git("rev-parse", "HEAD")
+        except StageError as exc:
+            guard = exc
         finally:  # the fix line names the attempt's commit, so it comes after the commit
             if result is not None:
                 self._agent_line(item, "fix", brief, result, commit=commit)
                 self._anchor()
+        self._raise_stop(guard)
         _require_ok(result)
         if blocked := _blocked(result.text):
             self._block(item, "fix agent", blocked, new, problems)
@@ -1044,7 +1071,9 @@ class Runner:
         `upstream`). Then the log lines of the stage's agent calls ((role, brief, result) each), written only
         now, so the path guard also restores any change an agent made to the factory log. Every line is
         appended before any status is posted, so a status GitHub refuses costs no line (the next run posts it).
-        Returns the card guard's (new cards, emptied cards)."""
+        A call that stops the run (_call) fails the stage as systemic once its line is written, with any guard
+        failure after it. Returns the card guard's (new cards, emptied cards)."""
+        guard = None
         try:
             try:
                 self._guard_paths(who, before, **rules)
@@ -1053,11 +1082,22 @@ class Runner:
             if upstream_digest(self.repo) != upstream:
                 raise StageError(f"the {who} changed .ontofactory/upstream/, the snapshot route lines replay against "
                                  "and git does not track: restore it before any item routes again")
+        except StageError as exc:
+            guard = exc
         finally:
             for role, brief, result in calls:
                 self._agent_line(item, role, brief, result)
             self._anchor()
+        self._raise_stop(guard)
         return found
+
+    def _raise_stop(self, guard: StageError | None) -> None:
+        """The stage's failure once its agent lines are written: a call that stops the run fails it as systemic, with
+        the guard's failure after that; otherwise the guard's failure, if any."""
+        if self._stopped:
+            raise StageError(self._stopped + (f"; {guard}" if guard else "")) from guard
+        if guard is not None:
+            raise guard
 
     def _code_rules(self, item: Item) -> dict:
         """Implement and fix: nothing under specs/ (but appending to the item's own cards), the
@@ -1182,8 +1222,8 @@ class Runner:
         self._append(item, kind, **fields)
         self._anchor()
 
-    def _append(self, item: Item, kind: str, **fields) -> None:
-        """Append one line. Its commit (sha) is the route base on a route line, the head on a line
+    def _append(self, item: Item, kind: str, **fields) -> dict:
+        """Append one line and return it. Its commit (sha) is the route base on a route line, the head on a line
         that has one, else the item's previous line's, else the base the item's branch starts from."""
         lines = attempts.read(self.log_path)
         if self._tail is not None and (lines[-1][1] if lines else None) != self._tail:
@@ -1192,7 +1232,8 @@ class Runner:
                or next((r["sha"] for r, _ in reversed(lines) if r["item"] == item.id), None) or self._base(item))
         line = {"ts": self._now(), "item": item.id, "sha": sha, "kind": kind,
                 "ontofactory_commit": self._factory_commit(), **fields}
-        _, self._tail = attempts.append(self.log_path, line, lines)
+        rec, self._tail = attempts.append(self.log_path, line, lines)
+        return rec
 
     def _anchor(self) -> None:
         """Post the ontofactory/log/<item> status of every line not yet anchored, oldest first: the
@@ -1268,38 +1309,40 @@ class Runner:
         return now
 
     def _agent_line(self, item: Item, role: str, brief: str, result: object, **extra) -> None:
-        """One agent call, appended (its caller posts the status): Copilot's token counts, premium requests,
-        model and CLI version, its raw events kept under factory-runs/events/ and hashed, digests of the
-        prompt templates and of the brief and impact text it got, and the reply's RESULT line (what replay
-        recomputes an agent-escalation line from). A call whose engine reported less than that
-        (a timeout, a start failure or an error before any usage (metrics.failed_call); a Copilot call that
-        ended before its result event; any Claude Code call) is a failed call: an error and none of the counts,
-        so it is counted as unmetered and never as a call with a null. A call that failed after reporting all
-        its counts keeps them, its error under detail."""
-        usage, failed = getattr(result, "usage", None) or {}, failed_call(result)
+        """One agent call, appended (its caller posts the status), as mission gate version 2 reads it: the four token
+        counts and the cost_usd of the call's last accounting record, the model ids (as parsed, so drift shows in
+        checks 7 and 8) and the Claude Code version its events report, its raw events kept under factory-runs/events/
+        byte for byte and hashed, digests of the prompt templates and of the brief and impact text it got, and the
+        reply's RESULT line (what replay recomputes an agent-escalation line from). engine_env_sha256,
+        foundry_resource and azure_tenant ride along for the pilot driver; the gate reads none of them. A call that
+        is not counted (metrics.counted: a refusal, a start failure, a call cut off before its first accounting
+        record, an engine that kept no events) is a failed call: an error, none of the counts and the events that
+        arrived, so it is counted as unmetered and never as a call with a null. A counted call that stopped badly
+        after its record (a turn cap, a budget stop, a timeout or a crash) keeps its counts, its error under detail."""
         raw, events, digest = getattr(result, "events", None), None, None
-        if raw:
-            data = raw.encode("utf-8")
-            digest = attempts.sha256(data)
+        if isinstance(raw, bytes) and raw:  # stored as they arrived, so the gate hashes and reads the same bytes
+            digest = attempts.sha256(raw)
             path = (self.log_path.parent / EVENTS_DIR / item.id / f"{digest[:16]}.jsonl").resolve()
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(data)
+            path.write_bytes(raw)
             events = path.relative_to(self.repo).as_posix() if path.is_relative_to(self.repo) else path.as_posix()
-        counts = {"tokens": {k: usage.get(k) for k in attempts.TOKENS},
-                  **{k: getattr(result, k, None) for k in ("premium_requests", "model", "copilot_cli")}}
-        counted = (all(attempts.whole(v) for v in counts["tokens"].values())
-                   and attempts.number(counts["premium_requests"])
-                   and isinstance(counts["model"], str) and isinstance(counts["copilot_cli"], str) and bool(raw))
-        if failed or not counted:
-            error = getattr(result, "error", None) or (
-                "the engine reported no Copilot token counts, premium requests, model and raw events for this call")
-            counts = {**dict.fromkeys(counts), "error": error}
-        elif not getattr(result, "ok", True):
-            counts["detail"] = getattr(result, "error", None)
-        self._append(item, "agent", stage=self._stage, role=role, **counts, events=events, events_sha256=digest,
-                     prompts_sha256=attempts.dir_digest(self.prompts_dir), brief_sha256=attempts.sha256(brief),
-                     duration_s=round(getattr(result, "duration_s", None) or 0.0, 3),
-                     result=_result_line(getattr(result, "text", None) or ""), **extra)
+        if counted(result):
+            fields = {"tokens": {k: result.usage[k] for k in attempts.TOKENS}, "cost_usd": result.cost_usd,
+                      "model": getattr(result, "model", None), "claude_cli": getattr(result, "cli", None)}
+            if not getattr(result, "ok", True):
+                fields["detail"] = getattr(result, "error", None)
+        else:
+            fields = {**dict.fromkeys(("tokens", "cost_usd", "model", "claude_cli")),
+                      "error": getattr(result, "error", None) or NOT_COUNTED}
+        rec = self._append(item, "agent", stage=self._stage, role=role, **fields, events=events, events_sha256=digest,
+                           prompts_sha256=attempts.dir_digest(self.prompts_dir), brief_sha256=attempts.sha256(brief),
+                           duration_s=round(getattr(result, "duration_s", None) or 0.0, 3),
+                           result=_result_line(getattr(result, "text", None) or ""),
+                           engine_env_sha256=getattr(result, "env_sha256", None),
+                           foundry_resource=getattr(result, "foundry_resource", None),
+                           azure_tenant=getattr(result, "azure_tenant", None), **extra)
+        if self._stop is not None and self._stop[0] is result and not self._stopped:
+            self._stopped = f"systemic: line {rec['seq']} ({role}): {self._stop[1]}"
 
     def _person(self, kind: str | None, minutes: float) -> dict:
         """approver_kind and active_minutes of a human line. The sandbox approver ([approval] approver)
@@ -1400,11 +1443,38 @@ class Runner:
 
     def _call(self, item: Item, prompt: str, tools: list[str]):
         """One agent call, counted in the item's metrics. Its log line is written once the stage's
-        guards ran (_settle), or after the fix attempt's commit (_fix)."""
+        guards ran (_settle), or after the fix attempt's commit (_fix). Refused, starting nothing, once the item's
+        calls cost the spend ceiling by Claude Code's estimates. A call that is not counted, whose raw events hold a
+        credential shape, or during which .git/config or a file under .git/hooks/ changed stops the run (_stop): no
+        later agent call starts, and the stage fails as systemic once the call's line is written."""
+        spent = item.metrics.get("agent_cost_usd", 0.0)
+        if spent >= self.spend_ceiling_usd:
+            raise StageError(f"refused: {item.id}'s agent calls cost {spent:.4f} USD by Claude Code's estimates, the "
+                             f"per-run ceiling of {self.spend_ceiling_usd:g} USD, so no further agent call starts")
+        git_before = self._git_state()
         result = self.engine.run(prompt, cwd=str(self.repo), allowed_tools=tools,
                                  max_turns=self.config.engine.max_turns, timeout=self.timeout_s)
         add_engine_result(item.metrics, result)
+        git_after, why = self._git_state(), []
+        if not counted(result):
+            why.append(f"the call was not counted ({getattr(result, 'error', None) or NOT_COUNTED}), so no later "
+                       "call starts: a lost sign-in or network would fail it the same way")
+        if kinds := credential_shapes(getattr(result, "events", None)):
+            why.append(f"its raw events, kept because the gate recounts the call from them, hold a {', '.join(kinds)} "
+                       "credential shape: rotate the secret before anything else runs")
+        if changed := sorted(p for p in git_before.keys() | git_after.keys() if git_before.get(p) != git_after.get(p)):
+            why.append(f".git/config or .git/hooks/ changed during the call ({', '.join(changed)}): a hook or an "
+                       "fsmonitor there runs the next time a person uses git in the clone, so restore them first")
+        if why and self._stop is None:
+            self._stop = (result, "; ".join(why))
         return result
+
+    def _git_state(self) -> dict[str, bytes | None]:
+        """.git/config and every file under .git/hooks/ in the clone, which a later git run by a person executes (a
+        hook, or an fsmonitor in config); the runner's own git disables both (_git_proc)."""
+        git_dir = self.repo / ".git"
+        files = [git_dir / "config", *(p for p in (git_dir / "hooks").rglob("*") if p.is_file())]
+        return {p.relative_to(self.repo).as_posix(): _read_bytes(p) for p in files}
 
     def _spec_dir(self, item: Item) -> Path:
         return self.repo / self.config.pdd.specs_dir / item.id
@@ -1586,6 +1656,11 @@ def _require_ok(result: object) -> object:
     return result
 
 
+def credential_shapes(data: object) -> list[str]:
+    """The kinds of credential shape (CREDENTIAL_SHAPES) in a call's raw event bytes: kinds only, never a match."""
+    return [kind for kind, shape in CREDENTIAL_SHAPES.items() if isinstance(data, bytes) and shape.search(data)]
+
+
 def _number(url: str | None) -> int | None:
     """The issue or pull request number a GitHub URL ends with."""
     tail = (url or "").rstrip("/").rsplit("/", 1)[-1]
@@ -1703,12 +1778,7 @@ def _sandbox_notes(config: Config) -> list[str]:
 
 # ---------------------------------------------------------------- default wiring
 def _default_engine(config: Config):
-    """Copilot CLI when [engine] command names copilot, otherwise headless Claude Code."""
-    if Path(config.engine.command).name.lower().startswith("copilot"):
-        from ontofactory.engine.copilot import CopilotEngine
-
-        return CopilotEngine(command=config.engine.command, model=config.engine.model or None,
-                             max_turns=config.engine.max_turns)
+    """Headless Claude Code on Microsoft Foundry (engine/claude.py), the factory's one engine."""
     from ontofactory.engine.claude import ClaudeEngine
 
     return ClaudeEngine(command=config.engine.command, model=config.engine.model or None,

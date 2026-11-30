@@ -12,17 +12,18 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
 import ontofactory.lifecycle.runner as runner_mod
 from ontofactory.ast_index import CodeGraph
 from ontofactory.cli import main, parser
+from ontofactory.engine.claude import parse_stream
 from ontofactory.lifecycle.model import load
 from ontofactory.router.contract import Answer, RoutingDecision
 
 APP = Path(__file__).parent / "fixtures" / "frappe_app"
+STREAM = (Path(__file__).parent / "fixtures" / "engine" / "claude_stream_ok.jsonl").read_bytes()  # R1, a counted call
 COMMANDS = ("index", "ontology", "route", "plan", "prove", "receipt", "brief", "run", "metrics", "check")
 APPROVER = "sandbox-operator (simulated Larkspur approver)"
 
@@ -393,8 +394,9 @@ class FakeEngine:
                 (spec / "decision-cards.md").write_text(CARD)
             (spec / "contracts.py").write_text("# contracts for LFS-1\n")
             (spec / "build-plan.md").write_text("# Build plan: LFS-1\n")
-        return SimpleNamespace(text="RESULT: planned, 1 decision cards", usage={}, cost_usd=0.1, duration_s=1.0,
-                               session_id="s", ok=True, error=None)
+        result = parse_stream(STREAM, 0, "")
+        result.text = "RESULT: planned, 1 decision cards"
+        return result
 
 
 class FakeGitHub:

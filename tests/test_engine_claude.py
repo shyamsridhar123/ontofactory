@@ -1,163 +1,422 @@
+"""Claude Code adapter (scratch/engine-claude-design.md, revision 4): the argv and child environment every recorded
+probe call ran with, the checks that start nothing, and parse_stream on recorded streams. Expected readings are the
+frozen mission gate's own reading of the same bytes (scratch/gate-v2-evidence/harness.py --read)."""
+
+import contextlib
+import hashlib
 import json
 import re
 import string
 import subprocess
+import sys
+import time
+from pathlib import Path
 
 import pytest
 
 from ontofactory.engine import claude
-from ontofactory.engine.claude import ClaudeEngine, EngineResult, render_prompt
+from ontofactory.engine.claude import ClaudeEngine, engine_env, parse_stream, render_prompt
+from ontofactory.lifecycle.metrics import counted
+from ontofactory.lifecycle.runner import CHECK_REVIEW_TOOLS, CODE_TOOLS, PLAN_TOOLS, REVIEW_TOOLS
+
+FIXTURES = Path(__file__).parent / "fixtures" / "engine"
+MODEL, RESOURCE, TENANT = "claude-opus-5", "aihubeastus26267492086", "16b3c013-d300-468d-ac64-7eda0820b6d3"
+OK = (FIXTURES / "claude_stream_ok.jsonl").read_bytes()  # R1, a real call on the Foundry deployment
+R1_TOKENS = {"input": 4, "cache_read": 9071, "cache_write": 876, "output": 88}
+SETTINGS = '{"permissions":{"blockReadsOutsideWorkingDirectories":true}}'
+DENY = "Bash(git:*),Bash(gh:*),Bash(docker:*),Bash(curl:*),Bash(wget:*)"
+# probe_foundry.py --dry-run --tools code, argv[1:], pasted; --tools plan differs in the allowed rules only
+PROBE_CODE = ["-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "manual", "--permission-prompts",
+              "none", "--max-turns", "60", "--restricted", "--safe-mode", "--strict-mcp-config", "--no-session-persistence",
+              "--settings", SETTINGS, "--tools", "Read,Grep,Glob,Edit,Write,Bash", "--allowedTools",
+              "Read,Grep,Glob,Edit,Write,Bash(python -m pytest:*),Bash(pytest:*),Bash(python -m py_compile:*),"
+              "Bash(python -m ruff:*)", "--disallowedTools", DENY, "--max-budget-usd", "10", "--model", MODEL]
+PROBE_PLAN = [*PROBE_CODE[:19], "Read,Grep,Glob,Edit,Write,Bash(python -P -m py_compile:*)", *PROBE_CODE[20:]]
+KEEP = ["SYSTEMROOT", "WINDIR", "COMSPEC", "PATH", "PATHEXT", "TEMP", "TMP", "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
+        "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "COMMONPROGRAMFILES",
+        "COMMONPROGRAMFILES(X86)", "SYSTEMDRIVE", "USERNAME", "USERDOMAIN", "COMPUTERNAME", "NUMBER_OF_PROCESSORS",
+        "PROCESSOR_ARCHITECTURE", "OS"]
+FIXED = {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1", "CLAUDE_CODE_NO_MODEL_FALLBACK": "1",
+         "CLAUDE_CODE_SUBAGENT_MODEL_FORCE": "1", "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1",
+         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_AUTOUPDATER": "1", "BASH_DEFAULT_TIMEOUT_MS": "600000",
+         "CLAUDE_CODE_GIT_BASH_PATH": "C:\\Program Files\\Git\\bin\\bash.exe", "AZURE_TOKEN_CREDENTIALS": "dev",
+         "NoDefaultCurrentDirectoryInExePath": "1"}
+MODEL_VARS = ("ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+              "ANTHROPIC_SMALL_FAST_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL")
+REFUSED = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_FOUNDRY_API_KEY",
+           "ANTHROPIC_FOUNDRY_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_FOUNDRY_BASE_URL", "CLAUDE_CODE_SKIP_FOUNDRY_AUTH")
+# variables 2.1.295 reads that change counts, cost, retries, the provider or the tools, and credentials of other tools
+LEAKS = ("DISABLE_PROMPT_CACHING", "API_TIMEOUT_MS", "MAX_THINKING_TOKENS", "FALLBACK_FOR_ALL_PRIMARY_MODELS", "CLAUDECODE",
+         "CLAUDE_CODE_USE_POWERSHELL_TOOL", "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", "CLAUDE_CODE_USE_BEDROCK",
+         "AZURE_CLIENT_ID", "GH_TOKEN")
+REAL_MANAGED_SETTINGS = claude.managed_settings  # before any test stubs it
 
 
-class FakeRun:
-    """Stands in for subprocess.run: records each call, then returns or raises the given outcome."""
+def fixture(name):
+    return (FIXTURES / f"claude_stream_{name}.jsonl").read_bytes()
 
-    def __init__(self, outcome):
-        self.outcome = outcome
-        self.calls = []
+
+def with_result(change, data=OK):
+    """data with its last result event passed through change(event), written back as one compact JSON line."""
+    lines = data.split(b"\n")
+    n = max(i for i, raw in enumerate(lines) if raw and json.loads(raw).get("type") == "result")
+    event = json.loads(lines[n])
+    change(event)
+    lines[n] = json.dumps(event, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return b"\n".join(lines)
+
+
+class FakeProc:
+    """Stands in for subprocess.Popen: records each launch; communicate answers with stdout, after one
+    TimeoutExpired when hang is set."""
+
+    pid = 4242
+
+    def __init__(self, stdout=b"", returncode=0, stderr=b"", hang=False):
+        self.out, self.code, self.err, self.hang = stdout, returncode, stderr, hang
+        self.calls, self.inputs, self.returncode, self.on_communicate = [], [], None, None
 
     def __call__(self, argv, **kwargs):
         self.calls.append((argv, kwargs))
-        if isinstance(self.outcome, BaseException):
-            raise self.outcome
-        return self.outcome
+        return self
 
-
-def done(stdout="", returncode=0, stderr=""):
-    return subprocess.CompletedProcess(args=["claude"], returncode=returncode, stdout=stdout, stderr=stderr)
+    def communicate(self, input=None, timeout=None):
+        self.inputs.append((input, timeout))
+        if self.on_communicate:
+            self.on_communicate(self.calls[-1][1]["env"])
+        if self.hang:
+            self.hang = False
+            raise subprocess.TimeoutExpired("claude", timeout)
+        self.returncode = self.code
+        return self.out, self.err
 
 
 @pytest.fixture
-def fake_run(monkeypatch):
-    def install(outcome):
-        fake = FakeRun(outcome)
-        monkeypatch.setattr(claude.subprocess, "run", fake)
-        return fake
+def ready(monkeypatch, tmp_path):
+    """Every check before launch passes: a stand-in binary whose sha256 is the pin, no managed settings, az signed in
+    to the protocol's tenant, no process left from an earlier call, the resource and the tenant set, no refused
+    variable. Returns the binary's path."""
+    exe = tmp_path / "bin" / "claude.exe"
+    exe.parent.mkdir()
+    exe.write_bytes(b"stands in for Claude Code 2.1.295")
+    monkeypatch.setattr(claude, "CLAUDE_SHA256", hashlib.sha256(exe.read_bytes()).hexdigest())
+    monkeypatch.setattr(claude, "managed_settings", lambda: [])
+    monkeypatch.setattr(claude, "az_tenant", lambda env: TENANT)
+    monkeypatch.setattr(claude, "processes", lambda: [])
+    for name in REFUSED:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("ANTHROPIC_FOUNDRY_RESOURCE", RESOURCE)
+    monkeypatch.setenv("ONTOFACTORY_ENGINE_TENANT", TENANT)
+    return str(exe)
+
+
+@pytest.fixture
+def popen(monkeypatch):
+    def install(proc):
+        monkeypatch.setattr(claude.subprocess, "Popen", proc)
+        return proc
 
     return install
 
 
-def test_argv_carries_flags_and_the_prompt_goes_on_stdin(fake_run):
-    fake = fake_run(done('{"result": "ok"}'))
-    ClaudeEngine().run("Plan LFS-1 {item_id}", cwd="larkspur-erp", allowed_tools=["Read", "Edit", "Bash(git diff:*)"])
-    argv, kwargs = fake.calls[0]
-    assert argv == [
-        "claude", "-p", "--output-format", "json", "--permission-mode", "acceptEdits",
-        "--max-turns", "60", "--restricted", "--strict-mcp-config", "--tools", "Read,Edit,Bash",
-        "--allowedTools", "Read,Edit,Bash(git diff:*)",
-    ]
-    assert kwargs["input"] == "Plan LFS-1 {item_id}"
-    assert kwargs["cwd"] == "larkspur-erp"
-    assert kwargs["timeout"] == 3600
-    assert kwargs["encoding"] == "utf-8"
-    assert kwargs["capture_output"] is True
-    assert not kwargs.get("shell")
+def engine(command, **kw):
+    return ClaudeEngine(command=command, model=MODEL, max_turns=60, **kw)
 
 
-def test_the_agent_never_inherits_the_factory_credentials(fake_run, monkeypatch):
-    for name in ("ONTOFACTORY_DECISION_API_KEY", "GH_TOKEN", "GITHUB_TOKEN", "AZURE_CLIENT_SECRET"):
-        monkeypatch.setenv(name, "secret-value")
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "the agent's own key")
-    fake = fake_run(done("{}"))
-    ClaudeEngine().run("p", ".", ["Read"])
-    env = fake.calls[0][1]["env"]
-    assert "secret-value" not in env.values()
-    assert env["ANTHROPIC_API_KEY"] == "the agent's own key" and "PATH" in {k.upper() for k in env}
+def refused(proc, result):
+    return proc.calls == [] and result.ok is False and result.events is None and bool(result.error)
 
 
-def test_model_add_dirs_and_per_call_limits(fake_run):
-    fake = fake_run(done("{}"))
-    engine = ClaudeEngine(command="C:/tools/claude.exe", model="opus", max_turns=10, timeout_s=50)
-    engine.run("p", cwd=".", allowed_tools=["Read"], add_dirs=["../upstream", "/tmp/cache"], max_turns=3, timeout=7)
-    argv, kwargs = fake.calls[0]
-    assert argv[0] == "C:/tools/claude.exe"
-    assert argv[argv.index("--max-turns") + 1] == "3"
-    assert argv[argv.index("--model") + 1] == "opus"
-    assert [argv[i + 1] for i, a in enumerate(argv) if a == "--add-dir"] == ["../upstream", "/tmp/cache"]
-    assert kwargs["timeout"] == 7
+# ---------------------------------------------------------------- argv and environment
+def test_argv_matches_the_step_1_probe(ready, popen):
+    """Each runner tool list gets the argv probe_foundry.py built for every recorded call; the prompt goes to stdin
+    as UTF-8 bytes, with no shell."""
+    e = engine(ready)
+    assert e.argv(CODE_TOOLS, 60) == [ready, *PROBE_CODE]
+    assert e.argv(PLAN_TOOLS, 60) == [ready, *PROBE_PLAN]
+    for tools in (REVIEW_TOOLS, CHECK_REVIEW_TOOLS):
+        names = ",".join(tools)  # no Bash rule: the base names are the rules
+        assert e.argv(tools, 60) == [ready, *PROBE_CODE[:17], names, "--allowedTools", names, *PROBE_CODE[20:]]
+    proc = popen(FakeProc(OK))
+    prompt = "Plan LFS-1: café, naïve {item_id}"
+    assert e.run(prompt, cwd="work", allowed_tools=CODE_TOOLS).ok
+    ((argv, kwargs),) = proc.calls
+    assert argv == [ready, *PROBE_CODE] and proc.inputs == [(prompt.encode("utf-8"), 3600)]
+    assert kwargs["cwd"] == "work" and not kwargs.get("shell")
+    assert (kwargs["stdin"], kwargs["stdout"], kwargs["stderr"]) == (subprocess.PIPE,) * 3
 
 
-def test_constructor_limits_apply_when_run_gives_none(fake_run):
-    fake = fake_run(done("{}"))
-    ClaudeEngine(max_turns=12, timeout_s=90).run("p", ".", ["Read"])
-    argv, kwargs = fake.calls[0]
-    assert argv[argv.index("--max-turns") + 1] == "12"
-    assert "--model" not in argv and "--add-dir" not in argv
-    assert kwargs["timeout"] == 90
+def test_argv_denies_git_gh_docker_curl_wget_and_caps_spend(ready):
+    for tools in (PLAN_TOOLS, CODE_TOOLS, REVIEW_TOOLS, CHECK_REVIEW_TOOLS, ["Read"]):
+        argv = engine(ready).argv(tools, 3)
+        assert argv[argv.index("--disallowedTools") + 1] == DENY and argv.count("--disallowedTools") == 1
+        assert argv[argv.index("--max-budget-usd") + 1] == "10" and argv[argv.index("--max-turns") + 1] == "3"
+        assert not {"--dangerously-skip-permissions", "bypassPermissions", "auto"} & set(argv)
 
 
-def test_parses_result_usage_cost_and_session(fake_run):
-    payload = {
-        "type": "result", "subtype": "success", "is_error": False, "result": "wrote specs/LFS-1/intent.md",
-        "usage": {"input_tokens": 1200, "output_tokens": 340}, "total_cost_usd": 0.0421, "session_id": "s-1",
-    }
-    fake_run(done(json.dumps(payload)))
-    result = ClaudeEngine().run("p", ".", ["Read"])
-    assert result.ok and result.error is None
-    assert result.text == "wrote specs/LFS-1/intent.md"
-    assert result.usage == {"input_tokens": 1200, "output_tokens": 340}
-    assert result.cost_usd == pytest.approx(0.0421)
-    assert result.session_id == "s-1"
-    assert result.duration_s >= 0
+def test_env_is_an_allowlist_with_the_foundry_route(tmp_path):
+    shell = {**dict.fromkeys(KEEP, "kept"), **dict.fromkeys(LEAKS, "leak"), **dict.fromkeys(REFUSED, "secret")}
+    env = engine_env(shell, tmp_path, MODEL, RESOURCE)
+    assert sorted(env) == sorted([*KEEP, *FIXED, "CLAUDE_CODE_USE_FOUNDRY", "ANTHROPIC_FOUNDRY_RESOURCE",
+                                  "CLAUDE_CONFIG_DIR", *MODEL_VARS])
+    assert {k: env[k] for k in FIXED} == FIXED and all(env[k] == MODEL for k in MODEL_VARS)
+    assert (env["CLAUDE_CODE_USE_FOUNDRY"], env["ANTHROPIC_FOUNDRY_RESOURCE"]) == ("1", RESOURCE)
+    assert env["CLAUDE_CONFIG_DIR"] == str(tmp_path) and all(env[k] == "kept" for k in KEEP)
+    assert not {"leak", "secret"} & set(env.values()) and not set(LEAKS + REFUSED) & set(env)
+    # revision 4's P4, S1 and R9 ran from a shell with every KEEP name: 44 child names, sha256 08db5db41737...
+    assert len(env) == 44
+    assert claude.env_sha256(env) == "08db5db41737fccff866a918230e8e3fa9f9e4e6e5de5d50554f49b0bcb411cb"
+    assert claude.env_sha256(env) == hashlib.sha256("\n".join(sorted(env)).encode()).hexdigest()
 
 
-def test_missing_fields_are_tolerated(fake_run):
-    fake_run(done('{"type": "result"}'))
-    result = ClaudeEngine().run("p", ".", [])
-    assert result == EngineResult("", {}, None, result.duration_s, None, True, None)
+def test_env_sets_the_dev_credential_chain_and_no_cwd_search(tmp_path):
+    azure = ("AZURE_TENANT_ID", "AZURE_CLIENT_SECRET", "AZURE_FEDERATED_TOKEN_FILE", "AZURE_AUTHORITY_HOST",
+             "IDENTITY_ENDPOINT", "MSI_ENDPOINT", "AZURE_CONFIG_DIR")
+    shell = {"PATH": "C:\\bin", **dict.fromkeys(azure, "x"), "AZURE_TOKEN_CREDENTIALS": "prod",
+             "NODEFAULTCURRENTDIRECTORYINEXEPATH": "0"}
+    env = engine_env(shell, tmp_path, MODEL, RESOURCE)
+    assert env["AZURE_TOKEN_CREDENTIALS"] == "dev" and env["NoDefaultCurrentDirectoryInExePath"] == "1"
+    assert not set(azure) & set(env) and "NODEFAULTCURRENTDIRECTORYINEXEPATH" not in env
 
 
-def test_agent_error_is_not_ok_and_keeps_cost_and_session(fake_run):
-    payload = {
-        "type": "result", "subtype": "error_max_turns", "is_error": True,
-        "errors": ["Reached maximum number of turns (60)"], "total_cost_usd": 1.5, "session_id": "s-2",
-        "usage": {"output_tokens": 9},
-    }
-    fake_run(done(json.dumps(payload), returncode=1))
-    result = ClaudeEngine().run("p", ".", ["Read"])
-    assert not result.ok
-    assert "error_max_turns" in result.error and "Reached maximum number of turns (60)" in result.error
-    assert result.cost_usd == 1.5 and result.session_id == "s-2" and result.usage == {"output_tokens": 9}
+# ---------------------------------------------------------------- checks that start nothing
+@pytest.mark.parametrize("name", REFUSED)
+def test_a_credential_or_gateway_variable_refuses_to_start(ready, popen, monkeypatch, name):
+    assert set(claude.REFUSED) == set(REFUSED)
+    monkeypatch.setenv(name, "value-in-the-factory-shell")
+    proc = popen(FakeProc(OK))
+    result = engine(ready).run("p", "work", ["Read"])
+    assert refused(proc, result) and name in result.error and "value-in-the-factory-shell" not in result.error
 
 
-def test_is_error_with_exit_zero_is_not_ok_and_reports_the_result_text(fake_run):
-    fake_run(done(json.dumps({"subtype": "success", "is_error": True, "result": "API Error: 401 invalid key"})))
-    result = ClaudeEngine().run("p", ".", ["Read"])
-    assert not result.ok
-    assert "API Error: 401 invalid key" in result.error
+@pytest.mark.parametrize("value", [None, "", "https://aihubeastus26267492086.services.ai.azure.com",
+                                   "aihubeastus26267492086.services.ai.azure.com", "a", "-aihub", "x" * 65])
+def test_a_missing_or_malformed_foundry_resource_refuses_to_start(ready, popen, monkeypatch, value):
+    if value is None:
+        monkeypatch.delenv("ANTHROPIC_FOUNDRY_RESOURCE")
+    else:
+        monkeypatch.setenv("ANTHROPIC_FOUNDRY_RESOURCE", value)
+    proc = popen(FakeProc(OK))
+    result = engine(ready).run("p", "work", ["Read"])
+    assert refused(proc, result) and "ANTHROPIC_FOUNDRY_RESOURCE" in result.error
+    result = engine(ready, foundry_resource=RESOURCE).run("p", "work", ["Read"])  # the argument comes first
+    assert result.ok and result.foundry_resource == RESOURCE
+    assert proc.calls[0][1]["env"]["ANTHROPIC_FOUNDRY_RESOURCE"] == RESOURCE
 
 
-def test_nonzero_exit_with_json_is_not_ok(fake_run):
-    fake_run(done('{"result": "partial work"}', returncode=2, stderr="killed by signal"))
-    result = ClaudeEngine().run("p", ".", ["Read"])
-    assert not result.ok
-    assert result.text == "partial work"
-    assert "exit 2" in result.error and "killed by signal" in result.error
+def test_a_binary_with_another_sha256_refuses_to_start(ready, popen, tmp_path):
+    other = tmp_path / "other" / "claude.exe"
+    other.parent.mkdir()
+    other.write_bytes(b"a replaced binary that still reports 2.1.295 in its init event")
+    proc = popen(FakeProc(OK))
+    for command in (str(other), str(tmp_path / "missing" / "claude.exe")):
+        result = engine(command).run("p", "work", ["Read"])
+        assert refused(proc, result) and command in result.error
+    assert engine(ready).run("p", "work", ["Read"]).ok and len(proc.calls) == 1  # the pinned build starts
 
 
-@pytest.mark.parametrize("stdout", ["Error: Input must be provided", "[1, 2]", ""])
-def test_output_that_is_not_a_json_object_is_an_error(fake_run, stdout):
-    fake_run(done(stdout, returncode=1, stderr="boom"))
-    result = ClaudeEngine().run("p", ".", ["Read"])
-    assert not result.ok
-    assert "unparseable output" in result.error and "boom" in result.error
-    assert result.cost_usd is None and result.text == ""
+class FakeWinreg:
+    """winreg with the ClaudeCode policy key under the hives `keys` names, as (subkeys, values)."""
+
+    HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER = "HKLM", "HKCU"
+
+    def __init__(self, keys):
+        self.keys = keys
+
+    def OpenKey(self, hive, path):
+        assert path == "SOFTWARE\\Policies\\ClaudeCode"
+        if hive not in self.keys:
+            raise FileNotFoundError(2, "The system cannot find the file specified")
+        return contextlib.nullcontext(hive)
+
+    def QueryInfoKey(self, key):
+        subkeys, values = self.keys[key]
+        return subkeys, values, 0
 
 
-def test_missing_command_is_reported_not_raised(fake_run):
-    fake_run(FileNotFoundError(2, "The system cannot find the file specified", "claude"))
-    result = ClaudeEngine().run("p", ".", ["Read"])
-    assert not result.ok
-    assert "could not start 'claude'" in result.error
+def test_managed_policy_settings_refuse_to_start(ready, popen, monkeypatch, tmp_path):
+    """Managed settings reach every call under --restricted and --safe-mode, so a policy key that holds a value or a
+    subkey, or a policy folder, starts nothing. The HKLM key exists and is empty on the operator's machine today."""
+    monkeypatch.setattr(claude, "managed_settings", REAL_MANAGED_SETTINGS)
+    folders = (tmp_path / "Program Files" / "ClaudeCode", tmp_path / "ProgramData" / "ClaudeCode")
+    monkeypatch.setattr(claude, "POLICY_DIRS", tuple(map(str, folders)))
+    cases = [({}, None, []), ({"HKLM": (0, 0)}, None, []),
+             ({"HKLM": (0, 1)}, None, ["HKLM\\SOFTWARE\\Policies\\ClaudeCode"]),
+             ({"HKLM": (0, 0), "HKCU": (1, 0)}, None, ["HKCU\\SOFTWARE\\Policies\\ClaudeCode"]),
+             ({}, folders[1], [str(folders[1])])]
+    for keys, folder, want in cases:
+        monkeypatch.setitem(sys.modules, "winreg", FakeWinreg(keys))
+        if folder:
+            folder.mkdir(parents=True)
+        assert claude.managed_settings() == want
+        proc = popen(FakeProc(OK))
+        result = engine(ready).run("p", "work", ["Read"])
+        if want:
+            assert refused(proc, result) and want[0] in result.error
+        else:
+            assert result.ok and len(proc.calls) == 1
 
 
-def test_timeout_is_reported_not_raised(fake_run):
-    fake_run(subprocess.TimeoutExpired(["claude"], 5))
-    result = ClaudeEngine(timeout_s=5).run("p", ".", ["Read"])
-    assert not result.ok
-    assert result.error == "timed out after 5s"
+def test_a_tenant_other_than_the_protocols_refuses_to_start(ready, popen, monkeypatch):
+    seen = []
+    for found in ("72f988bf-86f1-41af-91ab-2d7cd011db47", None):  # another tenant; az cannot say
+        monkeypatch.setattr(claude, "az_tenant", lambda env, found=found: seen.append(env) or found)
+        proc = popen(FakeProc(OK))
+        result = engine(ready).run("p", "work", ["Read"])
+        assert refused(proc, result) and TENANT in result.error
+    assert all(env["CLAUDE_CODE_USE_FOUNDRY"] == "1" for env in seen)  # az runs with the child's environment
+    monkeypatch.setattr(claude, "az_tenant", lambda env: TENANT.upper())  # tenant ids compare without case
+    monkeypatch.delenv("ONTOFACTORY_ENGINE_TENANT")
+    proc = popen(FakeProc(OK))
+    result = engine(ready).run("p", "work", ["Read"])
+    assert refused(proc, result) and "ONTOFACTORY_ENGINE_TENANT" in result.error  # nothing to check az against
+    result = engine(ready, azure_tenant=TENANT).run("p", "work", ["Read"])
+    assert result.ok and result.azure_tenant == TENANT.upper() and len(proc.calls) == 1
 
 
+def test_cmd_and_bat_shims_are_refused(ready, popen, monkeypatch):
+    proc = popen(FakeProc(OK))
+    for shim in (r"C:\Users\op\AppData\Roaming\npm\claude.CMD", r"C:\tools\claude.bat"):
+        monkeypatch.setattr(claude.shutil, "which", lambda command, path=None, shim=shim: shim)
+        with pytest.raises(ValueError, match="shim"):
+            engine("claude").argv(["Read"], 1)
+        result = engine("claude").run("p", "work", ["Read"])
+        assert refused(proc, result) and shim in result.error
+    monkeypatch.setattr(claude.shutil, "which", lambda command, path=None: ready)
+    assert engine("claude").argv(["Read"], 1)[0] == ready
+
+
+# ---------------------------------------------------------------- running
+def test_each_call_gets_its_own_config_dir(ready, popen):
+    proc = popen(FakeProc(OK))
+    e = engine(ready)
+    assert e.run("p", "work", ["Read"]).ok and e.run("p", "work", ["Read"]).ok
+    dirs = [Path(kwargs["env"]["CLAUDE_CONFIG_DIR"]) for _, kwargs in proc.calls]
+    assert dirs[0] != dirs[1] and all(d.name.startswith("ontofactory-claude-") and not d.exists() for d in dirs)
+    held = []  # a file the call left open: removing the folder fails on Windows, and the call still returns
+    proc.on_communicate = lambda env: held.append(open(Path(env["CLAUDE_CONFIG_DIR"]) / "held.txt", "w"))
+    try:
+        assert e.run("p", "work", ["Read"]).ok
+    finally:
+        for f in held:
+            f.close()
+
+
+def test_timeout_kills_the_tree_and_keeps_partial_events_and_any_full_counts(ready, popen, monkeypatch):
+    killed = []
+    monkeypatch.setattr(claude.subprocess, "run",
+                        lambda argv, **kw: killed.append(argv) or subprocess.CompletedProcess(argv, 0, "", ""))
+    for data, complete in ((OK, True), (fixture("partial"), False)):
+        proc = popen(FakeProc(data, returncode=1, hang=True))
+        result = engine(ready, timeout_s=5).run("p", "work", CODE_TOOLS)
+        assert killed[-1] == ["taskkill", "/T", "/F", "/PID", "4242"] and proc.inputs[0][1] == 5
+        assert result.events == data and not result.ok and result.error.startswith("timed out after 5s")
+        assert counted(result) is complete and result.usage == (R1_TOKENS if complete else {})
+
+
+def test_survivors_after_a_call_are_killed_and_block_the_next_call(ready, popen, monkeypatch, tmp_path):
+    """Processes started during a call whose command line names its folder are killed after it and reported; one
+    that outlives taskkill refuses the next call. Older processes (an editor on the folder, the factory itself) and
+    processes naming other folders are left alone."""
+    work, later = tmp_path / "clone", int(time.time()) + 60
+    stray = (31, later, f'"C:\\Python\\python.exe" "{work}\\tests\\server.py"')
+    listed = iter([[stray, (32, 0, f"code.exe {work}"), (33, later, "notepad.exe C:\\notes.txt")], [],
+                   [stray], [stray]])
+    monkeypatch.setattr(claude, "processes", lambda: next(listed))
+    killed = []
+    monkeypatch.setattr(claude.subprocess, "run",
+                        lambda argv, **kw: killed.append(argv) or subprocess.CompletedProcess(argv, 0, "", ""))
+    proc = popen(FakeProc(OK))
+    e = engine(ready)
+    result = e.run("p", str(work), CODE_TOOLS)
+    assert result.ok and result.survivors == [f"31 {stray[2]}"] and killed == [["taskkill", "/T", "/F", "/PID", "31"]]
+    result = e.run("p", str(work), CODE_TOOLS)  # this time the process outlives taskkill
+    assert result.survivors == [f"31 {stray[2]}"] and len(proc.calls) == 2
+    result = e.run("p", str(work), CODE_TOOLS)  # refused: no third launch
+    assert len(proc.calls) == 2 and result.ok is False and result.events is None and "31" in result.error
+
+
+# ---------------------------------------------------------------- reading the stream
+def test_parse_stream_reads_version_model_tokens_cost_and_route():
+    """R1's stdout as the gate reads it: CLI 2.1.295, model claude-opus-5, 4/9071/876/88 tokens, 0.0122305 USD, and
+    credential source none, provider foundry, cost basis list."""
+    assert hashlib.sha256(OK).hexdigest() == "aca4d993207b771607df973b03bd2ab9a65ceaa3b17fdeae817f86f74df037c1"
+    result = parse_stream(OK, 0, "")
+    assert (result.cli, result.model, result.usage, result.cost_usd) == ("2.1.295", MODEL, R1_TOKENS, 0.0122305)
+    assert result.route == ("none", ("foundry",), ("list",))
+    assert (result.ok, result.error, result.text, result.events) == (True, None, "OK", OK)
+    assert result.session_id == "92ffb5bd-7ddf-41f4-991b-3c2768d27ca7" and counted(result)
+
+
+def test_parse_stream_skips_synthetic_and_names_every_other_model():
+    data = fixture("two_models")  # a <synthetic> notice, then claude-opus-5 and claude-haiku-4-5
+    assert b'"model":"<synthetic>"' in data
+    result = parse_stream(data, 0, "")
+    assert result.model == "claude-haiku-4-5,claude-opus-5"  # no single-model pin can equal it
+    assert result.usage == {"input": 14, "cache_read": 9071, "cache_write": 1076, "output": 118}
+    assert result.cost_usd == 0.0125805 and counted(result)
+    unreachable = fixture("unreachable")  # R2: only Claude Code's own <synthetic> message
+    assert hashlib.sha256(unreachable).hexdigest() == "182cb0386503db9f71430487874230d043f9c00e007045c6b457b35d5120b5b3"
+    assert parse_stream(unreachable, 1, "").model is None
+
+
+def test_parse_stream_keeps_the_record_before_a_crash_result():
+    result = parse_stream(fixture("crash_after_result"), 1, "")
+    assert (result.usage, result.cost_usd) == (R1_TOKENS, 0.0122305) and counted(result)
+    assert not result.ok and "error_during_execution" in result.error and "the process was killed" in result.error
+
+
+def drop_output(event):
+    del event["modelUsage"][MODEL]["outputTokens"]
+
+
+def float_input(event):
+    event["modelUsage"][MODEL]["inputTokens"] = 4.0
+
+
+def no_usage(event):
+    event["modelUsage"] = {}
+
+
+@pytest.mark.parametrize("data", [with_result(drop_output), with_result(float_input), with_result(no_usage),
+                                  fixture("zeroed"), fixture("partial"), fixture("unreachable")],
+                         ids=["missing field", "float count", "empty modelUsage", "zeroed record keeping its key",
+                              "no result event", "R2 connection failure"])
+def test_parse_stream_has_no_usage_without_a_complete_record(data):
+    result = parse_stream(data, 0, "")
+    assert (result.usage, result.cost_usd) == ({}, None) and not counted(result)
+
+
+def test_parse_stream_splits_on_lf_only():
+    data = fixture("separators")  # U+2028 and U+0085 in result text, two records, a cut-off last line
+    assert len(data.decode("utf-8").splitlines()) > data.count(b"\n")
+    result = parse_stream(data, 0, "")
+    assert result.usage == {"input": 6, "cache_read": 9500, "cache_write": 900, "output": 120}
+    assert result.cost_usd == 0.01395 and result.text == "RESULT: done" + chr(0x2028) and counted(result)
+
+
+def test_parse_stream_reads_a_token_failure_as_a_failed_call():
+    data = fixture("token_failure")  # A1: az could not sign in, no request reached Foundry
+    assert hashlib.sha256(data).hexdigest() == "c6892839d7b0ad41f748008106a82d95cdaf073a9ecc74af31faae84316e9576"
+    result = parse_stream(data, 1, "")
+    assert (result.cli, result.model, result.usage, result.cost_usd, result.ok) == ("2.1.295", None, {}, None, False)
+    assert "terminal_reason api_error" in result.error and "az login" in result.error and not counted(result)
+
+
+@pytest.mark.parametrize("data, code, said", [
+    (fixture("max_turns"), 0, "error_max_turns"),  # is_error false: only the subtype says it stopped
+    (with_result(lambda e: e.update(terminal_reason="api_error")), 0, "terminal_reason api_error"),
+    (with_result(lambda e: e.update(stop_reason="refusal")), 0, "stop_reason refusal"),
+    (with_result(lambda e: e.update(is_error=True)), 0, "is_error true"),
+    (OK, 1, "exit 1"),
+], ids=["turn cap", "success with api_error", "refusal", "is_error", "exit code"])
+def test_ok_needs_success_completed_and_no_error(data, code, said):
+    result = parse_stream(data, code, "stderr tail")
+    assert not result.ok and said in result.error and "stderr tail" in result.error
+    assert (result.usage, result.cost_usd) == (R1_TOKENS, 0.0122305) and counted(result)  # the counts are kept
+
+
+# ---------------------------------------------------------------- prompt templates
 def test_render_prompt_fills_known_keys_and_keeps_unknown_ones(tmp_path, monkeypatch):
     monkeypatch.setattr(claude, "PROMPTS", tmp_path)
     (tmp_path / "t.md").write_text("Item {item_id}: {issue_title}\nLeft alone: {not_given}\n", encoding="utf-8")

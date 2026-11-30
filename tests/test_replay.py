@@ -70,7 +70,7 @@ def test_replay_answers_only_the_items_decision_lines_that_commit_wrote(tmp_path
 def agent(role, result):
     """A counted agent call with the RESULT line of its reply, as the runner writes it."""
     return {"kind": "agent", "stage": "plan", "role": role, "tokens": dict.fromkeys(attempts.TOKENS, 1),
-            "premium_requests": 1, "model": "m", "copilot_cli": "1.0.0", "events": "e.jsonl", "events_sha256": "e" * 64,
+            "cost_usd": 0.01, "model": "m", "claude_cli": "2.1.295", "events": "e.jsonl", "events_sha256": "e" * 64,
             "prompts_sha256": "0" * 64, "brief_sha256": "0" * 64, "result": result}
 
 

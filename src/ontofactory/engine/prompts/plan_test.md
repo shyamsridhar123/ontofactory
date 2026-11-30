@@ -28,6 +28,8 @@ Impact analysis (callers, DocTypes, requirements, contracts and tests reachable 
 2. Confirm every DocType, field, hook and function name you use against the source. Do not guess names.
 3. If the request turns out to change money, approvals, pricing or who may see or do what, or if it is too vague to build, say so in your reply and end with the line `RESULT: needs proof lane` instead of writing a plan.
 
+Run every shell command as its own Bash call, from the folder you start in, written only as `python -P -m py_compile <files>`. Do not add cd, &&, ;, ||, a pipe, a redirection or a $ variable such as $?. Other forms and other programs may be denied without running, and the Bash result already shows the output and whether the command failed.
+
 # File 1: specs/{item_id}/intent.md
 
 ````markdown

@@ -23,12 +23,12 @@ from ..config import CHECK_RULES  # the rule ids of check lines, which [rules] s
 from .model import OBSERVE, STAGES
 
 GENESIS = "0" * 64  # prev of line 1
-TOKENS = ("input", "cache_read", "cache_write", "output")  # Copilot's token kinds, kept on agent lines
+TOKENS = ("input", "cache_read", "cache_write", "output")  # the token kinds of an agent line, as the gate reads them
 # gates/mission_gate.py KIND_KEYS and _shape, and check 8 for agent and human lines
 KIND_FIELDS = {
     "stage": ("stage", "status"),
     "decision": ("rule", "verdict", "acted", "rule_version"),
-    "agent": ("stage", "role", "tokens", "premium_requests", "model", "copilot_cli", "events", "events_sha256",
+    "agent": ("stage", "role", "tokens", "cost_usd", "model", "claude_cli", "events", "events_sha256",
               "prompts_sha256", "brief_sha256"),
     "human": ("action", "approver_kind", "active_minutes"),
     "push": ("head", "pr"),
@@ -103,18 +103,18 @@ def problems(rec: dict) -> list[str]:
                       "an agent line needs prompts_sha256 and brief_sha256"))
         if rec.get("error"):
             found.append((isinstance(rec["error"], str)
-                          and all(rec[k] is None for k in ("tokens", "premium_requests", "model", "copilot_cli"))
+                          and all(rec[k] is None for k in ("tokens", "cost_usd", "model", "claude_cli"))
                           and ((rec["events"] is None and rec["events_sha256"] is None)
                                or (isinstance(rec["events"], str) and hex64(rec["events_sha256"]))),
-                          "a failed call has an error, null tokens, premium_requests, model and copilot_cli, and "
-                          "both or neither of events and events_sha256"))
+                          "a failed call has an error, null tokens, cost_usd, model and claude_cli, and both or "
+                          "neither of events and events_sha256"))
         else:
             tokens = rec["tokens"]
             found.append((isinstance(rec["events"], str) and hex64(rec["events_sha256"]),
                           "an agent line needs events and events_sha256, or an error"))
             found.append((isinstance(tokens, dict) and all(whole(tokens.get(t)) for t in TOKENS)
-                          and number(rec["premium_requests"]),
-                          f"a counted call needs integer {', '.join(TOKENS)} tokens and premium_requests"))
+                          and number(rec["cost_usd"]),
+                          f"a counted call needs integer {', '.join(TOKENS)} tokens and a numeric cost_usd"))
         if rec["role"] == "fix":
             found.append(("commit" in rec and (rec["commit"] is None or hex40(rec["commit"])),
                           "a fix line needs commit, the fix-attempt commit or null"))

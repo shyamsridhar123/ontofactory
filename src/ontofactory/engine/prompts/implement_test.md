@@ -29,6 +29,8 @@ Repository conventions:
 6. Run the fast checks from build-plan.md and the repository conventions, and fix what they report in the code you wrote. Name each check you could not run and say why.
 7. Do not commit, push, open pull requests or deploy. The factory does that after verification.
 
+Run every shell command as its own Bash call, from the folder you start in, written only as `python -m pytest <args>`, `pytest <args>`, `python -m py_compile <files>` or `python -m ruff <args>`. Do not add cd, &&, ;, ||, a pipe, a redirection or a $ variable such as $?. Other forms and other programs may be denied without running, and the Bash result already shows the output and whether the command failed.
+
 If the change turns out to alter money, approvals, pricing or who may see or do what, stop and end your reply with the line `RESULT: needs proof lane`.
 
 Otherwise, list the files you created or changed and each check you ran with its result, then end your reply with the line `RESULT: done`.

@@ -16,10 +16,11 @@ GOOD = {
     "check": {"kind": "decision", "rule": "B1", "verdict": "fail", "acted": False, "rule_version": 1,
               "base": "a" * 40, "head": "b" * 40},
     "agent": {"kind": "agent", "stage": "plan", "role": "plan", "tokens": dict.fromkeys(attempts.TOKENS, 7),
-              "premium_requests": 1, "model": "m", "copilot_cli": "1.0", "events": "factory-runs/events/x.jsonl",
-              "events_sha256": "c" * 64, "prompts_sha256": "d" * 64, "brief_sha256": "e" * 64},
-    "failed": {"kind": "agent", "stage": "verify", "role": "fix", "tokens": None, "premium_requests": None,
-               "model": None, "copilot_cli": None, "events": None, "events_sha256": None, "prompts_sha256": "d" * 64,
+              "cost_usd": 0.0122305, "model": "claude-opus-5", "claude_cli": "2.1.295",
+              "events": "factory-runs/events/x.jsonl", "events_sha256": "c" * 64, "prompts_sha256": "d" * 64,
+              "brief_sha256": "e" * 64},
+    "failed": {"kind": "agent", "stage": "verify", "role": "fix", "tokens": None, "cost_usd": None, "model": None,
+               "claude_cli": None, "events": None, "events_sha256": None, "prompts_sha256": "d" * 64,
                "brief_sha256": "e" * 64, "error": "timed out after 3600s", "commit": None},
     "human": {"kind": "human", "action": "lane", "approver_kind": "person", "active_minutes": 4.5},
     "push": {"kind": "push", "head": "b" * 40, "pr": 3},
@@ -33,11 +34,14 @@ BAD = [
     ("route", {"lane_source": "model"}),
     ("route", {"acted": "yes"}),
     ("check", {"head": "HEAD"}),
-    ("agent", {"events": None, "events_sha256": None}),  # Claude Code: no raw events, and no error
-    ("agent", {"tokens": {"input": 7, "output": 1}}),  # Claude's token kinds
-    ("agent", {"premium_requests": None}),  # no result event
+    ("agent", {"events": None, "events_sha256": None}),  # no raw events, and no error
+    ("agent", {"tokens": {"input_tokens": 7, "output_tokens": 1}}),  # the API's usage keys, not the four kinds
+    ("agent", {"tokens": {**dict.fromkeys(attempts.TOKENS, 7), "output": 7.0}}),  # a float count
+    ("agent", {"cost_usd": None}),  # no accounting record
+    ("agent", {"cost_usd": True}),
     ("agent", {"brief_sha256": "brief"}),
     ("failed", {"tokens": {"input": 1}}),
+    ("failed", {"cost_usd": 0.5}),  # a failed call carries no cost
     ("failed", {"events": "factory-runs/events/x.jsonl"}),  # events without their sha256
     ("agent", {"role": "fix"}),  # a fix line names its commit, or null
     ("human", {"approver_kind": "boss"}),
@@ -72,3 +76,19 @@ def test_append_refuses_a_line_without_the_fields_every_line_has(tmp_path, chang
     with pytest.raises(ValueError, match="refusing"):
         attempts.append(tmp_path / "attempts.jsonl", {**EVERY, **GOOD["stage"], **change})
     assert not (tmp_path / "attempts.jsonl").exists()
+
+
+def test_problems_wants_cost_usd_and_claude_cli():
+    """Mission gate version 2 (KIND_KEYS, _shape and check 8): an agent line names cost_usd and claude_cli where version
+    1 named premium_requests and copilot_cli, a counted line has four integer token counts and a numeric cost, and a
+    failed line has null tokens, cost_usd, model and claude_cli."""
+    line = {**EVERY, **GOOD["agent"]}
+    assert attempts.problems(line) == [] and attempts.problems({**EVERY, **GOOD["failed"]}) == []
+    v1 = {k: v for k, v in line.items() if k not in ("cost_usd", "claude_cli")} | {"premium_requests": 1,
+                                                                                    "copilot_cli": "1.0.115-3"}
+    assert attempts.problems(v1) == ["a agent line needs cost_usd, claude_cli"]
+    for key in ("tokens", "cost_usd", "model", "claude_cli"):
+        found = attempts.problems({**EVERY, **GOOD["failed"], key: GOOD["agent"][key]})
+        assert found and "null tokens, cost_usd, model and claude_cli" in found[0]
+    assert attempts.problems({**line, "cost_usd": None}) == [
+        "a counted call needs integer input, cache_read, cache_write, output tokens and a numeric cost_usd"]
