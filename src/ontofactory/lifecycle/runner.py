@@ -10,7 +10,9 @@ decide waits until a person answers every card and freezes the spec; verify prov
 test-lane item (an ordinary change) gets a short plan, no cards (decide is skipped), and a
 verify that runs the repository tests and says in the receipt that no proof was attempted.
 The lane is the strictest of the keyword rule, the router and the typed-fact rule (router/policy.py), the
-router's part acting as [rules] says. When the router abstained to the proof lane and the typed-fact rule says
+router's part acting as [rules] says. With [router] backend md1 the router is Microsoft Decision-1.1, deciding from
+the code-graph and ontology facts of the DocTypes the issue names (router/state.py), and the typed-fact rule does not
+act on its lane. When the router abstained to the proof lane and the typed-fact rule says
 test, plan adds card D0, "Does this change alter money or access logic?", and a person's no at decide moves the
 item to the test lane; when the typed-fact rule says proof too, a no could not lower the lane, so there is no D0.
 When the plan_test or the implement_test agent answers `RESULT: needs proof lane`, the item moves to the proof
@@ -68,10 +70,11 @@ written after the stage's path guard ran, so
 the guard restores and fails any change an agent makes to the log, and the runner refuses to append to a log
 whose chain is broken or whose last line is not the one it wrote. A route line is decided the way replay
 recomputes it (lifecycle/replay.route_at: the router config and [rules] modes of the base's tree, the issue
-text, a model trained in this process, and the concept hits the typed-fact rule reads from the ontology built at
-the base; backend rule, the lean factory's keyword lane, uses no model and builds nothing) and records the
+text, a model trained in this process, and the routing hits and, for Decision-1.1, the routing state of the ontology
+built at the base; backend rule, the lean factory's keyword lane, uses no model and builds nothing) and records the
 digest of the untracked .ontofactory/upstream/ snapshot, which may not change
-once a line recorded it and may hold no link. A router lane below the keyword rule's is a router-downgrade line
+once a line recorded it and may hold no link. A route line Decision-1.1 answered says backend md and records the
+state's digest and the reply. A router lane below the keyword rule's is a router-downgrade line
 after the route line, acted only when [rules] router-downgrade is in block mode.
 
 Dependencies are injected; None wires the default named on the right:
@@ -549,12 +552,14 @@ class Runner:
         """The item is in the proof lane only because the router abstained there: its last lane line is a route line
         with verdict proof and lane_source abstention (an escalation since then is a lane of its own) whose typed-fact
         lane is not proof. A typed-fact proof that ties the abstention holds the item in the proof lane whatever card
-        D0 says, so the item gets no D0."""
+        D0 says, so the item gets no D0, unless Decision-1.1 answered the lane, where the typed-fact rule does not
+        act."""
         lines = [r for r in self._lines(item.id)
                  if r["kind"] == "decision" and r["rule"] in ("route", ESCALATION, CHECK_ESCALATION)]
         return (self._lane(item) == "proof" and bool(lines) and lines[-1]["rule"] == "route"
                 and (lines[-1]["verdict"], lines[-1]["lane_source"]) == ("proof", "abstention")
-                and lines[-1].get("typed_fact_lane") != "proof")
+                and (lines[-1].get("typed_fact_lane") != "proof"
+                     or (lines[-1].get("answered_by") or {}).get("lane") == "md1"))
 
     def _decide(self, item: Item) -> tuple[str, str]:
         from ..pdd.intent import parse_cards
@@ -1284,11 +1289,12 @@ class Runner:
     def _route_line(self, item: Item, wi: WorkItem, decision: object, text: str, base: str, **read) -> None:
         """The route decision with what replay needs: the issue text as the router read it (CRLF as LF,
         factory labels left out), the base, the probabilities, the router's provenance, and the digests of
-        the upstream snapshot and of the ontology the router read (read)."""
+        the upstream snapshot and of the ontology the router read (read). A decision that asked Decision-1.1 is a
+        line of backend md, whose provenance holds the reply and the state's digest that replay recomputes it from."""
         from ontofactory.router.policy import lane_source
 
         r, prov = item.route, dict(getattr(decision, "provenance", None) or {})
-        backend = getattr(decision.answers.get("lane"), "backend", r["backend"])
+        backend = "md" if "md" in prov else getattr(decision.answers.get("lane"), "backend", r["backend"])
         self._log(item, "decision", rule="route", verdict=r["lane"], acted=True,
                   rule_version=prov.pop("rule_version", None), issue=_number(wi.issue_url), base=base,
                   backend={"md1": "md"}.get(backend, backend), lane_source=lane_source(decision),
@@ -1834,24 +1840,26 @@ def _default_github(config: Config):
     return GitHub(config.project.github)
 
 
-def _default_router(config: Config):
-    """The local router with config's [router] thresholds and backend, its [rules] modes for the lane policy, and the
-    model trained in this process (policy.fresh_model): the router route lines are decided and replayed with. The
-    router reads the issue text only: in replay-1, live ontology concepts did not beat placebo concepts (2 to 0
-    discordant pairs, p 0.5; experiments/replay-1/replay-1.json). The concept hits of onto, the ontology route_at built
-    at the base, go to the typed-fact rule, which joined the lane policy by replay-1's preregistered test. Backend rule
-    trains no model and gets no ontology (route_at builds none), so the lean factory passes no hits."""
-    from ontofactory.ontology import concepts_for_text
+def _default_router(config: Config, client=None):
+    """The router with config's [router] thresholds and backend, its [rules] modes for the lane policy, and the
+    model trained in this process (policy.fresh_model): the router route lines are decided and replayed with. onto, the
+    ontology route_at built at the base, gives the routing hits (state.routing_hits), which the typed-fact rule reads,
+    and with backend md1 (or auto with an endpoint) the code-graph and ontology facts Decision-1.1 decides from
+    (state.routing_state). client stands in for Md1Client: replay passes one that hands back a route line's recorded
+    reply. Backend rule trains no model and gets no ontology (route_at builds none), so the lean factory passes no
+    hits."""
     from ontofactory.router.contract import Thresholds
     from ontofactory.router.policy import ROUTE_MODES, fresh_model, route
+    from ontofactory.router.state import routing_hits
 
     thresholds = Thresholds(config.router.act_threshold, config.router.noul_yes, config.router.noul_no)
     modes = {rule: config.mode(rule) for rule in ROUTE_MODES}
 
     def router_fn(work_item: WorkItem, onto) -> object:
         model = None if config.router.backend == "rule" else fresh_model()
-        hits = () if onto is None else concepts_for_text(onto, work_item.text)
-        return route(work_item.to_dict(), hits, config.router.backend, thresholds=thresholds, model=model, modes=modes)
+        hits = () if onto is None else routing_hits(onto, work_item.text)
+        return route(work_item.to_dict(), hits, config.router.backend, thresholds=thresholds, model=model, modes=modes,
+                     onto=onto, client=client)
 
     return router_fn
 

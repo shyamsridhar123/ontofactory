@@ -221,16 +221,17 @@ def cmd_brief(args, repo: Path, config) -> int:
 # ---------------------------------------------------------------- routing
 def cmd_route(args, repo: Path, config) -> int:
     from .lifecycle.model import WorkItem
-    from .ontology import Ontology, concepts_for_text
+    from .ontology import Ontology
     from .router.contract import Thresholds
     from .router.policy import ROUTE_MODES, route
+    from .router.state import routing_hits
 
     item = WorkItem(args.id, " ".join(args.title), args.body, list(args.label))
     onto = Ontology.load(args.ontology) if args.ontology else _ontology(repo, config)
-    hits = concepts_for_text(onto, item.text)  # the typed-fact rule's input; the router reads the text only
+    hits = routing_hits(onto, item.text)  # the typed-fact rule's input; Decision-1.1 reads the facts they name
     thresholds = Thresholds(config.router.act_threshold, config.router.noul_yes, config.router.noul_no)
     decision = route(item.to_dict(), hits, args.backend or config.router.backend, thresholds=thresholds,
-                     modes={rule: config.mode(rule) for rule in ROUTE_MODES})
+                     modes={rule: config.mode(rule) for rule in ROUTE_MODES}, onto=onto)
     record = decision.route_record()
     if args.json:
         print(json.dumps({"route": record, "decision": decision.to_dict(), "concepts": hits}, indent=2))
@@ -240,7 +241,7 @@ def cmd_route(args, repo: Path, config) -> int:
     for name, answer in decision.answers.items():
         probs = ", ".join(f"{k} {v:.2f}" for k, v in sorted(answer.probabilities.items(), key=lambda kv: -kv[1]))
         print(f"  {name}: {answer.choice or 'undecided'} ({probs})")
-    print("concepts (the typed-fact rule's input; the router reads the text only): "
+    print("concepts (the typed-fact rule's input; Decision-1.1 reads the facts of the DocTypes they name): "
           + (", ".join(f"{nid} {score:.2f}" for nid, score in hits) or "none matched"))
     print("reasons:")
     for reason in decision.reasons:

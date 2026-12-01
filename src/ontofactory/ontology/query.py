@@ -93,13 +93,16 @@ class Hit(tuple):
     fieldtype: str | None = None
 
 
-def concepts_for_text(onto: Ontology, text: str, limit: int = 10) -> list[tuple[str, float]]:
+def concepts_for_text(onto: Ontology, text: str, limit: int = 10, *, whole: bool = False) -> list[tuple[str, float]]:
     """[(node_id, score)] best first, score in (0, 1], each a Hit that keeps the node's fieldtype.
 
     Matches DocType, Field, Role, Requirement and DecisionCard nodes on their label, Field fieldname
     and props["synonyms"], case- and plural-folded, as idf-weighted cosine similarity. When the text
     names a DocType, a field's score is scaled by 0.5 + 0.5 * (its DocType's score / the best DocType
     score), so 'customer' on the named DocType outranks the same field elsewhere. Ties sort by id.
+    whole keeps only the hits that reach the score of their whole name, the most a node can score on this
+    text: every word of its name is in the text, and nothing scales it down (a Field's DocType is the best
+    named one, or the text names none). The router reads these (router/state.routing_hits).
     """
     index = _index(onto)
     query = terms(text)
@@ -117,8 +120,11 @@ def concepts_for_text(onto: Ontology, text: str, limit: int = 10) -> list[tuple[
     hits = []
     for nid, node_terms, norm, owner in candidates:
         value = score(node_terms, norm)
-        if owner and best_doctype:
+        scaled = bool(owner and best_doctype) and owner_scores.get(owner, 0.0) != best_doctype
+        if scaled:
             value *= 0.5 + 0.5 * owner_scores.get(owner, 0.0) / best_doctype
+        if whole and (scaled or not node_terms <= query):
+            continue
         if round(value, 4) > 0:
             hit = Hit((nid, round(value, 4)))
             hit.fieldtype = onto.nodes[nid]["props"].get("fieldtype")

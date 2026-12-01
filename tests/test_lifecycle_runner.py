@@ -2093,7 +2093,7 @@ def test_typed_fact_the_route_line_records_the_hits_of_the_ontology_built_at_the
     assert (route["verdict"], route["lane_source"], route["keyword_lane"], route["router_lane"]) == (
         "proof", "typed-fact", "test", "test")
     assert (route["typed_fact_lane"], route["typed_fact_hits"]) == ("proof", ["Role:Auditor"])
-    assert [hit[0] for hit in route["concepts"]] == ["Role:Auditor"] and route["rule_version"] == 4
+    assert [hit[0] for hit in route["concepts"]] == ["Role:Auditor"] and route["rule_version"] == 5
     assert f.github.named("issue_add_labels")[0][2][0] == "lane:proof"
     assert "lane proof (set by typed-fact)" in f.record().stage("route").evidence
     r = replay_process(f, record, cwd=tmp_path)
@@ -2123,22 +2123,34 @@ class Unsure:
                 "lane": {"proof": 0.3, "test": 0.6, "human": 0.1}, "touches_money_or_access": {"yes": 0.1, "no": 0.9}}
 
 
-@pytest.mark.parametrize("hits, lane", [(["Role:Auditor"], "proof"), ([], "test")], ids=["auditor-role", "no-hit"])
-def test_typed_fact_card_d0_comes_only_when_its_no_can_move_the_item_to_test(f, hits, lane):
+class UnsureDecision:
+    """Decision-1.1 answering as Unsure does, so the lane it answered abstains to proof."""
+
+    def ask(self, state, questions):
+        return {"answers": Unsure().predict_proba(None), "confidence": {}, "model": "microsoft-decision-1.1",
+                "error": None}
+
+
+@pytest.mark.parametrize("hits, backend, lane", [(["Role:Auditor"], "local", "proof"), ([], "local", "test"),
+                                                 (["Role:Auditor"], "md1", "test")],
+                         ids=["auditor-role", "no-hit", "decision-lane"])
+def test_typed_fact_card_d0_comes_only_when_its_no_can_move_the_item_to_test(f, hits, backend, lane):
     """The live lane is the stricter of the lane the policy gives with no hits, card D0 included, and the typed-fact
     lane (gates/MISSION.md, phase 2). The router abstains to proof on the Auditor text, where the keyword rule says
     test. With the Auditor role among the hits the typed-fact lane ties the abstention, so lane_source stays
     abstention, but a no on D0 could not lower the lane: plan adds no D0, the route line's reasons say why, and the
-    item stays in the proof lane through decide. With no hit, D0 comes as before and its no moves the item to test."""
+    item stays in the proof lane through decide. With no hit, D0 comes as before and its no moves the item to test.
+    When Decision-1.1 answered the lane the typed-fact rule does not act, so D0 comes whatever the hits."""
     from ontofactory.router import policy
 
     f.github.issues[ISSUE] = AUDITOR
-    f.router = lambda wi, onto: policy.route(wi.to_dict(), hits, "local", model=Unsure())
+    f.router = lambda wi, onto: policy.route(wi.to_dict(), hits, backend, model=Unsure(), client=UnsureDecision())
     f.runner().run("LFS-1", issue=1)
     (route,) = [r for r, _ in log_lines(f) if r["kind"] == "decision" and r["rule"] == "route"]
     assert (route["verdict"], route["lane_source"], route["keyword_lane"]) == ("proof", "abstention", "test")
     assert (route["typed_fact_lane"], route["typed_fact_hits"]) == ("proof" if hits else "test", hits)
-    assert any(r.startswith("no card D0: ") for r in route["reasons"]) == bool(hits)
+    assert any(r.startswith("no card D0: ") for r in route["reasons"]) == (lane == "proof")
+    assert route["backend"] == {"md1": "md"}.get(backend, backend)
     cards = git(f.repo, "show", "factory/LFS-1:specs/LFS-1/decision-cards.md")
     assert ("## D0: " in cards) == (lane == "test")
     f.answer_cards()  # a person answers every card the item got, D0 with no
@@ -2146,6 +2158,48 @@ def test_typed_fact_card_d0_comes_only_when_its_no_can_move_the_item_to_test(f, 
         answer_d0(f, "No. It only renames a column.")
     item = f.runner().run("LFS-1", stop_after="decide")
     assert statuses(item)[-1] == ("decide", "passed") and item.route["lane"] == lane
+
+
+FIELD_ORDER = ("Show the order date on field orders", "The Field Sales Manager wants the date in the list view.")
+
+
+def test_a_decision_route_line_records_the_state_digest_and_the_reply(f, monkeypatch, tmp_path):
+    """[router] backend = "md1": route_at hands Decision-1.1 the routing state over the ontology it builds at the
+    base, with the Field Order's handlers, money fields and roles, and Decision-1.1's lane is the item's: its proof
+    raises the keyword rule's test (router-escalation). The route line says backend md and records the state's digest
+    and the reply, and it replays to match in a fresh process that calls no service."""
+    from ontofactory.lifecycle.replay import Inputs
+    from ontofactory.router import policy
+    from ontofactory.router.state import canonical, routing_state
+
+    reply = {"answers": {"work_type": {"feature": 0.9, "bug": 0.025, "incident": 0.025, "question": 0.025,
+                                       "chore": 0.025},
+                         "lane": {"proof": 0.9, "test": 0.05, "human": 0.05},
+                         "touches_money_or_access": {"yes": 0.85, "no": 0.15}},
+             "confidence": {"lane": 0.8}, "model": "microsoft-decision-1.1", "error": None}
+    asked = []
+
+    class Decision:
+        def ask(self, state, questions):
+            asked.append(state)
+            return json.loads(json.dumps(reply))
+
+    f.github.issues[ISSUE] = FIELD_ORDER
+    frappe_sandbox(f, monkeypatch, tmp_path, router='[router]\nbackend = "md1"\n')
+    monkeypatch.setattr(policy.Md1Client, "from_env", classmethod(lambda cls, env=None, **kw: Decision()))
+    route, record = route_one(f, tmp_path)
+    onto = Inputs(f.repo, tmp_path / "built").at(route["base"]).ontology
+    state = routing_state({"id": "LFS-1", "title": FIELD_ORDER[0], "body": FIELD_ORDER[1], "labels": ["finance"]},
+                          onto)
+    fact = state["facts"][0]
+    assert asked == [state] and fact["doctype"] == "Field Order" and fact["handlers"] and fact["money_fields"]
+    assert (route["backend"], route["verdict"], route["lane_source"], route["keyword_lane"]) == (
+        "md", "proof", "router", "test")
+    assert route["answered_by"] == {"work_type": "md1", "lane": "md1", "touches_money_or_access": "md1"}
+    assert route["md"] == reply and route["state_sha256"] == sha(canonical(state))
+    assert f.github.named("issue_add_labels")[0][2][0] == "lane:proof"
+    r = replay_process(f, record, cwd=tmp_path)
+    assert (r.returncode, r.stdout) == (0, f"{route['seq']} match\n"), r.stdout + r.stderr
 
 
 def test_replay_graph_and_ontology_print_the_digests_of_the_inputs_they_used(f, monkeypatch, tmp_path):

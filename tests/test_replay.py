@@ -1,7 +1,7 @@
 """ontofactory replay on hand-written logs (gates/MISSION.md, "Commands"): which lines it answers, check lines on an
 empty diff, and records it refuses. Route lines replay in the runner's tests, where the runner writes them, and
-check lines on real diffs in test_check.py; the typed-fact route line here is written from route_at, as the runner
-writes it."""
+check lines on real diffs in test_check.py; the typed-fact and Decision-1.1 route lines here are written from
+route_at, as the runner writes them."""
 
 import json
 import shutil
@@ -228,6 +228,76 @@ def test_typed_fact_a_route_line_replays_and_an_empty_ontology_takes_its_lane_aw
     assert [line.split()[:2] for line in capsys.readouterr().out.splitlines()] == [["1", "test"], ["2", "test"]]
     assert replay(repo, log, "--lean") == 0
     assert capsys.readouterr().out.split() == ["1", "test", "2", "test"]
+
+
+FIELD = "Show the order date on field orders\n\nThe Field Sales Manager wants the date in the list view."
+REPLY = {"answers": {"work_type": {"feature": 0.9, "bug": 0.025, "incident": 0.025, "question": 0.025, "chore": 0.025},
+                     "lane": {"proof": 0.9, "test": 0.05, "human": 0.05},
+                     "touches_money_or_access": {"yes": 0.85, "no": 0.15}},
+         "confidence": {"lane": 0.8}, "model": "microsoft-decision-1.1", "error": None}
+
+
+class Decision:
+    """Stands in for Md1Client: replies REPLY and keeps every state it was handed."""
+
+    def __init__(self):
+        self.states = []
+
+    def ask(self, state, questions):
+        self.states.append(state)
+        return json.loads(json.dumps(REPLY))
+
+
+def md_route_line(tmp_path):
+    """A route line of backend md, written from route_at as the runner writes it: Decision-1.1 (a stand-in) answers
+    from the routing state of the ontology built at the base, and its proof raises the keyword rule's test."""
+    from ontofactory.lifecycle.model import route_record
+    from ontofactory.lifecycle.replay import Inputs, route_at
+
+    repo = tmp_path / "repo"
+    shutil.copytree(FRAPPE_APP, repo / "frappe_app")
+    base = committed(repo, {".ontofactory/config.toml": '[ontology]\ndoctype_sources = ["frappe_app"]\n'})
+    asked = Decision()
+    decision, _ = route_at(Inputs(repo, tmp_path), base, "T-1", FIELD, [], "md1", client=asked)
+    assert [fact["doctype"] for fact in asked.states[0]["facts"]] == ["Field Order"]
+    line = {"kind": "decision", "rule": "route", "verdict": decision.lane, "acted": True, "issue": 1, "base": base,
+            "backend": "md", "lane_source": decision.lane_source, "issue_text": FIELD,
+            "issue_sha256": attempts.sha256(FIELD), "probabilities": route_record(decision)["probabilities"],
+            **decision.provenance}
+    assert (line["verdict"], line["lane_source"], line["keyword_lane"], line["answered_by"]["lane"]) == (
+        "proof", "router", "test", "md1")
+    return repo, line
+
+
+def test_replay_recomputes_a_decision_route_line_from_its_recorded_reply(tmp_path, capsys, monkeypatch):
+    """Replay never calls Decision-1.1. For a route line of backend md it rebuilds the state at the line's base,
+    requires its digest to be the one the line records, and feeds the recorded reply through the same policy, so the
+    lane, its lane_source and the probabilities match. A line whose state digest is not the rebuilt state's is a
+    MISMATCH that names the state; --lean gives the keyword rule's lane."""
+    from ontofactory.router.md1 import Md1Client
+
+    repo, line = md_route_line(tmp_path)
+    monkeypatch.setattr(Md1Client, "from_env", classmethod(lambda *a, **k: pytest.fail("replay builds no client")))
+    monkeypatch.setattr(Md1Client, "ask", lambda *a, **k: pytest.fail("replay calls no decision service"))
+    log = write(tmp_path / "attempts.jsonl", line, {**line, "state_sha256": "0" * 64})
+    assert replay(repo, log) == 1
+    out = capsys.readouterr().out.splitlines()
+    assert out[0] == "1 match" and out[1].startswith("2 MISMATCH backend md: the state") and "0" * 64 in out[1]
+    assert replay(repo, log, "--lean") == 0
+    assert capsys.readouterr().out.split() == ["1", "test", "2", "test"]
+
+
+def test_replay_flags_a_decision_route_line_whose_reply_was_changed(tmp_path, capsys):
+    """The recorded reply is the evidence the lane rests on: a line whose reply was changed recomputes to another lane
+    and other probabilities, so it is a MISMATCH."""
+    repo, line = md_route_line(tmp_path)
+    md = json.loads(json.dumps(line["md"]))
+    md["answers"]["lane"] = {"proof": 0.05, "test": 0.05, "human": 0.9}
+    log = write(tmp_path / "attempts.jsonl", {**line, "md": md})
+    assert replay(repo, log) == 1
+    out = capsys.readouterr().out
+    assert out.startswith("1 MISMATCH ") and "verdict human (recorded proof)" in out, out
+    assert "lane.human 0.9 (recorded 0.05)" in out
 
 
 def test_a_missing_or_changed_record_and_mixed_modes_are_refused(tmp_path, capsys):

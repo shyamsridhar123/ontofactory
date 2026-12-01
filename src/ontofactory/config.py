@@ -12,7 +12,7 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 
 CONFIG_FILE = Path(".ontofactory") / "config.toml"
-# auto: Microsoft-Decision-1.1 in shadow when its endpoint is set; rule: the lean factory's keyword lane, no model
+# auto: Microsoft-Decision-1.1 decides when its endpoint is set; rule: the lean factory's keyword lane, no model
 ROUTER_BACKENDS = ("auto", "local", "md1", "rule")
 CHECK_RULES = ("B1", "B2", "B3", "R-COPY", "R-MONEY", "R-ACCESS", "R-GUARD")  # `ontofactory check` (lifecycle/check.py)
 # The protocol's 11 rule ids (gates/MISSION.md, "Protocol block"), each with a [rules] mode. block acts on the rule,

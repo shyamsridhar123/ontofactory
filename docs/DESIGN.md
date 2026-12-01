@@ -76,8 +76,9 @@ src/ontofactory/
     contract.py       typed questions (choice, noul), answers with probabilities, thresholds, abstain
     features.py       text + ontology features
     local.py          stdlib multinomial logistic regression + temperature scaling; train/predict/save
-    md1.py            Microsoft-Decision-1.1 systemone backend (Entra via az CLI or api-key), shadow only
-    policy.py         SDLC questions, the lane policy, thresholds; route(work_item, concepts) -> RoutingDecision
+    md1.py            Microsoft-Decision-1.1 systemone backend (Entra via az CLI or api-key)
+    state.py          routing_hits (the routing path's concept matcher) and routing_state (Decision-1.1's state)
+    policy.py         SDLC questions, the lane policy, thresholds; route(work_item, hits, onto=) -> RoutingDecision
     eval.py           accuracy, macro-F1, ECE, abstain rate on a held-out file; replay of any lane policy
                       with unsafe misses (Wilson 95%), human stops and exact McNemar pairs
     data/routing_train.jsonl, routing_heldout.jsonl
@@ -156,14 +157,15 @@ map EXTRACTED -> confirmed, INFERRED -> proposed, AMBIGUOUS -> ambiguous.
 `Ontology` API: `add_node(...)`, `add_edge(...)`, `get(id)`, `out(id, rel=None)`, `inn(id, rel=None)`,
 `validate() -> list[str]`, `save(path)`, `load(path)`, `stats() -> dict`, `merge(other)`.
 
-`query.py`: `concepts_for_text(onto, text) -> list[(node_id, score)]` (labels, field names, synonyms,
-case and plural folding; each hit is a `Hit` that keeps the node's `fieldtype` for the typed-fact rule);
+`query.py`: `concepts_for_text(onto, text, whole=False) -> list[(node_id, score)]` (labels, field names,
+synonyms, case and plural folding; each hit is a `Hit` that keeps the node's `fieldtype` for the typed-fact
+rule; `whole=True` keeps the hits that reach the score of their whole name, which the router reads);
 `impact(onto, symbol_id, depth=3) -> dict` (callers, DocTypes, requirements,
 contracts, tests); `trace(onto, requirement_id) -> dict`.
 
 `brief.py`: `brief(onto, work_item_text, max_tokens=400) -> str`, token estimate = chars/4.
 
-### Router (`router/contract.py`, `policy.py`)
+### Router (`router/contract.py`, `state.py`, `policy.py`)
 
 ```python
 Question(name, type: "choice"|"noul", instructions, criteria: dict[str, str])
@@ -197,8 +199,10 @@ proof, and so do R-MONEY and R-ACCESS acting in the test lane.
 
 The typed-fact rule (`policy.typed_fact_hits`, as replay-1 ran it in
 `experiments/replay-1/make_replay_1.py:112-117`) says proof when a Role node, or a Field node of
-fieldtype Currency or Percent, is among the concept hits `concepts_for_text` finds for the issue text
-in the ontology built at the route base, and test otherwise. It joined the policy by MISSION's
+fieldtype Currency or Percent, is among the routing hits (`state.routing_hits`, below) of the issue text
+in the ontology built at the route base, and test otherwise. It does not act on a lane Decision-1.1
+answered, whose state holds those facts; the route line still records its lane and hits, and such a lane's
+abstention to proof gets card D0 whatever the hits. It joined the policy by MISSION's
 preregistered test (phase 2, "Lane policy"): it joins if replay-1 shows it catching labelled-proof rows
 the keyword rule misses while sending under half the labelled test rows to proof. On replay-1's 60
 held-out rows the keyword rule misses 4 of the 21 labelled-proof rows (heldout-008 and heldout-024 go
@@ -215,23 +219,62 @@ Currency field Shipping Rule.shipping_amount. Its gain: the text-only lane sends
 straight to test, but it keeps heldout-008 and heldout-024 in proof only by abstention, where a no on
 card D0 would move them to test; the rule holds heldout-008 in proof, with no D0 card. That catch rests
 on two Role nodes whose only terms are plain words, Role:All ("all three teams") and Role:Employee ("An
-employee in Facilities"); Role:All is also one of heldout-021's hits ("with all its tasks"). The route
-line records the typed-fact lane and the ids of the hits that made it proof (`typed_fact_lane`,
-`typed_fact_hits`).
+employee in Facilities"); Role:All is also one of heldout-021's hits ("with all its tasks"). Those
+figures are replay-1's, with the old matcher (the top 10 `concepts_for_text` hits, no floor). With the
+routing hits (rule version 5) the rule says proof on 8 of the 60 rows, against 25 before: heldout-002, 019,
+027, 040, 051 and 054, labelled proof, heldout-007, labelled test, and heldout-014, labelled human. Of the
+4 labelled-proof rows the keyword rule misses it still catches heldout-002 (Delivery User and Sales User);
+heldout-008's catch is gone with Role:All and Role:Employee, and it no longer raises heldout-012, 017, 021,
+045 or 055. On the Larkspur items it says proof for LFS-1 (Sales Manager) and INC-9 (Sales User, which its
+steps name, and Delivery User, whose two words it uses apart), and test for LFS-2 and LFS-3. The route line
+records the typed-fact lane and the ids of the hits that made it proof (`typed_fact_lane`, `typed_fact_hits`).
 
-Backends: `local` (default; trained on `data/routing_train.jsonl`, features = word n-grams; it
-reads no ontology concept hits, since live concepts did not beat placebo concepts in
-replay-1, 2 to 0 discordant pairs, p 0.5, so the hits the factory passes reach the typed-fact rule
-alone), `rule` (the lean factory's router: `policy.keyword_route`,
-the keyword lane with every answer the rule's, no model, no ontology and no service), and
-Microsoft-Decision-1.1 in shadow (`auto` when
-`ONTOFACTORY_DECISION_ENDPOINT` is set, `md1` to require it; `systemone` route, `model` =
+Routing hits (`state.routing_hits`) are `concepts_for_text(..., whole=True)` less Frappe's automatic and
+catch-all roles (All, Guest, Desk User, Employee), which a text names for reasons of its own ("all three
+teams"). The floor is the score of the hit's whole name: a node counts only when every word of its name is
+in the text, and a Field only on the DocType the text names best. A fixed number cannot be the floor,
+because a score falls as its text grows: Sales Order's whole name scores 0.1402 in LFS-2, 0.1176 in LFS-1,
+0.0925 in LFS-3 and 0.0731 in INC-9 (57, 87, 185 and 245 words) in the ontology at larkspur-erp 7d9cb27. A
+fixed floor that keeps Sales Order in those four issues, 0.0731, lets through a median of 22 DocTypes per
+text over them and replay-1's 60 held-out rows (71 at most), most of them matched on one word of a longer
+name; the whole-name floor lets through a median of 2 (9 at most) and keeps Sales Order in all four.
+
+The routing state (`state.routing_state(work_item, onto)`) is `{"item": {id, title, body, labels},
+"facts": [...]}`, with one fact per DocType a routing hit names (a DocType hit, or the DocType of a Field
+hit), best hit first: `doctype`; `handlers`, one per DocEvent handler from the ontology's `handles` and
+`on` edges, with its `events` and its confirmed code-graph `calls`, app code (what a code-graph module
+defines) first; `money_fields`, its Currency and Percent fields with `field`, `label` and `fieldtype`, those
+the handlers or their callees read or write first (`read_by`, `written_by`); `roles`, each role with
+`canRead`, `canWrite` or `canSubmit` on it and its `permissions`; and `contracts`, the first 10 that
+constrain a handler or a callee. A DocType that holds no money and runs no handler gets no fact: on those 64
+texts such DocTypes are 87 of the 154 the floor lets through, most often Page, Account, Report and File,
+named by words meant another way ("product pages", "disabled accounts"). The state is deterministic,
+JSON-serializable and at most 8000 characters of canonical JSON (`sort_keys`, separators `,` and `:`,
+`ensure_ascii` false), trimmed when longer an entry at a time from the longest money-field list, then
+contracts, roles, calls and handlers, then whole facts from the last, then the end of the body. At
+larkspur-erp 7d9cb27, LFS-1's state (4687 characters) names Sales Order alone: check_discount_transition on
+five events with its nine calls, the five into app code first and `larkspur.discount_policy.discount_decision`
+among them, and 10 of the 20 contracts that constrain that callee; 21 Currency or Percent fields,
+discount_amount first, which measure_discount reads; five roles with 11 permissions.
+
+Backends: `local` (trained on `data/routing_train.jsonl`, features = word n-grams; it reads the
+issue text alone, since live concepts did not beat placebo concepts in replay-1, 2 to 0 discordant
+pairs, p 0.5), `rule` (the lean factory's router: `policy.keyword_route`, the keyword lane with every
+answer the rule's, no model, no ontology and no service), and Microsoft-Decision-1.1 (`md1`, or `auto`,
+the default, when `ONTOFACTORY_DECISION_ENDPOINT` is set; `systemone` route, `model` =
 `ONTOFACTORY_DECISION_DEPLOYMENT`, auth from `az account get-access-token --resource
 https://cognitiveservices.azure.com`, with `--tenant` from `ONTOFACTORY_DECISION_TENANT` when that is
-set, or `ONTOFACTORY_DECISION_API_KEY`; it reads the issue text, never the concept hits). Its reply
-(answers with
-noul criteria keyed true and false, each choice answer's confidence, the model the reply names, or
-the HTTP status and the service's error code) goes into the decision's provenance and sets no lane.
+set, or `ONTOFACTORY_DECISION_API_KEY`). Decision-1.1 answers the three questions from the routing state,
+sent as a JSON object (Microsoft Learn: the state can be text or JSON), and each question it answers usably
+is decided from its probabilities with the thresholds (answer backend `md1`). A question it leaves
+unusable falls back to the local model (backend `local`), with a reason line saying so. A reply whose
+error is set raises `Md1Error`, so the route stage fails and no other model sets the lane; `md1` with no
+endpoint raises `ValueError`. Its lane goes through the same `[rules]` modes as the local model's, so with
+the defaults it can raise the keyword rule's lane but not lower it, and with `router-downgrade` in block
+mode it stands both ways. The provenance keeps the reply under `md` (answers with noul criteria keyed true
+and false, each choice answer's confidence, the model the reply names) and `state_sha256`, the sha256 of
+the state's canonical JSON. One live call on LFS-1 at larkspur-erp 7d9cb27 (2026-12-01) answered lane proof
+0.993, touches money or access 0.967 and work type feature 0.973, naming model microsoft-decision-1.1.
 
 The router ignores `lane:` and `type:` labels on the issue: route posts its own answers there, and
 routing the issue again must not read them back.
@@ -320,10 +363,10 @@ a fix line, which check 4 compares with the head a block rule failed. A stage ap
 its agent lines before it posts their statuses, so a status GitHub refuses costs no line; the next
 run posts every missing status before its first stage. Route lines carry the issue text as the
 router read it, the probabilities and the router's provenance (training digest, feature and rule
-versions, thresholds, a digest of the question wording, labels, the concept hits of the ontology built
-at the base, the typed-fact lane and the ids of the hits that made it proof,
-the keyword rule's lane and the router's own lane, the `[rules]` modes of the lane policy, and under
-`md` a Microsoft-Decision-1.1 shadow reply when one was asked), the sha256 of the ontology built at the
+versions, thresholds, a digest of the question wording, labels, the routing hits of the ontology built
+at the base, the typed-fact lane and the ids of the hits that made it proof, who answered each question,
+the keyword rule's lane and the router's own lane, the `[rules]` modes of the lane policy, and for a line
+of backend `md`, which Decision-1.1 answered, its reply under `md` and `state_sha256`), the sha256 of the ontology built at the
 base (none for backend `rule`, which builds nothing) and the directory digest of the untracked
 `.ontofactory/upstream/` snapshot (`upstream_sha256`). A snapshot that holds a link is refused before
 any route line: the digest counts regular files only, and the mission gate's copy of the snapshot fails
@@ -351,8 +394,8 @@ tested commit, each test run with its outcome at the head and the base, and the 
 digests, the assertion floor and the reviewer's `RESULT` line, after the reviewer's agent line). The runner routes exactly as replay
 recomputes the line (`replay.route_at`): at the base the line names, over the issue text and the
 `[router]` config and `[rules]` modes of the base's tree, never the working tree, with the local model
-trained in the process (`policy.fresh_model`), never the user-level model cache, and with the concept
-hits of the ontology `route_at` builds there, which only the typed-fact rule reads (no second build). Once a route line recorded a
+trained in the process (`policy.fresh_model`), never the user-level model cache, and with the routing
+hits and, for Decision-1.1, the routing state of the ontology `route_at` builds there (no second build). Once a route line recorded a
 snapshot digest, no item routes against another snapshot, and an agent stage that changes the
 snapshot fails. Agent lines carry the four token counts and `cost_usd` of the call's last accounting record,
 the model ids and the Claude Code version its events report, the raw events kept under `factory-runs/events/`
@@ -385,7 +428,10 @@ thresholds and `[rules]` modes of the base's config, and matches when the lane, 
 probabilities to 4 decimals agree and so do the snapshot digest (compared first, so a changed snapshot is
 named as the cause), the thresholds, the modes, the training digest, FEATURE_VERSION, the question
 wording's digest, the rule version, the typed-fact lane and the hits that made it proof; a line of
-backend `rule` is recomputed from its issue text alone.
+backend `md` is recomputed from the Decision-1.1 reply it records, never by calling the service: the
+routing state rebuilt at its base must have the line's `state_sha256`, the reply then goes through the
+same policy, and who answered each question must match too, so a line whose reply was changed is a
+MISMATCH; a line of backend `rule` is recomputed from its issue text alone.
 The ontology digest is recorded, not compared, so a byte difference that changes no
 concept hit (a build warning that names the checkout's path, say) cannot fail a matching decision. Under
 `--ontology` with an empty ontology the typed-fact rule finds no hit, so a route line it set comes back

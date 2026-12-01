@@ -1,10 +1,10 @@
-"""Microsoft-Decision-1.1 `systemone` backend: one POST per work item, answers kept in shadow.
+"""Microsoft-Decision-1.1 `systemone` backend: one POST per work item, whose answers decide its route.
 
 The request and reply follow Microsoft Learn's "Deploy and use Microsoft-Decision-1.1 in Microsoft Foundry":
-`model` is the deployment name, a noul question's criteria are keyed true and false, a noul answer is a
-probability under `noul`, a choice answer has `probabilities` over its options and a `confidence`, and the
-reply's own `model` names the model behind the deployment. policy.route records the reply and acts on none of
-it until the service clears a bar in shadow (gates/MISSION.md, phase 2).
+`model` is the deployment name, `state` is text or JSON (policy.route sends state.routing_state as a JSON object), a
+noul question's criteria are keyed true and false, a noul answer is a probability under `noul`, a choice answer has
+`probabilities` over its options and a `confidence`, and the reply's own `model` names the model behind the
+deployment. policy.route decides each question this reply answers usably, and stops the route when it names an error.
 
 Auth is an `api-key` header when ONTOFACTORY_DECISION_API_KEY is set, else an Entra bearer
 token from `az account get-access-token`, for the tenant ONTOFACTORY_DECISION_TENANT names when it is set
@@ -142,13 +142,13 @@ class Md1Client:
             raise Md1Error(f"az get-access-token exited {proc.returncode}")
         return "Authorization", token
 
-    def payload(self, state: str, questions: Sequence[Question]) -> dict:
+    def payload(self, state: str | dict, questions: Sequence[Question]) -> dict:
         return {"model": self.deployment, "state": state,
                 "questions": {q.name: {"type": q.type, "instructions": q.instructions,
                                        "criteria": {k if q.type == CHOICE else NOUL_KEYS.get(k, k): v
                                                     for k, v in q.criteria.items()}} for q in questions}}
 
-    def ask(self, state: str, questions: Sequence[Question]) -> dict:
+    def ask(self, state: str | dict, questions: Sequence[Question]) -> dict:
         """The reply as the route line keeps it: "answers", probabilities per question name (None where unusable);
         "confidence", the service's confidence per question that gave one; "model", the model the reply names;
         and "error", what failed (None when the call worked), never holding the credential."""
@@ -163,9 +163,9 @@ class Md1Client:
                 headers={"Content-Type": "application/json", header: value})
             with self.urlopen(req, timeout=self.timeout) as resp:
                 body = json.loads(resp.read().decode("utf-8"))
-        except Exception as e:  # noqa: BLE001 - every failure leaves the shadow answers empty
+        except Exception as e:  # noqa: BLE001 - every failure leaves the answers empty and names the error
             code = _service_code(e, secret)
-            log.warning("md1 call failed (shadow only): %s%s", _redact(f"{type(e).__name__}: {e}", secret)[:300],
+            log.warning("md1 call failed: %s%s", _redact(f"{type(e).__name__}: {e}", secret)[:300],
                         f"; service error code {code}" if code else "")
             reply["error"] = _brief(e) + (f" {code}" if code else "")
             return reply

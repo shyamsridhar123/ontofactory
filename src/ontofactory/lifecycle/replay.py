@@ -7,12 +7,15 @@ never consults GitHub or any other remote service.
 
 The runner routes with route_at, the function replay recomputes route lines with: the [router] config and [rules]
 modes of the base's tree, the snapshot read in place, the local model trained in this process over the issue text
-alone, and the concept hits the typed-fact rule reads from the ontology built at the base (--ontology names another
-ontology, and an empty one leaves no hit). A route line matches when the lane, its lane_source and the router
-probabilities to 4 decimals are the same, and so are what they rest on: the snapshot's digest (compared first, so a
-changed snapshot is named as the cause), the thresholds and modes of the base's config, the training digest,
-FEATURE_VERSION, the question wording's digest, the rule version, the typed-fact lane and the hits that made it
-proof. A line of backend rule (the lean factory's keyword lane) is recomputed from its issue text alone, and so is
+alone, and the routing hits (router/state.routing_hits) the typed-fact rule reads from the ontology built at the base
+(--ontology names another ontology, and an empty one leaves no hit). A route line matches when the lane, its
+lane_source and the router probabilities to 4 decimals are the same, and so are what they rest on: the snapshot's
+digest (compared first, so a changed snapshot is named as the cause), the thresholds and modes of the base's config,
+the training digest, FEATURE_VERSION, the question wording's digest, the rule version, the typed-fact lane and the
+hits that made it proof. A line of backend md, which Microsoft Decision-1.1 answered, is recomputed from the reply it
+records and never by calling the service: the routing state rebuilt at its base must have the sha256 the line
+records, the reply then goes through the same policy, and who answered each question must match too. A line of
+backend rule (the lean factory's keyword lane) is recomputed from its issue text alone, and so is
 --lean's verdict for any route line, which the typed-fact rule never touches. A router-downgrade line matches when
 the route line before it, recomputed, has a router lane below the
 keyword rule's, the downgrade's verdict, whether it acted (the base's router-downgrade mode) and the same rule
@@ -140,8 +143,8 @@ def _downgrade(inputs: Inputs, before: list[dict]) -> dict | str:
     """A router lane below the keyword rule's, from the route line before it recomputed: the lane, and whether it
     acted, from the router-downgrade mode of the base's [rules]."""
     route = next((r for r in reversed(before) if r.get("kind") == "decision" and r.get("rule") == "route"), None)
-    if route is None or route.get("backend") != "local":
-        return f"{DOWNGRADE}: no route line of the local backend before it"
+    if route is None or route.get("backend") not in ("local", "md"):
+        return f"{DOWNGRADE}: no route line of the local or md backend before it"
     decision = _decision(route, inputs)
     down, mode = router_downgrade(decision), decision.provenance["modes"][DOWNGRADE]
     if down is None:
@@ -235,7 +238,9 @@ def lane_of(lines: list[dict]) -> str | None:
 
 
 def _route(rec: dict, inputs: Inputs) -> dict | str:
-    """The route as the runner decided it (route_at), under the backend the line records."""
+    """The route as the runner decided it (route_at), under the backend the line records. A line of backend md is
+    recomputed from the Decision-1.1 reply it records, never by calling the service: the state rebuilt at its base
+    must have the digest the line records, and the reply then goes through the same policy."""
     backend = rec.get("backend")
     if backend == "rule":  # the keyword rule reads the text alone: no config, model or ontology
         title, _, body = rec["issue_text"].partition("\n\n")
@@ -244,26 +249,47 @@ def _route(rec: dict, inputs: Inputs) -> dict | str:
         return {"verdict": decision.lane, "lane_source": lane_source(decision),
                 "probabilities": route_record(decision)["probabilities"],
                 "rule_version": decision.provenance["rule_version"]}
-    if backend != "local":
-        return f"backend {backend}: replay recomputes local and rule lines and calls no remote service"
+    if backend not in ("local", "md"):
+        return f"backend {backend}: replay recomputes local, md and rule lines and calls no remote service"
+    if backend == "md" and not (isinstance(rec.get("md"), dict) and rec["md"].get("error") is None):
+        return "backend md: the line records no Decision-1.1 reply without an error under md"
     decision = _decision(rec, inputs)
     prov = decision.provenance
+    if backend == "md" and prov["state_sha256"] != rec.get("state_sha256"):
+        return (f"backend md: the state rebuilt at {rec['base'][:12]} has sha256 {prov['state_sha256']}, not the "
+                f"recorded {rec.get('state_sha256')}, so the recorded reply answers another state")
     return {"upstream_sha256": inputs.upstream_sha256, **{key: prov[key] for key in ROUTE_INPUTS},
+            **({"answered_by": prov["answered_by"]} if backend == "md" else {}),
             "verdict": decision.lane, "lane_source": lane_source(decision),
             "probabilities": route_record(decision)["probabilities"]}
 
 
+class _Recorded:
+    """Md1Client in replay: hands back the reply a route line recorded, so replay never calls the service."""
+
+    def __init__(self, reply: dict) -> None:
+        self.reply = reply
+
+    def ask(self, state, questions) -> dict:
+        return self.reply
+
+
 def _decision(rec: dict, inputs: Inputs):
-    """The local router's decision for a route line, made as the runner made it."""
-    return route_at(inputs, rec["base"], rec["item"], rec["issue_text"], rec.get("labels") or [], "local")[0]
+    """The router's decision for a route line, made as the runner made it; a line of backend md takes its Decision-1.1
+    answers from the reply it records."""
+    md = rec.get("backend") == "md"
+    return route_at(inputs, rec["base"], rec["item"], rec["issue_text"], rec.get("labels") or [],
+                    "md1" if md else "local", client=_Recorded(rec.get("md") or {}) if md else None)[0]
 
 
-def route_at(inputs: Inputs, base: str, item_id: str, issue_text: str, labels, backend: str | None = None):
+def route_at(inputs: Inputs, base: str, item_id: str, issue_text: str, labels, backend: str | None = None,
+             client=None):
     """(decision, the inputs built at base or None) for an issue routed at commit base: the runner's default router
     with the [router] thresholds and [rules] modes of base's config, over the ontology built at base, with the local
     model trained in this process (policy.fresh_model). The rule backend builds nothing (None). issue_text is the
     title, a blank line and the body, as the route line records it. backend: the line's, when replay recomputes it;
-    None takes base's configured backend, as the runner does."""
+    None takes base's configured backend, as the runner does. client: what stands in for Md1Client (replay's
+    _Recorded); None leaves it to Md1Client.from_env."""
     from .runner import _default_router
 
     config = inputs.config_at(base)
@@ -272,7 +298,7 @@ def route_at(inputs: Inputs, base: str, item_id: str, issue_text: str, labels, b
     built = None if config.router.backend == "rule" else inputs.at(base)
     title, _, body = issue_text.partition("\n\n")
     work_item = WorkItem(item_id, title, body, list(labels))
-    return _default_router(config)(work_item, built.ontology if built else None), built
+    return _default_router(config, client)(work_item, built.ontology if built else None), built
 
 
 def lean_verdict(rec: dict) -> str:
