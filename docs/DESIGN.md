@@ -159,7 +159,8 @@ map EXTRACTED -> confirmed, INFERRED -> proposed, AMBIGUOUS -> ambiguous.
 
 `query.py`: `concepts_for_text(onto, text, whole=False) -> list[(node_id, score)]` (labels, field names,
 synonyms, case and plural folding; each hit is a `Hit` that keeps the node's `fieldtype` for the typed-fact
-rule; `whole=True` keeps the hits that reach the score of their whole name, which the router reads);
+rule; `whole=True` keeps the hits whose whole name the text says, as a phrase for a multi-word DocType or Role,
+and a Field only on the DocType the text names best, which the router reads);
 `impact(onto, symbol_id, depth=3) -> dict` (callers, DocTypes, requirements,
 contracts, tests); `trace(onto, requirement_id) -> dict`.
 
@@ -200,9 +201,11 @@ proof, and so do R-MONEY and R-ACCESS acting in the test lane.
 The typed-fact rule (`policy.typed_fact_hits`, as replay-1 ran it in
 `experiments/replay-1/make_replay_1.py:112-117`) says proof when a Role node, or a Field node of
 fieldtype Currency or Percent, is among the routing hits (`state.routing_hits`, below) of the issue text
-in the ontology built at the route base, and test otherwise. It does not act on a lane Decision-1.1
-answered, whose state holds those facts; the route line still records its lane and hits, and such a lane's
-abstention to proof gets card D0 whatever the hits. It joined the policy by MISSION's
+in the ontology built at the route base, and test otherwise. On a lane Decision-1.1 answered it acts only on
+the hits its state does not hold (`state.in_state`: a role with a permission on a DocType of the state, or a
+money field of one, was in front of Decision-1.1); the route line records the hits it held as
+`typed_fact_in_state`, and `typed_fact_lane` and `typed_fact_hits` count only the hits the rule acted on. It
+joined the policy by MISSION's
 preregistered test (phase 2, "Lane policy"): it joins if replay-1 shows it catching labelled-proof rows
 the keyword rule misses while sending under half the labelled test rows to proof. On replay-1's 60
 held-out rows the keyword rule misses 4 of the 21 labelled-proof rows (heldout-008 and heldout-024 go
@@ -221,41 +224,63 @@ card D0 would move them to test; the rule holds heldout-008 in proof, with no D0
 on two Role nodes whose only terms are plain words, Role:All ("all three teams") and Role:Employee ("An
 employee in Facilities"); Role:All is also one of heldout-021's hits ("with all its tasks"). Those
 figures are replay-1's, with the old matcher (the top 10 `concepts_for_text` hits, no floor). With the
-routing hits (rule version 5) the rule says proof on 8 of the 60 rows, against 25 before: heldout-002, 019,
-027, 040, 051 and 054, labelled proof, heldout-007, labelled test, and heldout-014, labelled human. Of the
-4 labelled-proof rows the keyword rule misses it still catches heldout-002 (Delivery User and Sales User);
-heldout-008's catch is gone with Role:All and Role:Employee, and it no longer raises heldout-012, 017, 021,
-045 or 055. On the Larkspur items it says proof for LFS-1 (Sales Manager) and INC-9 (Sales User, which its
-steps name, and Delivery User, whose two words it uses apart), and test for LFS-2 and LFS-3. The route line
+routing hits (rule version 6) the rule says proof on 3 of the 60 rows, against 25 before: heldout-027 and
+054, labelled proof (Sales Manager), and heldout-007, labelled test (Accounts Manager, from "Account
+managers"). The keyword rule already says proof on all three, so with the default modes it moves no lane
+there, and it catches none of the 4 labelled-proof rows the keyword rule misses. Rule version 5, whose hits
+needed every word of a name anywhere in the text, also caught heldout-002 (Delivery User and Sales User, from
+"delivery addresses", "sales invoice" and "Warehouse users"), 014 (System Manager), 019 (Customer Credit
+Limit's credit_limit) and 040 (Accounts User), each from words spread over the text, and 051 (the amount
+field of Payment Ledger Entry, a DocType the text names only in part). On the Larkspur items it says proof for LFS-1 (Sales Manager) and INC-9 (Sales User, which its
+steps name), and test for LFS-2 and LFS-3. The route line
 records the typed-fact lane and the ids of the hits that made it proof (`typed_fact_lane`, `typed_fact_hits`).
 
 Routing hits (`state.routing_hits`) are `concepts_for_text(..., whole=True)` less Frappe's automatic and
 catch-all roles (All, Guest, Desk User, Employee), which a text names for reasons of its own ("all three
-teams"). The floor is the score of the hit's whole name: a node counts only when every word of its name is
-in the text, and a Field only on the DocType the text names best. A fixed number cannot be the floor,
-because a score falls as its text grows: Sales Order's whole name scores 0.1402 in LFS-2, 0.1176 in LFS-1,
+teams"). A node counts only when the text says its whole name: every word of the name is in the text, and for
+a multi-word DocType or Role in order and side by side (stopwords aside), so "Sales" in LFS-2's signature line
+and "order about 400 packs" do not name Sales Order, and "the factory's first build of this item" does not name
+Sales Order Item. A Field counts only on the DocType the text names best of those it names whole, so a field
+never brings in a DocType the text does not name: "Make the ops dashboard better" names no DocType, and
+Vehicle.make and User.dashboard are no hits. A fixed score cannot be the floor, because a score falls as its
+text grows: Sales Order's whole name scores 0.1402 in LFS-2, 0.1176 in LFS-1,
 0.0925 in LFS-3 and 0.0731 in INC-9 (57, 87, 185 and 245 words) in the ontology at larkspur-erp 7d9cb27. A
 fixed floor that keeps Sales Order in those four issues, 0.0731, lets through a median of 22 DocTypes per
 text over them and replay-1's 60 held-out rows (71 at most), most of them matched on one word of a longer
-name; the whole-name floor lets through a median of 2 (9 at most) and keeps Sales Order in all four.
+name; the whole-name rule lets through a median of 2 (5 at most) and keeps Sales Order in LFS-1, LFS-3 and
+INC-9, the three that name it.
 
 The routing state (`state.routing_state(work_item, onto)`) is `{"item": {id, title, body, labels},
 "facts": [...]}`, with one fact per DocType a routing hit names (a DocType hit, or the DocType of a Field
-hit), best hit first: `doctype`; `handlers`, one per DocEvent handler from the ontology's `handles` and
-`on` edges, with its `events` and its confirmed code-graph `calls`, app code (what a code-graph module
-defines) first; `money_fields`, its Currency and Percent fields with `field`, `label` and `fieldtype`, those
-the handlers or their callees read or write first (`read_by`, `written_by`); `roles`, each role with
-`canRead`, `canWrite` or `canSubmit` on it and its `permissions`; and `contracts`, the first 10 that
-constrain a handler or a callee. A DocType that holds no money and runs no handler gets no fact: on those 64
-texts such DocTypes are 87 of the 154 the floor lets through, most often Page, Account, Report and File,
-named by words meant another way ("product pages", "disabled accounts"). The state is deterministic,
-JSON-serializable and at most 8000 characters of canonical JSON (`sort_keys`, separators `,` and `:`,
-`ensure_ascii` false), trimmed when longer an entry at a time from the longest money-field list, then
-contracts, roles, calls and handlers, then whole facts from the last, then the end of the body. At
-larkspur-erp 7d9cb27, LFS-1's state (4687 characters) names Sales Order alone: check_discount_transition on
-five events with its nine calls, the five into app code first and `larkspur.discount_policy.discount_decision`
-among them, and 10 of the 20 contracts that constrain that callee; 21 Currency or Percent fields,
-discount_amount first, which measure_discount reads; five roles with 11 permissions.
+hit), in the order of the hits, where a longer, rarer name scores higher: `doctype`; `handlers`, one per
+DocEvent handler from the ontology's `handles` and `on` edges, with its `events` and its confirmed code-graph
+`calls`, callees that contracts constrain or that read or write a field first, then other app code (what a
+code-graph module defines), then framework code; `money_fields`, its Currency and Percent fields with
+`field`, `label` and `fieldtype`, plus those of other DocTypes (a child table's, named `DocType.field`) that
+the handlers or their callees read or write, the touched ones first (`read_by`, `written_by`) and a `base_`
+field that mirrors another in the company's currency last; `roles`, each role with `canRead`, `canWrite` or
+`canSubmit` on it and its `permissions`; and `contracts`, the first 10 that constrain a handler or a callee.
+A DocType that holds no money and runs no handler gets a fact only when a role the text names may read, write
+or submit it ("Restrict write access on Price List to the Sales Manager role" keeps Price List): on those 64
+texts such DocTypes are 64 of the 112 the hits name, most often Page, Report, File and Account, named by words
+meant another way ("product pages", "disabled accounts"), and one keeps a fact (heldout-007's Account, through
+Accounts Manager). The 64 texts get 48 facts, 34 texts at least one. 41 of the 48 come from one-word names
+(Customer 13, Item 6, User 5), and such a name in an everyday phrase gets a fact too: "Fix broken links in the
+user guide" gets User and "this item" in LFS-3 gets Item. A rule that counted a one-word name only with a
+field or role hit on the same DocType would cut the facts on the held-out rows labelled
+touches_money_or_access true from 27 (on 20 of 31 rows) to 7 (on 6), and on the rows labelled false from 16
+(on 11 of 29) to 6 (on 5), so it was not adopted; that "facts" is empty for an off-domain text holds only when
+the text names no such DocType. The state is deterministic, JSON-serializable and at most 8000 characters of
+canonical JSON (`sort_keys`, separators `,` and `:`, `ensure_ascii` false). When longer, the end of the body
+goes first, down to 2000 characters, then an entry at a time from the end of the longest money-field list,
+then contracts, roles, calls and handlers, then whole facts from the last, then the rest of the body, and
+`trimmed` counts what went by kind (the body in characters). On the 64 texts no state is trimmed (LFS-3's, the
+longest, is 6348 characters); LFS-1 with any log pasted under it keeps every fact, and the body gives way. At
+larkspur-erp 7d9cb27, LFS-1's state names Sales Order alone: check_discount_transition on five events with
+its nine calls, measure_discount (which reads fields) and `larkspur.discount_policy.discount_decision` (which
+20 contracts constrain) first; 10 of those 20 contracts; 22 money fields, discount_amount and Sales Order
+Item.rate first, which measure_discount reads, and the seven `base_` mirrors last; five roles with 11
+permissions.
 
 Backends: `local` (trained on `data/routing_train.jsonl`, features = word n-grams; it reads the
 issue text alone, since live concepts did not beat placebo concepts in replay-1, 2 to 0 discordant
@@ -268,12 +293,15 @@ set, or `ONTOFACTORY_DECISION_API_KEY`). Decision-1.1 answers the three question
 sent as a JSON object (Microsoft Learn: the state can be text or JSON), and each question it answers usably
 is decided from its probabilities with the thresholds (answer backend `md1`). A question it leaves
 unusable falls back to the local model (backend `local`), with a reason line saying so. A reply whose
-error is set raises `Md1Error`, so the route stage fails and no other model sets the lane; `md1` with no
+error is set, or that answers no question usably (a change to the reply's format would do that), raises
+`Md1Error`, so the route stage fails and no other model sets the lane; `md1` with no
 endpoint raises `ValueError`. Its lane goes through the same `[rules]` modes as the local model's, so with
 the defaults it can raise the keyword rule's lane but not lower it, and with `router-downgrade` in block
 mode it stands both ways. The provenance keeps the reply under `md` (answers with noul criteria keyed true
-and false, each choice answer's confidence, the model the reply names) and `state_sha256`, the sha256 of
-the state's canonical JSON. One live call on LFS-1 at larkspur-erp 7d9cb27 (2026-12-01) answered lane proof
+and false, each choice answer's confidence, the model the reply names), `state_sha256`, the sha256 of
+the state's canonical JSON, `state_facts` and `state_trimmed`, the DocTypes of its facts and what trimming
+cut, so a route line shows what Decision-1.1 had without a rebuild, and `typed_fact_in_state`. One live call on
+LFS-1 at larkspur-erp 7d9cb27 (2026-12-01) answered lane proof
 0.993, touches money or access 0.967 and work type feature 0.973, naming model microsoft-decision-1.1.
 
 The router ignores `lane:` and `type:` labels on the issue: route posts its own answers there, and
@@ -366,7 +394,8 @@ router read it, the probabilities and the router's provenance (training digest, 
 versions, thresholds, a digest of the question wording, labels, the routing hits of the ontology built
 at the base, the typed-fact lane and the ids of the hits that made it proof, who answered each question,
 the keyword rule's lane and the router's own lane, the `[rules]` modes of the lane policy, and for a line
-of backend `md`, which Decision-1.1 answered, its reply under `md` and `state_sha256`), the sha256 of the ontology built at the
+of backend `md`, which Decision-1.1 answered, its reply under `md`, `state_sha256`, `state_facts`, `state_trimmed`
+and `typed_fact_in_state`), the sha256 of the ontology built at the
 base (none for backend `rule`, which builds nothing) and the directory digest of the untracked
 `.ontofactory/upstream/` snapshot (`upstream_sha256`). A snapshot that holds a link is refused before
 any route line: the digest counts regular files only, and the mission gate's copy of the snapshot fails
@@ -429,15 +458,17 @@ probabilities to 4 decimals agree and so do the snapshot digest (compared first,
 named as the cause), the thresholds, the modes, the training digest, FEATURE_VERSION, the question
 wording's digest, the rule version, the typed-fact lane and the hits that made it proof; a line of
 backend `md` is recomputed from the Decision-1.1 reply it records, never by calling the service: the
-routing state rebuilt at its base must have the line's `state_sha256`, the reply then goes through the
-same policy, and who answered each question must match too, so a line whose reply was changed is a
-MISMATCH; a line of backend `rule` is recomputed from its issue text alone.
+reply must name no error, the snapshot digest and then the routing state rebuilt at its base must have
+the line's `upstream_sha256` and `state_sha256`, the reply then goes through the same policy, and who
+answered each question must match too, so a line whose reply was changed is a MISMATCH; a line of
+backend `rule` is recomputed from its issue text alone.
 The ontology digest is recorded, not compared, so a byte difference that changes no
 concept hit (a build warning that names the checkout's path, say) cannot fail a matching decision. Under
 `--ontology` with an empty ontology the typed-fact rule finds no hit, so a route line it set comes back
 with the lane the rest of the policy gives (check 4's credit for the ontology layer). A
-router-downgrade line matches when the route line before it, recomputed, has the same router lane below
-the keyword rule's, the same rule version and the same `acted` (block mode in the base's config); an
+router-downgrade line matches when the route line before it, recomputed (a line of backend `md` under the
+same checks, so a downgrade line is never recomputed from a reply that answered another state), has the
+same router lane below the keyword rule's, the same rule version and the same `acted` (block mode in the base's config); an
 agent-escalation line matches when the item is in the test lane and the agent line just before it is the
 named agent's call, whose recorded `RESULT` line is `RESULT: needs proof lane`; a check-escalation line
 matches when each rule it names fires on the base and head it names, recomputed in the test lane, and

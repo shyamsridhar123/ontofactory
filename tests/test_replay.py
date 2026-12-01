@@ -238,32 +238,38 @@ REPLY = {"answers": {"work_type": {"feature": 0.9, "bug": 0.025, "incident": 0.0
 
 
 class Decision:
-    """Stands in for Md1Client: replies REPLY and keeps every state it was handed."""
+    """Stands in for Md1Client: replies with reply (REPLY) and keeps every state it was handed."""
 
-    def __init__(self):
-        self.states = []
+    def __init__(self, reply=REPLY):
+        self.states, self.reply = [], reply
 
     def ask(self, state, questions):
         self.states.append(state)
-        return json.loads(json.dumps(REPLY))
+        return json.loads(json.dumps(self.reply))
 
 
-def md_route_line(tmp_path):
-    """A route line of backend md, written from route_at as the runner writes it: Decision-1.1 (a stand-in) answers
-    from the routing state of the ontology built at the base, and its proof raises the keyword rule's test."""
+def md_line(tmp_path, text, reply):
+    """(repo, a route line of backend md, the stand-in) written from route_at as the runner writes it: Decision-1.1
+    (a stand-in that replies with reply) answers from the routing state of the ontology built at the base."""
     from ontofactory.lifecycle.model import route_record
     from ontofactory.lifecycle.replay import Inputs, route_at
 
     repo = tmp_path / "repo"
     shutil.copytree(FRAPPE_APP, repo / "frappe_app")
     base = committed(repo, {".ontofactory/config.toml": '[ontology]\ndoctype_sources = ["frappe_app"]\n'})
-    asked = Decision()
-    decision, _ = route_at(Inputs(repo, tmp_path), base, "T-1", FIELD, [], "md1", client=asked)
-    assert [fact["doctype"] for fact in asked.states[0]["facts"]] == ["Field Order"]
+    asked = Decision(reply)
+    decision, _ = route_at(Inputs(repo, tmp_path), base, "T-1", text, [], "md1", client=asked)
     line = {"kind": "decision", "rule": "route", "verdict": decision.lane, "acted": True, "issue": 1, "base": base,
-            "backend": "md", "lane_source": decision.lane_source, "issue_text": FIELD,
-            "issue_sha256": attempts.sha256(FIELD), "probabilities": route_record(decision)["probabilities"],
+            "backend": "md", "lane_source": decision.lane_source, "issue_text": text,
+            "issue_sha256": attempts.sha256(text), "probabilities": route_record(decision)["probabilities"],
             **decision.provenance}
+    return repo, line, asked
+
+
+def md_route_line(tmp_path):
+    """A route line of backend md whose Decision-1.1 proof raises the keyword rule's test."""
+    repo, line, asked = md_line(tmp_path, FIELD, REPLY)
+    assert [fact["doctype"] for fact in asked.states[0]["facts"]] == ["Field Order"]
     assert (line["verdict"], line["lane_source"], line["keyword_lane"], line["answered_by"]["lane"]) == (
         "proof", "router", "test", "md1")
     return repo, line
@@ -298,6 +304,53 @@ def test_replay_flags_a_decision_route_line_whose_reply_was_changed(tmp_path, ca
     out = capsys.readouterr().out
     assert out.startswith("1 MISMATCH ") and "verdict human (recorded proof)" in out, out
     assert "lane.human 0.9 (recorded 0.05)" in out
+
+
+DISCOUNT = ("Approve big discounts on field orders\n\n"
+            "The Field Sales Manager approves any discount above 10 percent.")  # the keyword rule says proof
+TEST_REPLY = {**REPLY, "answers": {**REPLY["answers"], "lane": {"proof": 0.05, "test": 0.9, "human": 0.05},
+                                   "touches_money_or_access": {"yes": 0.1, "no": 0.9}}}
+
+
+def test_replay_checks_the_decision_route_line_a_downgrade_line_rests_on(tmp_path, capsys):
+    """A router-downgrade line is recomputed from the route line before it, and a route line of backend md is checked
+    there as it is checked alone. With the state rebuilt the same, both lines match. With --ontology naming an empty
+    ontology the state differs, and both are an ERROR, never a verdict from a reply that answered another state. A
+    recorded reply whose error is set, or that has no usable answer, makes both a MISMATCH, never a traceback."""
+    from ontofactory.router.policy import DOWNGRADE, RULE_VERSION
+
+    repo, route, _ = md_line(tmp_path, DISCOUNT, TEST_REPLY)
+    assert (route["verdict"], route["lane_source"], route["router_lane"], route["keyword_lane"]) == (
+        "proof", "keyword", "test", "proof")
+    down = {"kind": "decision", "rule": DOWNGRADE, "verdict": "test", "acted": False, "base": route["base"],
+            "lane": "proof", "rule_version": RULE_VERSION}
+    log = write(tmp_path / "attempts.jsonl", route, down)
+    assert replay(repo, log) == 0
+    assert capsys.readouterr().out.splitlines() == ["1 match", "2 match"]
+
+    empty = tmp_path / "ontology.json"
+    empty.write_text(json.dumps(EMPTY_ONTOLOGY), encoding="utf-8")
+    assert replay(repo, log, "--ontology", str(empty)) == 1
+    out = capsys.readouterr().out.splitlines()
+    assert [line.split()[:2] for line in out] == [["1", "ERROR"], ["2", "ERROR"]], out
+
+    failed = {**route, "md": {**route["md"], "error": "HTTPError 403 PermissionDenied"}}
+    unusable = {**route, "md": {**route["md"], "answers": dict.fromkeys(route["md"]["answers"])}}
+    log = write(tmp_path / "failed.jsonl", failed, down, unusable, down)
+    assert replay(repo, log) == 1
+    out = capsys.readouterr().out.splitlines()
+    assert [line.split()[:2] for line in out] == [[str(n), "MISMATCH"] for n in (1, 2, 3, 4)], out
+    assert "no Decision-1.1 reply without an error" in out[1] and "no usable answer" in out[3], out
+
+
+def test_replay_names_a_changed_snapshot_before_the_state_of_a_decision_route_line(tmp_path, capsys):
+    """The snapshot digest is compared first, so a refreshed .ontofactory/upstream/, which changes the ontology and so
+    the state, is named as the cause of a decision route line's mismatch, as it is for a local one."""
+    repo, line = md_route_line(tmp_path)
+    log = write(tmp_path / "attempts.jsonl", {**line, "upstream_sha256": "0" * 64, "state_sha256": "1" * 64})
+    assert replay(repo, log) == 1
+    out = capsys.readouterr().out
+    assert out.startswith("1 MISMATCH backend md: the .ontofactory/upstream/ snapshot") and "0" * 64 in out, out
 
 
 def test_a_missing_or_changed_record_and_mixed_modes_are_refused(tmp_path, capsys):

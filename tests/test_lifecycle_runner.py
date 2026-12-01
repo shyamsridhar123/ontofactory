@@ -2093,7 +2093,7 @@ def test_typed_fact_the_route_line_records_the_hits_of_the_ontology_built_at_the
     assert (route["verdict"], route["lane_source"], route["keyword_lane"], route["router_lane"]) == (
         "proof", "typed-fact", "test", "test")
     assert (route["typed_fact_lane"], route["typed_fact_hits"]) == ("proof", ["Role:Auditor"])
-    assert [hit[0] for hit in route["concepts"]] == ["Role:Auditor"] and route["rule_version"] == 5
+    assert [hit[0] for hit in route["concepts"]] == ["Role:Auditor"] and route["rule_version"] == 6
     assert f.github.named("issue_add_labels")[0][2][0] == "lane:proof"
     assert "lane proof (set by typed-fact)" in f.record().stage("route").evidence
     r = replay_process(f, record, cwd=tmp_path)
@@ -2131,24 +2131,41 @@ class UnsureDecision:
                 "error": None}
 
 
-@pytest.mark.parametrize("hits, backend, lane", [(["Role:Auditor"], "local", "proof"), ([], "local", "test"),
-                                                 (["Role:Auditor"], "md1", "test")],
-                         ids=["auditor-role", "no-hit", "decision-lane"])
-def test_typed_fact_card_d0_comes_only_when_its_no_can_move_the_item_to_test(f, hits, backend, lane):
+def list_view():
+    """An ontology in which the Auditor may read the List View the AUDITOR text names: Decision-1.1's state holds the
+    role as a permission row of that DocType's fact."""
+    from ontofactory.ontology import Ontology
+
+    onto = Ontology()
+    onto.add_node("DocType:List View")
+    onto.add_node("Role:Auditor")
+    onto.add_edge("Role:Auditor", "canRead", "DocType:List View")
+    return onto
+
+
+@pytest.mark.parametrize("hits, backend, held, lane", [
+    (["Role:Auditor"], "local", False, "proof"), ([], "local", False, "test"), (["Role:Auditor"], "md1", True, "test"),
+    (["Role:Auditor"], "md1", False, "proof")], ids=["auditor-role", "no-hit", "decision-lane", "decision-lane-unheld"])
+def test_typed_fact_card_d0_comes_only_when_its_no_can_move_the_item_to_test(f, hits, backend, held, lane):
     """The live lane is the stricter of the lane the policy gives with no hits, card D0 included, and the typed-fact
     lane (gates/MISSION.md, phase 2). The router abstains to proof on the Auditor text, where the keyword rule says
     test. With the Auditor role among the hits the typed-fact lane ties the abstention, so lane_source stays
     abstention, but a no on D0 could not lower the lane: plan adds no D0, the route line's reasons say why, and the
     item stays in the proof lane through decide. With no hit, D0 comes as before and its no moves the item to test.
-    When Decision-1.1 answered the lane the typed-fact rule does not act, so D0 comes whatever the hits."""
+    When Decision-1.1 answered the lane, the rule does not act on a hit its state holds, so D0 comes; on a hit no fact
+    of its state holds the rule acts as on the local model's lane, and no D0 comes."""
     from ontofactory.router import policy
 
+    onto = list_view() if held else None
     f.github.issues[ISSUE] = AUDITOR
-    f.router = lambda wi, onto: policy.route(wi.to_dict(), hits, backend, model=Unsure(), client=UnsureDecision())
+    f.router = lambda wi, _: policy.route(wi.to_dict(), hits, backend, model=Unsure(), client=UnsureDecision(),
+                                          onto=onto)
     f.runner().run("LFS-1", issue=1)
     (route,) = [r for r, _ in log_lines(f) if r["kind"] == "decision" and r["rule"] == "route"]
     assert (route["verdict"], route["lane_source"], route["keyword_lane"]) == ("proof", "abstention", "test")
-    assert (route["typed_fact_lane"], route["typed_fact_hits"]) == ("proof" if hits else "test", hits)
+    acting = [] if held else hits
+    assert (route["typed_fact_lane"], route["typed_fact_hits"]) == ("proof" if acting else "test", acting)
+    assert route.get("typed_fact_in_state", []) == (hits if held else [])
     assert any(r.startswith("no card D0: ") for r in route["reasons"]) == (lane == "proof")
     assert route["backend"] == {"md1": "md"}.get(backend, backend)
     cards = git(f.repo, "show", "factory/LFS-1:specs/LFS-1/decision-cards.md")
@@ -2197,6 +2214,8 @@ def test_a_decision_route_line_records_the_state_digest_and_the_reply(f, monkeyp
         "md", "proof", "router", "test")
     assert route["answered_by"] == {"work_type": "md1", "lane": "md1", "touches_money_or_access": "md1"}
     assert route["md"] == reply and route["state_sha256"] == sha(canonical(state))
+    assert (route["state_facts"], route["state_trimmed"]) == (["Field Order"], {})  # what Decision-1.1 had
+    assert (route["typed_fact_hits"], route["typed_fact_in_state"]) == ([], ["Role:Field Sales Manager"])
     assert f.github.named("issue_add_labels")[0][2][0] == "lane:proof"
     r = replay_process(f, record, cwd=tmp_path)
     assert (r.returncode, r.stdout) == (0, f"{route['seq']} match\n"), r.stdout + r.stderr

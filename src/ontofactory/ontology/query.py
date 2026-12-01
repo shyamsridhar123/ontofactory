@@ -100,9 +100,10 @@ def concepts_for_text(onto: Ontology, text: str, limit: int = 10, *, whole: bool
     and props["synonyms"], case- and plural-folded, as idf-weighted cosine similarity. When the text
     names a DocType, a field's score is scaled by 0.5 + 0.5 * (its DocType's score / the best DocType
     score), so 'customer' on the named DocType outranks the same field elsewhere. Ties sort by id.
-    whole keeps only the hits that reach the score of their whole name, the most a node can score on this
-    text: every word of its name is in the text, and nothing scales it down (a Field's DocType is the best
-    named one, or the text names none). The router reads these (router/state.routing_hits).
+    whole keeps only the hits whose whole name the text says (scores unchanged): every word of the node's name is in
+    the text, as a phrase (in order and side by side, stopwords aside) for a multi-word DocType or Role, and a Field
+    counts only on the DocType the text names best of those it names whole. The router reads these
+    (router/state.routing_hits).
     """
     index = _index(onto)
     query = terms(text)
@@ -117,13 +118,19 @@ def concepts_for_text(onto: Ontology, text: str, limit: int = 10, *, whole: bool
     owners = {e[3] for e in candidates if e[3]}
     owner_scores = {o: score(*index.doctype_terms[o]) for o in owners if o in index.doctype_terms}
     best_doctype = max([score(ts, n) for nid, ts, n, _ in candidates if nid.startswith("DocType:")], default=0.0)
+    if whole:
+        said = _words(text)
+        whole_hit = {nid for nid, ts, _, _ in candidates if ts <= query and _said(onto.nodes[nid], said)}
+        named = {nid: score(ts, n) for nid, ts, n, _ in candidates if nid in whole_hit and nid.startswith("DocType:")}
+        top = max(named.values(), default=0.0)
+        best_named = {d for d, s in named.items() if s == top}
     hits = []
     for nid, node_terms, norm, owner in candidates:
         value = score(node_terms, norm)
         scaled = bool(owner and best_doctype) and owner_scores.get(owner, 0.0) != best_doctype
         if scaled:
             value *= 0.5 + 0.5 * owner_scores.get(owner, 0.0) / best_doctype
-        if whole and (scaled or not node_terms <= query):
+        if whole and (nid not in whole_hit or owner and owner not in best_named):
             continue
         if round(value, 4) > 0:
             hit = Hit((nid, round(value, 4)))
@@ -131,6 +138,18 @@ def concepts_for_text(onto: Ontology, text: str, limit: int = 10, *, whole: bool
             hits.append(hit)
     hits.sort(key=lambda h: (-h[1], h[0]))
     return hits[:max(0, limit)]
+
+
+def _words(text: str) -> list[str]:
+    """The text's words in order, as terms() folds them, stopwords out."""
+    return [fold(w) for w in _WORD.findall(text.lower()) if w not in STOPWORDS]
+
+
+def _said(node: dict, words: list[str]) -> bool:
+    """A DocType or Role with a multi-word name is said only as a phrase: "Sales" in a signature and "order" as a
+    verb do not name Sales Order. Any other node has no phrase to say."""
+    name = _words(node["label"]) if node["cls"] in ("DocType", "Role") else []
+    return len(name) < 2 or any(words[i:i + len(name)] == name for i in range(len(words) - len(name) + 1))
 
 
 def fields_for_text(onto: Ontology, doctype_ids: list[str], text: str, limit: int = 8) -> list[tuple[str, float]]:

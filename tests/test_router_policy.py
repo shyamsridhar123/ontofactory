@@ -21,8 +21,9 @@ SALES = {"id": "WI-8", "title": "Approval before big discounts on sales invoices
 
 
 def ledger() -> Ontology:
-    """A Sales Invoice with a Currency, a Percent and a Data field, and a role: the nodes the typed-fact rule tells
-    apart. concepts_for_text over it gives the hits the runner passes to route."""
+    """A Sales Invoice with a Currency, a Percent and a Data field, a role that may read it and one with no
+    permission on it: the nodes the typed-fact rule tells apart. concepts_for_text over it gives the hits the runner
+    passes to route."""
     onto = Ontology()
     onto.add_node("DocType:Sales Invoice")
     for name, fieldtype in (("grand_total", "Currency"), ("discount_percentage", "Percent"), ("remarks", "Data")):
@@ -30,6 +31,8 @@ def ledger() -> Ontology:
                                                              "fieldtype": fieldtype})
         onto.add_edge("DocType:Sales Invoice", "hasField", f"Field:Sales Invoice.{name}")
     onto.add_node("Role:Accounts Manager")
+    onto.add_edge("Role:Accounts Manager", "canRead", "DocType:Sales Invoice")
+    onto.add_node("Role:Auditor")
     return onto
 
 
@@ -296,9 +299,10 @@ def test_decision_answers_set_the_lane_and_the_local_model_fills_gaps(monkeypatc
     routing hits name, sent as a JSON object. Each question it answers usably is decided from its probabilities with
     the thresholds, and the [rules] modes govern its lane as they govern the local model's: with router-downgrade in
     block mode its test stands below the keyword rule's proof, and with the default modes the keyword rule's proof
-    stands. The typed-fact rule does not act on a lane Decision-1.1 answered, since the role and money facts are in
-    its state, and the decision still records the rule's lane and hits. The local model answers only what Decision-1.1
-    leaves unusable, with a reason line saying so. The provenance keeps the reply and the state's digest."""
+    stands. The typed-fact rule does not act on a lane Decision-1.1 answered for the hits its state holds (the
+    Accounts Manager may read the Sales Invoice), and it acts on the rest (the Auditor has no permission on a DocType
+    the text names, so no fact holds it). The local model answers only what Decision-1.1 leaves unusable, with a reason
+    line saying so. The provenance keeps the reply, the state's digest, its DocTypes and what trimming cut."""
     hits = routing_hits(LEDGER, f"{SALES['title']}\n\n{SALES['body']}")
     state = routing_state({**SALES, "labels": ["finance"]}, LEDGER)  # route's own lane: label is no input
     assert [f["doctype"] for f in state["facts"]] == ["Sales Invoice"]
@@ -312,9 +316,19 @@ def test_decision_answers_set_the_lane_and_the_local_model_fills_gaps(monkeypatc
     assert p["answered_by"] == dict.fromkeys(policy.LABEL_SETS, "md1") and d.backend == "md1"
     assert p["md"] == {"answers": DOWN, "confidence": {}, "model": "microsoft-decision-1.1", "error": None}
     assert p["state_sha256"] == hashlib.sha256(canonical(state).encode("utf-8")).hexdigest()
-    assert (p["typed_fact_lane"], p["typed_fact_hits"]) == ("proof", ["Role:Accounts Manager"])
+    assert (p["state_facts"], p["state_trimmed"]) == (["Sales Invoice"], {})
+    assert (p["typed_fact_lane"], p["typed_fact_hits"], p["typed_fact_in_state"]) == (
+        "test", [], ["Role:Accounts Manager"])
     assert any(r.startswith("typed-fact rule: ") and "does not act" in r for r in d.reasons)
     assert "lane: test (top test p=0.90, md1)" in d.reasons and json.loads(json.dumps(p)) == p
+
+    audit = {**SALES, "body": f"{SALES['body']} The Auditor signs off."}
+    d = policy.route(audit, routing_hits(LEDGER, f"{audit['title']}\n\n{audit['body']}"), "md1",
+                     client=FakeClient(DOWN), onto=LEDGER, model=stub, modes={"router-downgrade": "block"})
+    assert (d.lane, d.lane_source, d.router_lane, d.provenance["answered_by"]["lane"]) == (
+        "proof", "typed-fact", "test", "md1")
+    assert (d.provenance["typed_fact_hits"], d.provenance["typed_fact_in_state"]) == (
+        ["Role:Auditor"], ["Role:Accounts Manager"])
 
     d = policy.route(SALES, hits, "md1", client=FakeClient(DOWN), onto=LEDGER, model=stub)
     assert (d.lane, d.lane_source, d.router_lane) == ("proof", "keyword", "test")  # router-downgrade in shadow
@@ -325,6 +339,7 @@ def test_decision_answers_set_the_lane_and_the_local_model_fills_gaps(monkeypatc
     assert d.provenance["answered_by"] == {"work_type": "md1", "lane": "local", "touches_money_or_access": "md1"}
     assert "lane: Decision-1.1 gave no usable answer, so the local model answered it" in d.reasons
     assert (d.lane, d.lane_source, len(stub.calls)) == ("proof", "typed-fact", 1)  # the local lane: the rule acts
+    assert d.provenance["typed_fact_hits"] == ["Role:Accounts Manager"]
 
     monkeypatch.setattr(policy.Md1Client, "from_env", classmethod(lambda cls, env=None, **kw: FakeClient(DOWN)))
     d = policy.route(SALES, hits, "auto", onto=LEDGER, model=stub, modes={"router-downgrade": "block"})
@@ -333,11 +348,16 @@ def test_decision_answers_set_the_lane_and_the_local_model_fills_gaps(monkeypatc
 
 def test_a_failed_decision_call_stops_the_route(monkeypatch):
     """A reply whose error is set raises, so no other model sets the lane: the route stage fails where the local
-    model used to answer in silence and hide that Decision-1.1 never answered. The error is the reply's, which names
-    only the exception type, the HTTP status and the service's error code, never a credential (md1.py)."""
+    model used to answer in silence and hide that Decision-1.1 never answered. So does a reply with no usable answer
+    at all, such as one whose answers no longer parse after a change to the service's reply. The error is the
+    reply's, which names only the exception type, the HTTP status and the service's error code, never a credential
+    (md1.py)."""
     stub, failed = StubModel(probs()), FakeClient({}, error="HTTPError 403 PermissionDenied")
     with pytest.raises(Md1Error, match="HTTPError 403 PermissionDenied"):
         policy.route(SALES, routing_hits(LEDGER, SALES["title"]), "md1", client=failed, onto=LEDGER, model=stub)
+    with pytest.raises(Md1Error, match="no usable answer"):
+        policy.route(SALES, routing_hits(LEDGER, SALES["title"]), "md1", client=FakeClient({}), onto=LEDGER,
+                     model=stub)
     monkeypatch.setattr(policy.Md1Client, "from_env", classmethod(lambda cls, env=None, **kw: FakeClient(
         {}, error="URLError")))
     with pytest.raises(Md1Error, match="URLError"):

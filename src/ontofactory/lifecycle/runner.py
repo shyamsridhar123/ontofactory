@@ -74,8 +74,8 @@ text, a model trained in this process, and the routing hits and, for Decision-1.
 built at the base; backend rule, the lean factory's keyword lane, uses no model and builds nothing) and records the
 digest of the untracked .ontofactory/upstream/ snapshot, which may not change
 once a line recorded it and may hold no link. A route line Decision-1.1 answered says backend md and records the
-state's digest and the reply. A router lane below the keyword rule's is a router-downgrade line
-after the route line, acted only when [rules] router-downgrade is in block mode.
+state's digest, its DocTypes, what trimming cut from it, and the reply. A router lane below the keyword rule's is a
+router-downgrade line after the route line, acted only when [rules] router-downgrade is in block mode.
 
 Dependencies are injected; None wires the default named on the right:
   engine.run(prompt, cwd=, allowed_tools=, max_turns=, timeout=) -> result with text, usage
@@ -552,14 +552,13 @@ class Runner:
         """The item is in the proof lane only because the router abstained there: its last lane line is a route line
         with verdict proof and lane_source abstention (an escalation since then is a lane of its own) whose typed-fact
         lane is not proof. A typed-fact proof that ties the abstention holds the item in the proof lane whatever card
-        D0 says, so the item gets no D0, unless Decision-1.1 answered the lane, where the typed-fact rule does not
-        act."""
+        D0 says, so the item gets no D0. For a lane Decision-1.1 answered, that lane counts only the hits its state did
+        not hold (policy.route)."""
         lines = [r for r in self._lines(item.id)
                  if r["kind"] == "decision" and r["rule"] in ("route", ESCALATION, CHECK_ESCALATION)]
         return (self._lane(item) == "proof" and bool(lines) and lines[-1]["rule"] == "route"
                 and (lines[-1]["verdict"], lines[-1]["lane_source"]) == ("proof", "abstention")
-                and (lines[-1].get("typed_fact_lane") != "proof"
-                     or (lines[-1].get("answered_by") or {}).get("lane") == "md1"))
+                and lines[-1].get("typed_fact_lane") != "proof")
 
     def _decide(self, item: Item) -> tuple[str, str]:
         from ..pdd.intent import parse_cards

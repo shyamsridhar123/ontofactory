@@ -13,11 +13,12 @@ lane_source and the router probabilities to 4 decimals are the same, and so are 
 digest (compared first, so a changed snapshot is named as the cause), the thresholds and modes of the base's config,
 the training digest, FEATURE_VERSION, the question wording's digest, the rule version, the typed-fact lane and the
 hits that made it proof. A line of backend md, which Microsoft Decision-1.1 answered, is recomputed from the reply it
-records and never by calling the service: the routing state rebuilt at its base must have the sha256 the line
-records, the reply then goes through the same policy, and who answered each question must match too. A line of
+records and never by calling the service: the reply must name no error, the snapshot's digest and then the routing
+state rebuilt at its base must have the sha256 the line records, the reply then goes through the same policy, and
+who answered each question must match too. A line of
 backend rule (the lean factory's keyword lane) is recomputed from its issue text alone, and so is
 --lean's verdict for any route line, which the typed-fact rule never touches. A router-downgrade line matches when
-the route line before it, recomputed, has a router lane below the
+the route line before it, recomputed (a line of backend md under the same checks), has a router lane below the
 keyword rule's, the downgrade's verdict, whether it acted (the base's router-downgrade mode) and the same rule
 version. An agent-escalation line matches when the item is in the test lane and the agent line just before it is
 the named agent's call, whose recorded RESULT line is NEEDS_PROOF. A check-escalation line matches when every rule it
@@ -46,6 +47,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from ..config import CONFIG_FILE, Config, ConfigError, from_dict, load_config
+from ..router.md1 import Md1Error
 from ..router.policy import DOWNGRADE, keyword_lane, lane_source, route, router_downgrade
 from . import attempts
 from .model import WorkItem, route_record
@@ -146,6 +148,8 @@ def _downgrade(inputs: Inputs, before: list[dict]) -> dict | str:
     if route is None or route.get("backend") not in ("local", "md"):
         return f"{DOWNGRADE}: no route line of the local or md backend before it"
     decision = _decision(route, inputs)
+    if isinstance(decision, str):
+        return f"{DOWNGRADE}: the route line before it cannot be recomputed: {decision}"
     down, mode = router_downgrade(decision), decision.provenance["modes"][DOWNGRADE]
     if down is None:
         return f"{DOWNGRADE}: the route line before it, recomputed, has no router lane below the keyword rule's"
@@ -239,8 +243,7 @@ def lane_of(lines: list[dict]) -> str | None:
 
 def _route(rec: dict, inputs: Inputs) -> dict | str:
     """The route as the runner decided it (route_at), under the backend the line records. A line of backend md is
-    recomputed from the Decision-1.1 reply it records, never by calling the service: the state rebuilt at its base
-    must have the digest the line records, and the reply then goes through the same policy."""
+    recomputed from the Decision-1.1 reply it records, never by calling the service (_decision)."""
     backend = rec.get("backend")
     if backend == "rule":  # the keyword rule reads the text alone: no config, model or ontology
         title, _, body = rec["issue_text"].partition("\n\n")
@@ -251,13 +254,10 @@ def _route(rec: dict, inputs: Inputs) -> dict | str:
                 "rule_version": decision.provenance["rule_version"]}
     if backend not in ("local", "md"):
         return f"backend {backend}: replay recomputes local, md and rule lines and calls no remote service"
-    if backend == "md" and not (isinstance(rec.get("md"), dict) and rec["md"].get("error") is None):
-        return "backend md: the line records no Decision-1.1 reply without an error under md"
     decision = _decision(rec, inputs)
+    if isinstance(decision, str):
+        return decision
     prov = decision.provenance
-    if backend == "md" and prov["state_sha256"] != rec.get("state_sha256"):
-        return (f"backend md: the state rebuilt at {rec['base'][:12]} has sha256 {prov['state_sha256']}, not the "
-                f"recorded {rec.get('state_sha256')}, so the recorded reply answers another state")
     return {"upstream_sha256": inputs.upstream_sha256, **{key: prov[key] for key in ROUTE_INPUTS},
             **({"answered_by": prov["answered_by"]} if backend == "md" else {}),
             "verdict": decision.lane, "lane_source": lane_source(decision),
@@ -275,11 +275,26 @@ class _Recorded:
 
 
 def _decision(rec: dict, inputs: Inputs):
-    """The router's decision for a route line, made as the runner made it; a line of backend md takes its Decision-1.1
-    answers from the reply it records."""
-    md = rec.get("backend") == "md"
-    return route_at(inputs, rec["base"], rec["item"], rec["issue_text"], rec.get("labels") or [],
-                    "md1" if md else "local", client=_Recorded(rec.get("md") or {}) if md else None)[0]
+    """The router's decision for a route line, made as the runner made it, or why it cannot be made (a str). A line of
+    backend md takes its Decision-1.1 answers from the reply it records, which must have no error, and only after the
+    snapshot it read and then the state rebuilt at its base have the digests it records: otherwise the recorded reply
+    answers another state."""
+    if rec.get("backend") != "md":
+        return route_at(inputs, rec["base"], rec["item"], rec["issue_text"], rec.get("labels") or [], "local")[0]
+    if not (isinstance(rec.get("md"), dict) and rec["md"].get("error") is None):
+        return "backend md: the line records no Decision-1.1 reply without an error under md"
+    if inputs.upstream_sha256 != rec.get("upstream_sha256"):
+        return (f"backend md: the .ontofactory/upstream/ snapshot has sha256 {inputs.upstream_sha256}, not the "
+                f"recorded {rec.get('upstream_sha256')}, so the state is rebuilt from another snapshot")
+    try:
+        decision = route_at(inputs, rec["base"], rec["item"], rec["issue_text"], rec.get("labels") or [], "md1",
+                            client=_Recorded(rec["md"]))[0]
+    except Md1Error as exc:
+        return f"backend md: {exc}"
+    if decision.provenance["state_sha256"] != rec.get("state_sha256"):
+        return (f"backend md: the state rebuilt at {rec['base'][:12]} has sha256 {decision.provenance['state_sha256']}, "
+                f"not the recorded {rec.get('state_sha256')}, so the recorded reply answers another state")
+    return decision
 
 
 def route_at(inputs: Inputs, base: str, item_id: str, issue_text: str, labels, backend: str | None = None,
