@@ -4,6 +4,7 @@ This page lists designs that ontofactory used before, what replaced them and why
 
 | Date | Commit | Change |
 | --- | --- | --- |
+| 2026-12-02 | e74d614 | Decision-1.1 routes on the issue text alone, and links match no concept; rule version 8 |
 | 2026-12-01 | 766cc40 | The typed-fact rule is retired; lane policy rule version 7 |
 | 2026-12-01 | 0618645 | Routing hits need the whole name; rule version 6 |
 | 2026-12-01 | a634968 | Decision-1.1 decides the lane from code-graph and ontology facts; rule version 5 |
