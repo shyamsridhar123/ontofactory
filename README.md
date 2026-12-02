@@ -63,7 +63,7 @@ The state is at most 8,000 characters. When it is longer, the end of the issue b
 4. The keyword rule is the floor: human for a title phrased as a question, proof when its money or access words match, test otherwise. The live lane is the stricter of the keyword lane and the router's lane, in the order test, proof, human.
 5. `[rules]` modes decide when the router's lane acts. With the defaults, the router can raise the lane above the keyword lane but cannot lower it. A router lane below the keyword lane is a router downgrade. It is logged in shadow, and it acts only when `router-downgrade` is `block`.
 
-The route line records which part set the lane, as `lane_source`: keyword, router or abstention. It also records the rule version, 7.
+The route line records which part set the lane, as `lane_source`: keyword, router or abstention. It also records the rule version, 7. Rule version 7 retired the typed-fact rule, which raised a lane to proof on role and money concept hits; [docs/HISTORY.md](docs/HISTORY.md#the-typed-fact-rule) says why.
 
 A failed call stops the route. When the reply names an error, or answers no question usably, route fails and no other model sets the lane. When Decision-1.1 leaves one question unusable, the local model answers that question, and a reason line says so. Backend `md1` without an endpoint is a configuration error.
 

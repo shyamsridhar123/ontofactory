@@ -45,7 +45,20 @@ What the routing state holds on the 64 texts:
 
 ## Decision-1.1
 
-One live call on LFS-1, at larkspur-erp 7d9cb27 on 2026-12-01, named the model microsoft-decision-1.1. It answered lane proof at 0.993, touches money or access at 0.967 and work type feature at 0.973. That call shows the integration works. It is not an evaluation. The evaluation of Decision-1.1 with code-graph and ontology facts is in progress in `experiments/decision-eval/`, and this page reports none of its results.
+One live call on LFS-1, at larkspur-erp 7d9cb27 on 2026-12-01, named the model microsoft-decision-1.1. It answered lane proof at 0.993, touches money or access at 0.967 and work type feature at 0.973. That call showed that the integration works.
+
+`experiments/decision-eval/` then tested whether the code-graph and ontology facts improve the lanes Decision-1.1 picks. It ran on 2026-12-02 UTC, under a preregistration frozen before the first call, with ontofactory 0618645's state builder and the ontology at larkspur-erp 388125e. Source: `experiments/decision-eval/RESULTS.md`.
+
+- The primary set is 208 model-written Larkspur items whose two labellers agreed on the lane and whose state had facts. Decision-1.1 acted on the agreed lane for 202 of them (97.1%) with the facts, and for 202 (97.1%) with the issue text alone. The difference is 0.0 points (95% interval -2.1 to +2.1), exact McNemar p = 1.0.
+- With another item's facts it scored 95.7%. The item's own facts gained +1.4 points (interval -0.4 to +3.3), p = 0.25. The preregistered verdict is that no effect was detected.
+- On the same rows the keyword rule picked the agreed lane for 45.2%, and the local router for 55.3% (acting at 0.70) or 57.2% (its policy lane). These comparisons were preregistered as descriptive.
+
+Limits of that study:
+
+- The items are clean. gpt-5.4 wrote all 250 items to slot descriptions written in the build's model family, and those descriptions echo the lane criteria.
+- gpt-5.1 and Kimi-K2.6 labelled the items from the text alone, so a fact that should change the lane cannot show up as a gain.
+- The test has a ceiling. From the text alone Decision-1.1 got 97.1% right, so at most 2.9 points were left to gain. The study was sized for a 10-point gain. On items like these, the interval bounds the effect of the facts at about 2 points either way.
+- It covers one Decision-1.1 deployment on one night and one company's ontology.
 
 ## The typed-fact rule
 
