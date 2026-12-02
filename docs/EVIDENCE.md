@@ -1,0 +1,96 @@
+# Evidence
+
+This page keeps the measurements behind ontofactory's design, taken out of the README and DESIGN.md. Each figure names its source. Paths such as `experiments/replay-1/` are in the workspace folder around this repository, `code-ontology/`, not in this repository.
+
+These are dated records. A figure describes the code and data named with it, not necessarily the current build.
+
+## Design constraints
+
+DESIGN.md's design rules come from these findings. They are the user's own measurements (TokenMaster, ATV-FDE) and the research digest in `artifacts/ast-ontology-routing-research/`.
+
+| Finding | Design rule it set |
+| --- | --- |
+| Graph context helped on multi-hop and impact questions and cost more on short lookups. On Express, grep answered 15 of 15 and the graphify arm cost 78.8% more. On Django multi-hop questions, input tokens fell 72%, confounded with a prompt nudge. | The router once decided per item whether to load the code graph. Phase 2 dropped that question: it was undecided on 4 of 4 real items. The impact text is now always attached, within 400 tokens. |
+| A compact brief built from the code graph reached the prompt and cut tokens 15.3% (pre-registered, 96 sessions). | The ontology feeds a short brief into the plan, implement, review and fix prompts. |
+| Stateless per-turn routing made changes nobody needed mid-session and failed certification. | Routing runs once per work item, at a stage boundary, and the decision is stored. |
+| ATV-FDE v1 had 776 green tests while the ontology never reached the prompt and its actions never ran. | The ontology must feed prompts, drive routing and impact analysis, and be measured against a no-ontology control. |
+| In ATV-FDE v2, business concepts such as Approval Threshold and Credit Hold matched no table. | Requirements and decision cards enter the ontology, not only metadata. |
+| graphify 0.9.17 found 51 of 56 Django callers; 0.9.91 found 56 of 56. | The factory pins graphify 0.9.91 or later in its own environment. |
+| DarkFactory records no outcome metrics. | The factory records stage timings, routing confidence, verification coverage, mutation score, CI, deploy and smoke results, and incidents for every item. |
+| A 2026 migration benchmark (FreshBrew) found agents passing builds by deleting tests or modules. | Verify refuses a branch that deletes tests, removes test functions or adds skip markers. |
+
+## Routing hits and the routing state
+
+Source: measured at ontofactory 0618645 on the ontology built at larkspur-erp 7d9cb27, over the 60 held-out routing rows and the 4 Larkspur issues (64 texts), and recorded in DESIGN.md at that commit.
+
+Why no fixed score can be the floor for a concept hit:
+
+- The whole name Sales Order scores 0.1402 in LFS-2, 0.1176 in LFS-1, 0.0925 in LFS-3 and 0.0731 in INC-9. Those issues are 57, 87, 185 and 245 words long.
+- A fixed floor that keeps Sales Order in all four issues (0.0731) lets through a median of 22 DocTypes per text over the 64 texts, and 71 at most. Most of them match on one word of a longer name.
+- The whole-name rule lets through a median of 2 DocTypes per text, and 5 at most. It keeps Sales Order in LFS-1, LFS-3 and INC-9, the three issues that name it.
+
+What the routing state holds on the 64 texts:
+
+- DocTypes that hold no money and run no handler are 64 of the 112 DocTypes the hits name. The most frequent are Page, Report, File and Account, named by words meant another way ("product pages", "disabled accounts"). One of them keeps a fact: heldout-007's Account, through Accounts Manager.
+- The 64 texts get 48 facts, and 34 texts get at least one. 41 of the 48 facts come from one-word names: Customer 13, Item 6, User 5.
+- An alternative rule counted a one-word name only with a field or role hit on the same DocType. On rows labelled `touches_money_or_access` true, it would cut the facts from 27 (on 20 of 31 rows) to 7 (on 6). On rows labelled false, it would cut them from 16 (on 11 of 29) to 6 (on 5). It was not adopted.
+- No state was trimmed. LFS-3's state is the longest, at 6,348 characters. LFS-1 with any log pasted under it keeps every fact; the body gives way.
+- LFS-1's state names Sales Order alone. It lists check_discount_transition on five events with its nine calls, with measure_discount (which reads fields) and `larkspur.discount_policy.discount_decision` (which 20 contracts constrain) first. It holds 10 of those 20 contracts, 22 money fields (discount_amount and Sales Order Item.rate first, the seven `base_` mirrors last) and five roles with 11 permissions.
+
+## The local model
+
+- The local model reads the issue text alone. In replay-1, live ontology concepts did not beat placebo concepts for it: 2 to 0 discordant pairs, p 0.5. Source: `experiments/replay-1/replay-1.json`.
+- On the 60-item held-out set the local model scores 0.73 accuracy and 0.71 macro-F1 on the lane question (`ontofactory metrics --router`).
+- Treat those scores as an upper bound. Claude Opus 5.5 wrote both the training and the held-out data on 2026-11-26, as two agents of one build session. The agent that wrote the held-out file was told not to read the training file. Git records both files in one commit, fec0d42, and no later commit touches either.
+
+## Decision-1.1
+
+One live call on LFS-1, at larkspur-erp 7d9cb27 on 2026-12-01, named the model microsoft-decision-1.1. It answered lane proof at 0.993, touches money or access at 0.967 and work type feature at 0.973. That call shows the integration works. It is not an evaluation. The evaluation of Decision-1.1 with code-graph and ontology facts is in progress in `experiments/decision-eval/`, and this page reports none of its results.
+
+## The typed-fact rule
+
+The typed-fact rule said proof when a Role, or a Currency or Percent field, was among the concept hits. [HISTORY.md](HISTORY.md#the-typed-fact-rule) explains what it did and why it went. These are the figures behind both decisions.
+
+It joined by the preregistered test in `gates/MISSION.md` (phase 2, "Lane policy"). The test: it joins if replay-1 shows it catching labelled-proof rows that the keyword rule misses, while it sends under half the labelled test rows to proof. Source: `experiments/replay-1/replay-1.json`, with the old matcher (the top 10 concept hits, no floor).
+
+- On replay-1's 60 held-out rows the keyword rule misses 4 of the 21 labelled-proof rows: heldout-008 and heldout-024 go to test, heldout-002 and heldout-032 to human.
+- The typed-fact rule sent 2 of those 4 to proof (heldout-002 and heldout-008), and 7 of the 23 labelled test rows, under half. So it joined.
+- Its cost against the text-only lane: it raised heldout-012, 017, 021, 045 and 055 from test to proof. 3 of them are labelled test and 2 human. The hits included the Maintenance User, HR Manager and System Manager roles and the Currency field Shipping Rule.shipping_amount.
+- Its gain: the text-only lane sent no labelled-proof row straight to test. But it kept heldout-008 and heldout-024 in proof only by abstention, where a no on card D0 would move them to test. The rule held heldout-008 in proof with no D0 card. That catch rested on two Role nodes whose only terms are plain words: Role:All ("all three teams") and Role:Employee ("An employee in Facilities").
+
+With the whole-name routing hits (rule version 6), the rule said proof on 3 of the 60 rows, against 25 before. Those rows are heldout-027 and 054, labelled proof (Sales Manager), and heldout-007, labelled test (Accounts Manager, from "Account managers"). The keyword rule already says proof on all three, and the rule caught none of the 4 labelled-proof rows the keyword rule misses. Rule version 5, whose hits needed every word of a name anywhere in the text, also caught heldout-002, 014, 019, 040 and 051, each from words spread over the text. On the Larkspur items the rule said proof for LFS-1 (Sales Manager) and INC-9 (Sales User), and test for LFS-2 and LFS-3.
+
+On all 64 texts (the 60 held-out rows plus LFS-1, LFS-2, LFS-3 and INC-9), each of the rule's 5 hits was already in Decision-1.1's state, so the rule never acted on a lane Decision-1.1 answered. Source: `scratch/gates/typed_fact_removal_gate.py` and the commit that retired the rule, measured at larkspur-erp 7d9cb27 after ontofactory 0618645.
+
+## The ontology build
+
+The phase 2 ontology changes added field flags, custom fields made in code, and field access through helpers and child rows. At larkspur-erp 7d9cb27, the build with those changes has:
+
+- 7,022 nodes and 9,843 edges;
+- no validation problems;
+- 48 dropped edges, against 23 before.
+
+The two edges the build used to drop for `Sales Order.custom_order_source` are now kept. 27 drops are new: accesses that helpers make to fields the loaded metadata lacks. 26 of them are in ERPNext's Italian e-invoicing and Contact or Lead code. One is a read of `Sales Order Item.batch_no` in Larkspur. Larkspur's four discount approval fields are created by computed `create_custom_fields` calls, so the build skips them with a warning. Source: `experiments/ontology-fields-1/ontology-fields-1.json`.
+
+## Rework before the factory log
+
+lifecycle.json keeps only the latest record of each stage, so it undercounts rework. Counted from git and GitHub:
+
+| Branch | Fix-attempt commits | Receipt commits | Pushed heads | CI rounds (failed) | lifecycle.json records |
+| --- | --- | --- | --- | --- | --- |
+| factory/LFS-1 | 4 | 4 | 4 | 4 (3) | 1 fix attempt, one pr and one ci stage |
+| factory/LFS-3 | 4 | 3 | 3 | 3 (2) | 0 fix attempts |
+
+Source: `experiments/rework-1/rework-1.json`. This is why rework is now counted from the factory log.
+
+## What LFS-1 showed about verification
+
+LFS-1's receipts went green on tests its own implement agent wrote, and its smoke scenarios were rewritten after they failed. Its card D7 moved R13's effective date, and its receipt still called R13 trusted. These failures led to the three verify fixes: a test that fails on the base, checks frozen at plan, and flagged card rewrites (ontofactory 53fccfa). Source: the LFS-1 records in larkspur-erp (`specs/LFS-1/`) and the phase 2 plan in `gates/MISSION.md`.
+
+## Other experiments
+
+These experiments have their own records. This page does not summarize them.
+
+- `experiments/shadow-1/`: `ontofactory check` run in shadow mode on Larkspur history, and on canaries that undo review fixes, against two simple baselines.
+- `experiments/kill-1/`: the kill matrix, mutants of three Larkspur files run against the Larkspur test suite. Its README has the run's state.
+- `experiments/pilot-1/`: tools for the pilot that compares the full factory with a lean factory.
