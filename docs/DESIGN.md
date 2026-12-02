@@ -1,6 +1,6 @@
 # ontofactory design
 
-This document describes how ontofactory works inside, at lane policy rule version 7. The README covers usage and configuration. [EVIDENCE.md](EVIDENCE.md) holds the measurements behind the choices below, and [HISTORY.md](HISTORY.md) holds the designs they replaced.
+This document describes how ontofactory works inside, at lane policy rule version 8. The README covers usage and configuration. [EVIDENCE.md](EVIDENCE.md) holds the measurements behind the choices below, and [HISTORY.md](HISTORY.md) holds the designs they replaced.
 
 Scope: a software factory that combines an AST code graph, a lifecycle ontology and a decision-model router, with Proof-Driven Development (PDD) gates taken from GitHub Next's PDD Kit. Test bed: the fictitious Larkspur Field Supply Co. on ERPNext v16.61.0 (repository `larkspur-erp`).
 
@@ -9,7 +9,7 @@ Scope: a software factory that combines an AST code graph, a lifecycle ontology 
 Each rule comes from a measurement or a failure. [EVIDENCE.md](EVIDENCE.md#design-constraints) gives the source of each.
 
 1. Route once per work item, at a stage boundary, and store the decision. Per-turn routing made changes nobody needed.
-2. The ontology must reach the prompts, feed routing and impact analysis, and be measured against a control without it. A green test suite does not show that it did.
+2. The ontology must reach the prompts and impact analysis, and each use must be measured against a control without it. A green test suite does not show that it did. Routing was measured that way and dropped the ontology, which gave Decision-1.1 no gain that could be credited to it.
 3. Metadata alone misses policy concepts such as an approval threshold, so requirements and decision cards enter the ontology too.
 4. Attach the impact text to the planning, implement, over-promise review and fix prompts, nearest first, within 400 tokens. A router question about loading the code graph was undecided on every real item.
 5. Pin graphify 0.9.91 or later in the factory's own environment, and never upgrade the user's global install.
@@ -57,8 +57,8 @@ src/ontofactory/
     features.py       text features and the keyword rule's word lists
     local.py          stdlib multinomial logistic regression with temperature scaling; train, predict, save
     md1.py            Microsoft Decision-1.1 systemone backend (Entra through the az CLI, or an api-key)
-    state.py          routing_hits (the concept matcher) and routing_state (Decision-1.1's state)
-    policy.py         the three questions, the lane policy, thresholds; route(work_item, hits, onto=) -> RoutingDecision
+    state.py          routing_state: Decision-1.1's state, the issue text alone
+    policy.py         the three questions, the lane policy, thresholds; route(work_item, backend=) -> RoutingDecision
     eval.py           accuracy, macro-F1, ECE and abstain rate on a held-out file; replay of a lane policy
                       with unsafe misses (Wilson 95%), human stops and exact McNemar pairs
     data/             routing_train.jsonl, routing_heldout.jsonl
@@ -122,7 +122,7 @@ Status rule. An edge that an LLM or a name match proposes starts as `proposed`. 
 
 `Ontology` API: `add_node(...)`, `add_edge(...)`, `get(id)`, `out(id, rel=None)`, `inn(id, rel=None)`, `validate() -> list[str]`, `save(path)`, `load(path)`, `stats() -> dict`, `merge(other)`.
 
-`query.py`: `concepts_for_text(onto, text, whole=False) -> list[(node_id, score)]` matches labels, field names and synonyms, with case and plural folding. `whole=True` keeps the hits whose whole name the text says (see routing hits below). `impact(onto, symbol_id, depth=3) -> dict` gives callers, DocTypes, requirements, contracts and tests. `trace(onto, requirement_id) -> dict`.
+`query.py`: `concepts_for_text(onto, text, limit=10) -> list[(node_id, score)]` matches labels, field names and synonyms, with case and plural folding. A link in the text matches nothing: an http or https URL, or the target of a markdown link or image. GitHub attachment links (`github.com/user-attachments/assets/...`) used to name User and Asset on most issues with a screenshot. `impact(onto, symbol_id, depth=3) -> dict` gives callers, DocTypes, requirements, contracts and tests. `trace(onto, requirement_id) -> dict`.
 
 `brief.py`: `brief(onto, work_item_text, max_tokens=400) -> str`, with tokens estimated as characters / 4. Sections in priority order: DocTypes, Fields, Roles, Handlers, Contracts, Tests, Requirements. Lines are taken round-robin, so a tight budget still shows a little of each section.
 
@@ -166,52 +166,27 @@ The live lane is the strictest (test, then proof, then human) of the router's la
 - A router lane below the keyword lane is a router downgrade. It is logged in shadow by default and acts only in block mode.
 - In shadow or off, the keyword lane stands, and the route line still records the router's lane.
 
-`lane_source` names the part that set the lane: `keyword`, `router` or `abstention`. `RULE_VERSION` is 7. Bump it whenever `route()` or `decide()` changes how answers become a lane.
+`lane_source` names the part that set the lane: `keyword`, `router` or `abstention`. `RULE_VERSION` is 8. Bump it whenever `route()` or `decide()` changes how answers become a lane.
 
 Two more paths move an item to proof after route. A plan_test or implement_test agent's `RESULT: needs proof lane` moves it, and so do R-MONEY and R-ACCESS acting in the test lane.
 
 The router ignores `lane:` and `type:` labels on the issue. Route posts its own answers there, and routing the issue again must not read them back.
 
-### Routing hits
-
-`state.routing_hits` is `concepts_for_text(..., whole=True)` less Frappe's automatic and catch-all roles (All, Guest, Desk User, Employee), which a text names for reasons of its own ("all three teams"). A node counts only when the text says its whole name:
-
-- Every word of the name is in the text.
-- For a multi-word DocType or Role, the words are in order and side by side, stopwords aside. So "Sales" in a signature line and "order about 400 packs" do not name Sales Order.
-- A Field counts only on the DocType the text names best of those it names whole. A field never brings in a DocType the text does not name: "Make the ops dashboard better" names no DocType, so Vehicle.make and User.dashboard are no hits.
-
-A fixed score cannot be the floor, because a score falls as its text grows. [EVIDENCE.md](EVIDENCE.md#routing-hits-and-the-routing-state) has the figures.
-
-The routing hits set no lane. They pick the DocTypes for Decision-1.1's state, and the route line records them.
-
 ### Routing state
 
-`state.routing_state(work_item, onto)` is `{"item": {id, title, body, labels}, "facts": [...]}`. It holds one fact per DocType that a routing hit names (a DocType hit, or the DocType of a Field hit), in the order of the hits. A longer, rarer name scores higher, so trimming drops a fact named by one common word before one named by a phrase. A fact holds:
+`state.routing_state(work_item)` is `{"item": {id, title, body, labels}, "facts": []}`: the issue text alone, with no code-graph or ontology fact. It is byte for byte the text-only request that both Decision-1.1 evaluations sent, `routing_state(item, None)` at 0618645, so `facts` stays as an empty list. In those evaluations the facts gained nothing that could be credited to them, and on the real issues they cost 2.3 times the input tokens. [EVIDENCE.md](EVIDENCE.md#decision-11) has the figures and their limits, and [HISTORY.md](HISTORY.md#facts-in-decision-11s-state) the facts the state held from rule version 5 to 7.
 
-- `doctype`;
-- `handlers`: one per DocEvent handler from the ontology's `handles` and `on` edges, with its `events` and its confirmed code-graph `calls`. Callees that contracts constrain, or that read or write a field, come first, then other app code, then framework code;
-- `money_fields`: its Currency and Percent fields with `field`, `label` and `fieldtype`, plus those of other DocTypes (a child table's, named `DocType.field`) that the handlers or their callees read or write. Touched fields come first, with `read_by` and `written_by`. A `base_` field that mirrors another in the company's currency comes last;
-- `roles`: each role with `canRead`, `canWrite` or `canSubmit` on it, and its `permissions`;
-- `contracts`: the first 10 that constrain a handler or a callee.
+The state is deterministic, JSON-serializable and at most 8,000 characters of canonical JSON (`sort_keys`, separators `,` and `:`, `ensure_ascii` false). When it is longer, the end of the body goes, and `trimmed` counts the characters that went. A cut counted in characters can shorten the JSON by more, since an escaped character takes two or more, and the `trimmed` key lengthens it. So the cut repeats until the state fits or the body is empty.
 
-A DocType that holds no money and runs no handler gets a fact only when a role the text names may read, write or submit it. "Restrict write access on Price List to the Sales Manager role" keeps Price List. A one-word name in an everyday phrase still gets a fact when its DocType has a handler or a money field: "the user guide" names User.
-
-The state is deterministic, JSON-serializable and at most 8,000 characters of canonical JSON (`sort_keys`, separators `,` and `:`, `ensure_ascii` false). When it is longer, `_fit` trims in this order:
-
-1. the end of the body, down to 2,000 characters;
-2. one entry at a time from the end of the longest list, by kind: money fields, then contracts, roles, calls and handlers;
-3. whole facts, from the last;
-4. the rest of the body.
-
-`trimmed` counts what went, by kind (the body in characters).
+No part of routing reads the code graph or the ontology. They feed the brief and the impact text that agents get (see Ontology) and the rules of `ontofactory check` (see Verification).
 
 ### Backends
 
 - `md1`, or `auto` when `ONTOFACTORY_DECISION_ENDPOINT` is set: Microsoft Decision-1.1. `md1.py` posts to the `systemone` route with `model` set to `ONTOFACTORY_DECISION_DEPLOYMENT`. The token comes from `az account get-access-token --resource https://cognitiveservices.azure.com`, with `--tenant` from `ONTOFACTORY_DECISION_TENANT` when that is set; `ONTOFACTORY_DECISION_API_KEY` replaces the token with an `api-key` header. The endpoint must be https, and a redirect is a failure, so the credential goes nowhere else. Errors name only the exception type, the HTTP status and the service's own error code; the credential never reaches a log or a message. Decision-1.1 answers the three questions from the routing state, sent as a JSON object (Microsoft Learn: the state can be text or JSON). Each question it answers usably is decided from its probabilities with the thresholds (answer backend `md1`). A question it leaves unusable falls back to the local model (backend `local`), with a reason line. A reply whose error is set, or that answers no question usably, raises `Md1Error`: the route stage fails and no other model sets the lane. `md1` with no endpoint raises `ValueError`.
 - `local`: the local model, trained on `data/routing_train.jsonl` with word n-gram features of the issue text. It answers every question under backend `local`. The factory trains it in its own process (`policy.fresh_model`), so no cached file outside the checkout decides a logged lane.
-- `rule`: the lean factory's router, `policy.keyword_route`. Every answer is the keyword rule's, with no model, no ontology and no service.
+- `rule`: the lean factory's router, `policy.keyword_route`. Every answer is the keyword rule's, with no model and no service.
 
-The provenance of a Decision-1.1 route keeps the reply under `md`: its answers (probabilities per question, keyed yes and no for a noul question), each choice answer's confidence, and the model the reply names. The request keys a noul question's criteria true and false, as Decision-1.1 expects. The provenance also keeps `state_sha256` (the sha256 of the state's canonical JSON), `state_facts` (the DocTypes of its facts) and `state_trimmed`. So a route line shows what Decision-1.1 had without a rebuild.
+The provenance of a Decision-1.1 route keeps the reply under `md`: its answers (probabilities per question, keyed yes and no for a noul question), each choice answer's confidence, and the model the reply names. The request keys a noul question's criteria true and false, as Decision-1.1 expects. The provenance also keeps `state_sha256` (the sha256 of the state's canonical JSON) and `state_trimmed`. Replay rebuilds the state from the issue text the route line records and checks its digest, so it needs no call.
 
 ## PDD
 
@@ -346,16 +321,16 @@ Chain and anchors:
 Route lines carry:
 
 - the issue text as the router read it, and the probabilities;
-- the router's provenance: training digest, feature and rule versions, thresholds, a digest of the question wording, labels, the routing hits of the ontology built at the base, who answered each question, the keyword rule's lane, the router's own lane, and the `[rules]` modes of the lane policy;
-- for a line of backend `md`, which Decision-1.1 answered: its reply under `md`, `state_sha256`, `state_facts` and `state_trimmed`;
-- the sha256 of the ontology built at the base (none for backend `rule`, which builds nothing), and the directory digest of the untracked `.ontofactory/upstream/` snapshot (`upstream_sha256`). Once a line recorded a snapshot digest, no item routes against another snapshot, and an agent stage that changes the snapshot fails. A snapshot that holds a link is refused before any route line.
+- the router's provenance: training digest, feature and rule versions, thresholds, a digest of the question wording, labels, who answered each question, the keyword rule's lane, the router's own lane, and the `[rules]` modes of the lane policy;
+- for a line of backend `md`, which Decision-1.1 answered: its reply under `md`, `state_sha256` and `state_trimmed`;
+- the directory digest of the untracked `.ontofactory/upstream/` snapshot (`upstream_sha256`), which the item's check lines read. Once a line recorded a snapshot digest, no item routes against another snapshot, and an agent stage that changes the snapshot fails. A snapshot that holds a link is refused before any route line.
 
 The runner routes exactly as replay recomputes the line, with `replay.route_at`:
 
 - at the base the line names, over the issue text;
 - with the `[router]` config and `[rules]` modes of the base's tree, never the working tree's;
 - with the local model trained in the process;
-- with the routing hits and, for Decision-1.1, the routing state of the ontology that `route_at` builds there.
+- with no code graph and no ontology: `route_at` builds nothing.
 
 Decision lines:
 
@@ -396,8 +371,8 @@ Its inputs are the line itself (the issue text and labels the router read, the b
 
 How each line is recomputed:
 
-- Route line: with `route_at`, as the runner decided it, under the thresholds and `[rules]` modes of the base's config. It matches when the lane, its `lane_source` and the probabilities to 4 decimals agree. These must agree too: the snapshot digest (compared first, so a changed snapshot is named as the cause), the thresholds, the modes, the training digest, `FEATURE_VERSION`, the question wording's digest and the rule version. The ontology digest is recorded, not compared. No part of the lane policy reads the routing hits, so a line of backend `local` does not depend on the ontology; a line of backend `md` depends on it through the state, whose sha256 replay compares.
-- Route line of backend `md`: from the Decision-1.1 reply it records, never by calling the service. The reply must name no error. The snapshot digest, and then the routing state rebuilt at its base, must have the line's `upstream_sha256` and `state_sha256`. The reply then goes through the same policy, and who answered each question must match too. So a line whose reply was changed is a MISMATCH.
+- Route line: with `route_at`, as the runner decided it, under the thresholds and `[rules]` modes of the base's config. It matches when the lane, its `lane_source` and the probabilities to 4 decimals agree. These must agree too: the snapshot digest, which the line pins for the item's check lines (compared first, so a changed snapshot is named as the cause), the thresholds, the modes, the training digest, `FEATURE_VERSION`, the question wording's digest and the rule version. No route line depends on the code graph or the ontology.
+- Route line of backend `md`: from the Decision-1.1 reply it records, never by calling the service. The reply must name no error. The routing state rebuilt from the issue text the line records must have the line's `state_sha256`. The reply then goes through the same policy, and who answered each question must match too. So a line whose reply was changed is a MISMATCH.
 - Route line of backend `rule`: from its issue text alone.
 - Router-downgrade line: from the route line before it, recomputed under the same checks. It matches when that route line has the same router lane below the keyword lane, the same rule version and the same `acted` (block mode in the base's config).
 - Agent-escalation line: matches when the item is in the test lane and the agent line just before it is the named agent's call, whose recorded `RESULT` line is `RESULT: needs proof lane`.
@@ -406,9 +381,9 @@ How each line is recomputed:
 - Fail-to-pass line: matches when three things hold. The tests it ran are the first of the tests that base..commit adds or changes. It stopped at the first test that failed on the base, or ran them all. Its verdict and named test follow from the outcomes it records. Replay runs no test.
 - Frozen-check line: matches when the manifest, the check and its frozen version at its commit give its digests and floor, and its verdict follows from the floor and the reviewer reply it records.
 
-Any other rule is a MISMATCH. `--lean` prints `<seq> <verdict>` of the lean factory instead: `policy.keyword_lane` for a route line, `pass` for a check line and `none` for any other rule. `--graph FILE` and `--ontology FILE` recompute with those files in place of the code graph or the ontology replay builds. They print `<seq> <verdict> graph=<sha256> ontology=<sha256>`, with the digests of the files used (`none` when there is no code graph), or `<seq> ERROR <reason>` with exit 1 for a line they cannot recompute. Under `--ontology` with an empty ontology, a route line of backend `local` keeps its lane, since no part of the lane policy reads the routing hits. A route line of backend `md` whose state held a fact is an ERROR, since the state rebuilt from that ontology is not the one its reply answered.
+Any other rule is a MISMATCH. `--lean` prints `<seq> <verdict>` of the lean factory instead: `policy.keyword_lane` for a route line, `pass` for a check line and `none` for any other rule. `--graph FILE` and `--ontology FILE` recompute with those files in place of the code graph or the ontology replay builds. They print `<seq> <verdict> graph=<sha256> ontology=<sha256>`, with the digests of the files used (`none` when there is no code graph), or `<seq> ERROR <reason>` with exit 1 for a line they cannot recompute. A route line keeps its lane under either, since routing reads neither.
 
-Lines of rule version 6 or earlier can have `lane_source` `typed-fact` and `typed_fact_*` keys. Replay answers them from a checkout of the commit that wrote them (`--at`).
+Route lines of rule version 7 or earlier can record `concepts`, `ontology_sha256` and `state_facts`, and those of rule version 6 or earlier `lane_source` `typed-fact` and `typed_fact_*` keys. Replay answers them from a checkout of the commit that wrote them (`--at`).
 
 ## Sandbox contract (larkspur-erp)
 

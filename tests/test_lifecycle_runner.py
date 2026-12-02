@@ -230,8 +230,8 @@ class Factory:
             "approval": {"approver": APPROVER},
         })
 
-    def router(self, work_item, onto):
-        self.routed.append((work_item, onto))
+    def router(self, work_item):
+        self.routed.append(work_item)
         lanes = {"proof": 0.04, "test": 0.04, "human": 0.04, self.route["lane"]: 0.92}
         answers = {"lane": SimpleNamespace(probabilities=lanes, backend="local"),
                    "work_type": SimpleNamespace(probabilities={self.route["work_type"]: 0.9, "chore": 0.1},
@@ -485,7 +485,7 @@ def test_human_lane_item_stops_after_route_with_a_comment(f):
     (_, _, comment), = f.github.named("issue_comment")
     assert "needs a person" in comment and "abstained" in comment
     assert f.github.named("issue_add_labels")[0][2] == ["lane:human", "type:question"]
-    assert f.engine.calls == [] and f.routed[0][1] == "ONTO"
+    assert f.engine.calls == [] and len(f.routed) == 1 and f.views == 0  # routing builds no ontology view
 
     calls = len(f.github.calls)
     assert f.runner().run("LFS-2") == item and len(f.github.calls) == calls  # nothing more to do
@@ -696,12 +696,12 @@ def test_impact_text_is_always_attached_and_the_fix_agent_gets_it_too(f):
 def test_brief_impact_not_in_block_mode_gives_no_agent_a_brief_or_impact(f, mode):
     """[rules] brief-impact (gates/MISSION.md, "Live configuration"): only block mode gives agents the ontology brief
     and the impact text. Otherwise every agent line hashes the empty brief, as the lean factory's do, and the
-    runner builds no ontology view for prompts (the injected router still gets one at route)."""
+    runner builds no ontology view at all: the router reads none either."""
     f.config.rules = {"brief-impact": mode}
     f.prover.proofs = [BAD, GOOD]
     item = f.through_decide()
     assert statuses(item) == [(name, "passed") for name in STAGES]
-    assert f.views == 1 and not any(BRIEF in c.prompt or IMPACT in c.prompt for c in f.engine.calls)
+    assert f.views == 0 and not any(BRIEF in c.prompt or IMPACT in c.prompt for c in f.engine.calls)
     agents = [r for r, _ in log_lines(f) if r["kind"] == "agent"]
     assert len(agents) == 5 and {r["brief_sha256"] for r in agents} == {sha("")}
     assert (item.metrics["brief_tokens"], item.metrics["impact_tokens"]) == (0, 0)
@@ -1290,7 +1290,7 @@ def test_the_brief_is_rebuilt_after_plan_writes_the_spec(f):
     item = runner.run("LFS-1", issue=1)
     f.answer_cards()
     runner.run("LFS-1")
-    assert refreshed == [True] and f.views == 2  # route and plan built it; implement got a fresh build
+    assert refreshed == [True] and f.views == 2  # plan built it; implement got a fresh build
 
 
 def test_a_failed_agent_run_is_guarded_too(f):
@@ -2076,20 +2076,17 @@ def test_a_rule_backend_route_line_is_the_lean_factorys_lane_and_replays(f, monk
 AUDITOR = ("Rename the Auditor column in the list view", "The list shows Auditor where it should say Reviewer.")
 
 
-def test_the_route_line_records_the_hits_of_the_ontology_built_at_the_base(f, monkeypatch, tmp_path):
-    """The route stage finds the routing hits in the ontology route_at builds at the base, with no second build, and
-    the route line records them. They set no lane: the typed-fact rule, which raised this text's test to proof on the
-    Auditor role, was retired at rule version 7, so the line has the keyword rule's test and no typed-fact field."""
+def test_the_route_stage_builds_no_ontology_and_the_route_line_records_no_concepts(f, monkeypatch, tmp_path):
+    """The router reads the issue text alone (rule version 8), so the route stage builds no code graph or ontology at
+    the base, and the route line records no concepts and no ontology digest. The Auditor role in the text sets no
+    lane: the line has the keyword rule's test."""
     from ontofactory.lifecycle import replay as replay_mod
 
-    built, build = [], replay_mod.Inputs._build
-    monkeypatch.setattr(replay_mod.Inputs, "_build", lambda inputs, sha: built.append(sha) or build(inputs, sha))
+    monkeypatch.setattr(replay_mod.Inputs, "_build", lambda *a: pytest.fail("routing builds no ontology"))
     route, _ = routed(f, monkeypatch, tmp_path, AUDITOR)
-    assert built == [route["base"]]
     assert (route["verdict"], route["lane_source"], route["keyword_lane"], route["router_lane"]) == (
         "test", "keyword", "test", "test")
-    assert [hit[0] for hit in route["concepts"]] == ["Role:Auditor"] and route["rule_version"] == 7
-    assert not [key for key in route if key.startswith("typed_fact")]
+    assert route["rule_version"] == 8 and "concepts" not in route and "ontology_sha256" not in route
     assert f.github.named("issue_add_labels")[0][2][0] == "lane:test"
 
 
@@ -2112,14 +2109,11 @@ class UnsureDecision:
 @pytest.mark.parametrize("backend", ["local", "md1"])
 def test_card_d0_comes_whenever_the_router_abstains_to_proof(f, backend):
     """The router abstains to proof on the Auditor text, where the keyword rule says test, so plan adds card D0 and a
-    person's no at decide moves the item to the test lane. The Auditor role among the hits no longer holds the item in
-    proof with no D0: the typed-fact rule that did was retired at rule version 7, on the local model's lane and on
-    Decision-1.1's."""
+    person's no at decide moves the item to the test lane, on the local model's lane and on Decision-1.1's."""
     from ontofactory.router import policy
 
     f.github.issues[ISSUE] = AUDITOR
-    f.router = lambda wi, _: policy.route(wi.to_dict(), ["Role:Auditor"], backend, model=Unsure(),
-                                          client=UnsureDecision())
+    f.router = lambda wi: policy.route(wi.to_dict(), backend=backend, model=Unsure(), client=UnsureDecision())
     f.runner().run("LFS-1", issue=1)
     (route,) = [r for r, _ in log_lines(f) if r["kind"] == "decision" and r["rule"] == "route"]
     assert (route["verdict"], route["lane_source"], route["keyword_lane"]) == ("proof", "abstention", "test")
@@ -2136,11 +2130,11 @@ FIELD_ORDER = ("Show the order date on field orders", "The Field Sales Manager w
 
 
 def test_a_decision_route_line_records_the_state_digest_and_the_reply(f, monkeypatch, tmp_path):
-    """[router] backend = "md1": route_at hands Decision-1.1 the routing state over the ontology it builds at the
-    base, with the Field Order's handlers, money fields and roles, and Decision-1.1's lane is the item's: its proof
-    raises the keyword rule's test (router-escalation). The route line says backend md and records the state's digest
-    and the reply, and it replays to match in a fresh process that calls no service."""
-    from ontofactory.lifecycle.replay import Inputs
+    """[router] backend = "md1": route_at hands Decision-1.1 the routing state, the issue text alone, and builds no
+    ontology. Decision-1.1's lane is the item's: its proof raises the keyword rule's test (router-escalation). The
+    route line says backend md and records the state's digest and the reply, and it replays to match in a fresh
+    process that calls no service."""
+    from ontofactory.lifecycle import replay as replay_mod
     from ontofactory.router import policy
     from ontofactory.router.state import canonical, routing_state
 
@@ -2159,18 +2153,15 @@ def test_a_decision_route_line_records_the_state_digest_and_the_reply(f, monkeyp
     f.github.issues[ISSUE] = FIELD_ORDER
     frappe_sandbox(f, monkeypatch, tmp_path, router='[router]\nbackend = "md1"\n')
     monkeypatch.setattr(policy.Md1Client, "from_env", classmethod(lambda cls, env=None, **kw: Decision()))
+    monkeypatch.setattr(replay_mod.Inputs, "_build", lambda *a: pytest.fail("routing builds no ontology"))
     route, record = route_one(f, tmp_path)
-    onto = Inputs(f.repo, tmp_path / "built").at(route["base"]).ontology
-    state = routing_state({"id": "LFS-1", "title": FIELD_ORDER[0], "body": FIELD_ORDER[1], "labels": ["finance"]},
-                          onto)
-    fact = state["facts"][0]
-    assert asked == [state] and fact["doctype"] == "Field Order" and fact["handlers"] and fact["money_fields"]
+    state = routing_state({"id": "LFS-1", "title": FIELD_ORDER[0], "body": FIELD_ORDER[1], "labels": ["finance"]})
+    assert asked == [state] and state["facts"] == []
     assert (route["backend"], route["verdict"], route["lane_source"], route["keyword_lane"]) == (
         "md", "proof", "router", "test")
     assert route["answered_by"] == {"work_type": "md1", "lane": "md1", "touches_money_or_access": "md1"}
     assert route["md"] == reply and route["state_sha256"] == sha(canonical(state))
-    assert (route["state_facts"], route["state_trimmed"]) == (["Field Order"], {})  # what Decision-1.1 had
-    assert not [key for key in route if key.startswith("typed_fact")]
+    assert route["state_trimmed"] == {} and "state_facts" not in route and "concepts" not in route
     assert f.github.named("issue_add_labels")[0][2][0] == "lane:proof"
     r = replay_process(f, record, cwd=tmp_path)
     assert (r.returncode, r.stdout) == (0, f"{route['seq']} match\n"), r.stdout + r.stderr
@@ -2255,7 +2246,8 @@ def test_the_check_lines_verify_writes_replay_and_the_gates_empty_inputs_change_
 def test_a_route_made_while_another_items_branch_is_checked_out_reads_the_base_and_replays(f, monkeypatch, tmp_path):
     """Regression: the router read the ontology of the working tree (every spec on disk) while the line named the
     base, which replay rebuilds from git objects. With the checkout left on another item's branch, whose spec
-    shares the issue's words, the concept hits and probabilities moved and replay printed MISMATCH."""
+    shares the issue's words, the concept hits and probabilities moved and replay printed MISMATCH. The router now
+    reads the issue text alone, with the config of the base."""
     frappe_sandbox(f, monkeypatch, tmp_path)
     base = git(f.repo, "rev-parse", "main")
     git(f.repo, "checkout", "-q", "-b", "factory/LFS-0")
@@ -2267,7 +2259,7 @@ def test_a_route_made_while_another_items_branch_is_checked_out_reads_the_base_a
     git(f.repo, "commit", "-q", "-m", "LFS-7: plan")
 
     route, record = route_one(f, tmp_path)
-    assert route["base"] == base and "Requirement:LFS-7.R1" not in [hit[0] for hit in route["concepts"]]
+    assert route["base"] == base and "concepts" not in route
     r = replay_process(f, record, cwd=tmp_path)
     assert (r.returncode, r.stdout) == (0, f"{route['seq']} match\n"), r.stdout + r.stderr
 
@@ -2309,13 +2301,14 @@ def test_route_thresholds_come_from_the_config_at_the_base(f, monkeypatch, tmp_p
 
 
 def test_route_lines_pin_the_upstream_snapshot_and_replay_names_a_changed_one(f, monkeypatch, tmp_path):
-    """The untracked .ontofactory/upstream/ snapshot feeds the ontology and git does not version it, so every route
-    line records its digest and the digest of the ontology the router read. Replay names a changed snapshot,
-    and once a line recorded one, no item routes against another."""
+    """The untracked .ontofactory/upstream/ snapshot feeds the ontology that the check rules and agent briefs read,
+    and git does not version it, so every route line records its digest. The router reads no ontology, so the line
+    records no ontology digest. Replay names a changed snapshot, and once a line recorded one, no item routes against
+    another."""
     frappe_sandbox(f, monkeypatch, tmp_path, upstream=True)
     route, record = route_one(f, tmp_path)
     assert route["upstream_sha256"] == dir_digest(f.repo / ".ontofactory" / "upstream")
-    assert len(route["ontology_sha256"]) == 64
+    assert "ontology_sha256" not in route
     r = replay_process(f, record, cwd=tmp_path)
     assert (r.returncode, r.stdout) == (0, f"{route['seq']} match\n"), r.stdout + r.stderr
 

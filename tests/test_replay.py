@@ -198,9 +198,9 @@ AUDITOR = "Rename the Auditor column in the list view\n\nThe list shows Auditor 
 
 
 def test_a_local_route_line_replays_and_an_empty_ontology_leaves_its_lane(tmp_path, capsys):
-    """A route line of backend local, written from route_at as the runner writes it, replays to match. The Auditor
-    role among the routing hits of the ontology built at the base sets no lane since the typed-fact rule was retired
-    (rule version 7), so --ontology with the mission gate's empty ontology gives the same test, and so does --lean."""
+    """A route line of backend local, written from route_at as the runner writes it, replays to match. The router
+    reads the issue text alone, so the line records no concepts, and --ontology with the mission gate's empty
+    ontology gives the same test, and so does --lean."""
     from ontofactory.lifecycle.model import route_record
     from ontofactory.lifecycle.replay import Inputs, route_at
 
@@ -214,7 +214,7 @@ def test_a_local_route_line_replays_and_an_empty_ontology_leaves_its_lane(tmp_pa
              **decision.provenance}
     assert (route["verdict"], route["lane_source"], route["keyword_lane"], route["router_lane"]) == (
         "test", "keyword", "test", "test")
-    assert [hit[0] for hit in route["concepts"]] == ["Role:Auditor"]
+    assert "concepts" not in route
     log = write(tmp_path / "attempts.jsonl", route)
     assert replay(repo, log) == 0
     assert capsys.readouterr().out == "1 match\n"
@@ -247,7 +247,7 @@ class Decision:
 
 def md_line(tmp_path, text, reply):
     """(repo, a route line of backend md, the stand-in) written from route_at as the runner writes it: Decision-1.1
-    (a stand-in that replies with reply) answers from the routing state of the ontology built at the base."""
+    (a stand-in that replies with reply) answers from the routing state, the issue text alone."""
     from ontofactory.lifecycle.model import route_record
     from ontofactory.lifecycle.replay import Inputs, route_at
 
@@ -265,18 +265,21 @@ def md_line(tmp_path, text, reply):
 
 def md_route_line(tmp_path):
     """A route line of backend md whose Decision-1.1 proof raises the keyword rule's test."""
+    from ontofactory.router.state import routing_state
+
     repo, line, asked = md_line(tmp_path, FIELD, REPLY)
-    assert [fact["doctype"] for fact in asked.states[0]["facts"]] == ["Field Order"]
+    title, _, body = FIELD.partition("\n\n")
+    assert asked.states == [routing_state({"id": "T-1", "title": title, "body": body, "labels": []})]
     assert (line["verdict"], line["lane_source"], line["keyword_lane"], line["answered_by"]["lane"]) == (
         "proof", "router", "test", "md1")
     return repo, line
 
 
 def test_replay_recomputes_a_decision_route_line_from_its_recorded_reply(tmp_path, capsys, monkeypatch):
-    """Replay never calls Decision-1.1. For a route line of backend md it rebuilds the state at the line's base,
-    requires its digest to be the one the line records, and feeds the recorded reply through the same policy, so the
-    lane, its lane_source and the probabilities match. A line whose state digest is not the rebuilt state's is a
-    MISMATCH that names the state; --lean gives the keyword rule's lane."""
+    """Replay never calls Decision-1.1. For a route line of backend md it rebuilds the state from the issue text the
+    line records, requires its digest to be the one the line records, and feeds the recorded reply through the same
+    policy, so the lane, its lane_source and the probabilities match. A line whose state digest is not the rebuilt
+    state's is a MISMATCH that names the state; --lean gives the keyword rule's lane."""
     from ontofactory.router.md1 import Md1Client
 
     repo, line = md_route_line(tmp_path)
@@ -311,9 +314,9 @@ TEST_REPLY = {**REPLY, "answers": {**REPLY["answers"], "lane": {"proof": 0.05, "
 
 def test_replay_checks_the_decision_route_line_a_downgrade_line_rests_on(tmp_path, capsys):
     """A router-downgrade line is recomputed from the route line before it, and a route line of backend md is checked
-    there as it is checked alone. With the state rebuilt the same, both lines match. With --ontology naming an empty
-    ontology the state differs, and both are an ERROR, never a verdict from a reply that answered another state. A
-    recorded reply whose error is set, or that has no usable answer, makes both a MISMATCH, never a traceback."""
+    there as it is checked alone. With the state rebuilt the same, both lines match. The state holds the issue text
+    alone, so --ontology naming an empty ontology leaves it as it was, and both lines keep their verdicts. A recorded
+    reply whose error is set, or that has no usable answer, makes both a MISMATCH, never a traceback."""
     from ontofactory.router.policy import DOWNGRADE, RULE_VERSION
 
     repo, route, _ = md_line(tmp_path, DISCOUNT, TEST_REPLY)
@@ -327,9 +330,9 @@ def test_replay_checks_the_decision_route_line_a_downgrade_line_rests_on(tmp_pat
 
     empty = tmp_path / "ontology.json"
     empty.write_text(json.dumps(EMPTY_ONTOLOGY), encoding="utf-8")
-    assert replay(repo, log, "--ontology", str(empty)) == 1
+    assert replay(repo, log, "--ontology", str(empty)) == 0
     out = capsys.readouterr().out.splitlines()
-    assert [line.split()[:2] for line in out] == [["1", "ERROR"], ["2", "ERROR"]], out
+    assert [line.split()[:2] for line in out] == [["1", "proof"], ["2", "test"]], out
 
     failed = {**route, "md": {**route["md"], "error": "HTTPError 403 PermissionDenied"}}
     unusable = {**route, "md": {**route["md"], "answers": dict.fromkeys(route["md"]["answers"])}}
@@ -340,14 +343,14 @@ def test_replay_checks_the_decision_route_line_a_downgrade_line_rests_on(tmp_pat
     assert "no Decision-1.1 reply without an error" in out[1] and "no usable answer" in out[3], out
 
 
-def test_replay_names_a_changed_snapshot_before_the_state_of_a_decision_route_line(tmp_path, capsys):
-    """The snapshot digest is compared first, so a refreshed .ontofactory/upstream/, which changes the ontology and so
-    the state, is named as the cause of a decision route line's mismatch, as it is for a local one."""
+def test_a_changed_snapshot_is_named_and_leaves_a_decision_route_lines_state(tmp_path, capsys):
+    """The route line pins the .ontofactory/upstream/ snapshot the item's check lines read, so replay names a changed
+    snapshot first. The state holds the issue text alone and no snapshot reaches it, so a line of backend md whose
+    snapshot changed still rebuilds the state it records, and the snapshot is all that differs."""
     repo, line = md_route_line(tmp_path)
-    log = write(tmp_path / "attempts.jsonl", {**line, "upstream_sha256": "0" * 64, "state_sha256": "1" * 64})
+    log = write(tmp_path / "attempts.jsonl", {**line, "upstream_sha256": "0" * 64})
     assert replay(repo, log) == 1
-    out = capsys.readouterr().out
-    assert out.startswith("1 MISMATCH backend md: the .ontofactory/upstream/ snapshot") and "0" * 64 in out, out
+    assert capsys.readouterr().out == f"1 MISMATCH upstream_sha256 None (recorded {'0' * 64})\n"
 
 
 def test_a_missing_or_changed_record_and_mixed_modes_are_refused(tmp_path, capsys):

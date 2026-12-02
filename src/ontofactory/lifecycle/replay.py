@@ -6,17 +6,16 @@ repository through `git archive` into a temporary directory, so the --repo worki
 never consults GitHub or any other remote service.
 
 The runner routes with route_at, the function replay recomputes route lines with: the [router] config and [rules]
-modes of the base's tree, the snapshot read in place, the local model trained in this process over the issue text
-alone, and the ontology built at the base (--ontology names another), whose routing hits (router/state.routing_hits)
-the line records and whose facts Decision-1.1 reads. A route line matches when the lane, its lane_source and the
-router probabilities to 4 decimals are the same, and so are what they rest on: the snapshot's digest (compared first,
-so a changed snapshot is named as the cause), the thresholds and modes of the base's config, the training digest,
-FEATURE_VERSION, the question wording's digest and the rule version. A line of backend md, which Microsoft
-Decision-1.1 answered, is recomputed from the reply it records and never by calling the service: the reply must name
-no error, the snapshot's digest and then the routing state rebuilt at its base must have the sha256 the line records,
-the reply then goes through the same policy, and who answered each question must match too. A line of backend rule
-(the lean factory's keyword lane) is recomputed from its issue text alone, and so is --lean's verdict for any route
-line. A router-downgrade line matches when
+modes of the base's tree, read from git objects, and the local model trained in this process, over the issue text
+alone. Routing reads no ontology, so route_at builds nothing. A route line matches when the lane, its lane_source and
+the router probabilities to 4 decimals are the same, and so are the snapshot's digest, which the line pins for the
+item's check lines (compared first, so a changed snapshot is named as the cause), the thresholds and modes of the
+base's config, the training digest, FEATURE_VERSION, the question wording's digest and the rule version. A line of
+backend md, which Microsoft Decision-1.1 answered, is recomputed from the reply it records and never by calling the
+service: the reply must name no error, the routing state rebuilt from the issue text must have the sha256 the line
+records, the reply then goes through the same policy, and who answered each question must match too. A line of
+backend rule (the lean factory's keyword lane) is recomputed from its issue text alone, and so is --lean's verdict
+for any route line. A router-downgrade line matches when
 the route line before it, recomputed (a line of backend md under the same checks), has a router lane below the
 keyword rule's, the downgrade's verdict, whether it acted (the base's router-downgrade mode) and the same rule
 version. An agent-escalation line matches when the item is in the test lane and the agent line just before it is
@@ -245,8 +244,8 @@ def _route(rec: dict, inputs: Inputs) -> dict | str:
     backend = rec.get("backend")
     if backend == "rule":  # the keyword rule reads the text alone: no config, model or ontology
         title, _, body = rec["issue_text"].partition("\n\n")
-        decision = route({"id": rec["item"], "title": title, "body": body, "labels": rec.get("labels") or []}, (),
-                         "rule")
+        decision = route({"id": rec["item"], "title": title, "body": body, "labels": rec.get("labels") or []},
+                         backend="rule")
         return {"verdict": decision.lane, "lane_source": lane_source(decision),
                 "probabilities": route_record(decision)["probabilities"],
                 "rule_version": decision.provenance["rule_version"]}
@@ -275,43 +274,37 @@ class _Recorded:
 def _decision(rec: dict, inputs: Inputs):
     """The router's decision for a route line, made as the runner made it, or why it cannot be made (a str). A line of
     backend md takes its Decision-1.1 answers from the reply it records, which must have no error, and only after the
-    snapshot it read and then the state rebuilt at its base have the digests it records: otherwise the recorded reply
-    answers another state."""
+    state rebuilt from its issue text has the digest it records: otherwise the recorded reply answers another state."""
     if rec.get("backend") != "md":
         return route_at(inputs, rec["base"], rec["item"], rec["issue_text"], rec.get("labels") or [], "local")[0]
     if not (isinstance(rec.get("md"), dict) and rec["md"].get("error") is None):
         return "backend md: the line records no Decision-1.1 reply without an error under md"
-    if inputs.upstream_sha256 != rec.get("upstream_sha256"):
-        return (f"backend md: the .ontofactory/upstream/ snapshot has sha256 {inputs.upstream_sha256}, not the "
-                f"recorded {rec.get('upstream_sha256')}, so the state is rebuilt from another snapshot")
     try:
         decision = route_at(inputs, rec["base"], rec["item"], rec["issue_text"], rec.get("labels") or [], "md1",
                             client=_Recorded(rec["md"]))[0]
     except Md1Error as exc:
         return f"backend md: {exc}"
     if decision.provenance["state_sha256"] != rec.get("state_sha256"):
-        return (f"backend md: the state rebuilt at {rec['base'][:12]} has sha256 {decision.provenance['state_sha256']}, "
+        return (f"backend md: the state rebuilt from the issue text has sha256 {decision.provenance['state_sha256']}, "
                 f"not the recorded {rec.get('state_sha256')}, so the recorded reply answers another state")
     return decision
 
 
 def route_at(inputs: Inputs, base: str, item_id: str, issue_text: str, labels, backend: str | None = None,
              client=None):
-    """(decision, the inputs built at base or None) for an issue routed at commit base: the runner's default router
-    with the [router] thresholds and [rules] modes of base's config, over the ontology built at base, with the local
-    model trained in this process (policy.fresh_model). The rule backend builds nothing (None). issue_text is the
-    title, a blank line and the body, as the route line records it. backend: the line's, when replay recomputes it;
-    None takes base's configured backend, as the runner does. client: what stands in for Md1Client (replay's
-    _Recorded); None leaves it to Md1Client.from_env."""
+    """(decision, None) for an issue routed at commit base: the runner's default router with the [router] thresholds
+    and [rules] modes of base's config, read from git objects, and the local model trained in this process
+    (policy.fresh_model). Routing reads the issue text alone, so nothing is built at base, and the second item is
+    always None, kept for callers that unpack a pair. issue_text is the title, a blank line and the body, as the route
+    line records it. backend: the line's, when replay recomputes it; None takes base's configured backend, as the
+    runner does. client: what stands in for Md1Client (replay's _Recorded); None leaves it to Md1Client.from_env."""
     from .runner import _default_router
 
     config = inputs.config_at(base)
     if backend is not None:
         config = replace(config, router=replace(config.router, backend=backend))
-    built = None if config.router.backend == "rule" else inputs.at(base)
     title, _, body = issue_text.partition("\n\n")
-    work_item = WorkItem(item_id, title, body, list(labels))
-    return _default_router(config, client)(work_item, built.ontology if built else None), built
+    return _default_router(config, client)(WorkItem(item_id, title, body, list(labels))), None
 
 
 def lean_verdict(rec: dict) -> str:
@@ -347,8 +340,8 @@ def upstream_digest(repo: str | Path) -> str | None:
 
 
 class Inputs:
-    """The ontology (and the code graph inside it) and the config at a commit, built once per commit the way the
-    runner routes with them, or the files --graph and --ontology name in their place."""
+    """The ontology (and the code graph inside it) and the config at a commit, built once per commit the way
+    `ontofactory check` reads them, or the files --graph and --ontology name in their place."""
 
     def __init__(self, repo: str | Path, workdir: str | Path, graph: str | Path | None = None,
                  ontology: str | Path | None = None) -> None:

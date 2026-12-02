@@ -157,38 +157,27 @@ def test_brief_builds_in_memory_until_an_ontology_is_saved(app_repo, capsys):
     assert len(saved.strip()) <= 60 * 4 and saved.startswith("Ontology brief")
 
 
-def test_route_prints_the_decision_and_the_ontology_concepts(app_repo, capsys):
+def test_route_prints_the_decision_from_the_issue_text_alone(app_repo, capsys, monkeypatch):
+    """route routes as the factory does, on the issue text alone: it reads and builds no ontology, prints no
+    concepts and takes no --ontology. The Auditor role in the text sets no lane, so the keyword rule's test stands."""
+    monkeypatch.setattr(runner_mod, "repo_ontology", lambda *a, **k: pytest.fail("route builds no ontology"))
     text = "Field orders with a discount above 10% need a Field Sales Manager to approve"
     code, out, _ = cli(capsys, "route", "--repo", app_repo, "--id", "FO-2", text)
     lines = out.splitlines()
     assert code == 0 and lines[0].startswith("FO-2: lane ") and lines[0].endswith("backend local")
     assert [line.split(":")[0].strip() for line in lines[1:4]] == ["work_type", "lane", "touches_money_or_access"]
-    assert "DocType:Field Order" in out and "reasons:" in out
+    assert "reasons:" in out and "concepts" not in out and "DocType:" not in out
 
     code, out, _ = cli(capsys, "route", "--repo", app_repo, "--json", text)
     data = json.loads(out)
+    assert set(data) == {"route", "decision"} and "concepts" not in data["decision"]["provenance"]
     assert set(data["route"]) == {"lane", "work_type", "load_graph", "abstained", "backend", "probabilities"}
     assert data["route"]["lane"] in ("proof", "test", "human") and data["route"]["backend"] == "local"
-    assert any(hit[0] == "DocType:Field Order" for hit in data["concepts"])
-    assert data["decision"]["provenance"]["concepts"] == data["concepts"]
 
-
-def test_route_takes_an_ontology_file_to_route_as_the_factory_does(app_repo, tmp_path, capsys):
-    """The factory routes with the routing hits of the ontology it builds at the base. route finds the hits in the
-    repository's ontology, or in the saved ontology --ontology names, as replay --ontology does. The Auditor role among
-    them sets no lane since the typed-fact rule was retired (rule version 7), so both give the keyword rule's test."""
-    text = "Rename the Auditor column in the list view"
-    code, out, _ = cli(capsys, "route", "--repo", app_repo, text)
+    code, out, _ = cli(capsys, "route", "--repo", app_repo, "Rename the Auditor column in the list view")
     assert code == 0 and out.splitlines()[0].startswith("CLI-1: lane test (set by keyword)")
-    assert "Role:Auditor" in out
-    empty = tmp_path / "empty.json"
-    empty.write_text(json.dumps({"version": 1, "report": {"dropped": [], "warnings": []}, "nodes": [], "edges": []}),
-                     encoding="utf-8")
-    code, out, _ = cli(capsys, "route", "--repo", app_repo, "--ontology", empty, "--json", text)
-    data = json.loads(out)
-    assert code == 0 and data["route"]["lane"] == "test" and data["decision"]["lane_source"] == "keyword"
-    assert data["concepts"] == []
-    assert cli(capsys, "route", "--repo", app_repo, "--ontology", tmp_path / "missing.json", text)[0] == 2
+    with pytest.raises(SystemExit):
+        parser().parse_args(["route", "x", "--ontology", "saved.json"])
 
 
 # ---------------------------------------------------------------- proof
@@ -458,7 +447,7 @@ def factory(tmp_path, monkeypatch):
     monkeypatch.setattr(runner_mod, "_default_engine", lambda config: engine)
     monkeypatch.setattr(runner_mod, "_default_github", lambda config: github)
     monkeypatch.setattr(runner_mod, "_default_router",
-                        lambda config, client=None: lambda wi, onto: decision(state["lane"]))
+                        lambda config, client=None: lambda wi: decision(state["lane"]))
     monkeypatch.setattr(runner_mod, "_default_ontology",
                         lambda repo, config: lambda wi: (None, "Ontology brief: DocType Sales Order", "- impact"))
     return repo, engine, github, state

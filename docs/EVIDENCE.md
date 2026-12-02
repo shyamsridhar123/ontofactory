@@ -13,13 +13,15 @@ DESIGN.md's design rules come from these findings. They are the user's own measu
 | Graph context helped on multi-hop and impact questions and cost more on short lookups. On Express, grep answered 15 of 15 and the graphify arm cost 78.8% more. On Django multi-hop questions, input tokens fell 72%, confounded with a prompt nudge. | The router once decided per item whether to load the code graph. Phase 2 dropped that question: it was undecided on 4 of 4 real items. The impact text is now always attached, within 400 tokens. |
 | A compact brief built from the code graph reached the prompt and cut tokens 15.3% (pre-registered, 96 sessions). | The ontology feeds a short brief into the plan, implement, review and fix prompts. |
 | Stateless per-turn routing made changes nobody needed mid-session and failed certification. | Routing runs once per work item, at a stage boundary, and the decision is stored. |
-| ATV-FDE v1 had 776 green tests while the ontology never reached the prompt and its actions never ran. | The ontology must feed prompts, drive routing and impact analysis, and be measured against a no-ontology control. |
+| ATV-FDE v1 had 776 green tests while the ontology never reached the prompt and its actions never ran. | The ontology must feed prompts and impact analysis, and each use is measured against a no-ontology control. Routing was measured that way and dropped the ontology (see [Decision-1.1](#decision-11)). |
 | In ATV-FDE v2, business concepts such as Approval Threshold and Credit Hold matched no table. | Requirements and decision cards enter the ontology, not only metadata. |
 | graphify 0.9.17 found 51 of 56 Django callers; 0.9.91 found 56 of 56. | The factory pins graphify 0.9.91 or later in its own environment. |
 | DarkFactory records no outcome metrics. | The factory records stage timings, routing confidence, verification coverage, mutation score, CI, deploy and smoke results, and incidents for every item. |
 | A 2026 migration benchmark (FreshBrew) found agents passing builds by deleting tests or modules. | Verify refuses a branch that deletes tests, removes test functions or adds skip markers. |
 
-## Routing hits and the routing state
+## Routing hits and the facts state
+
+From rule version 5 to 7, Decision-1.1's state held code-graph and ontology facts for the DocTypes an issue named, and from rule version 6 a DocType counted only when the issue said its whole name. Rule version 8 removed the facts and the matcher, and the router now reads the issue text alone ([Decision-1.1](#decision-11)). These figures describe the facts state as it was.
 
 Source: measured at ontofactory 0618645 on the ontology built at larkspur-erp 7d9cb27, over the 60 held-out routing rows and the 4 Larkspur issues (64 texts), and recorded in DESIGN.md at that commit.
 
@@ -47,7 +49,11 @@ What the routing state holds on the 64 texts:
 
 One live call on LFS-1, at larkspur-erp 7d9cb27 on 2026-12-01, named the model microsoft-decision-1.1. It answered lane proof at 0.993, touches money or access at 0.967 and work type feature at 0.973. That call showed that the integration works.
 
-`experiments/decision-eval/` then tested whether the code-graph and ontology facts improve the lanes Decision-1.1 picks. It ran on 2026-12-02 UTC, under a preregistration frozen before the first call, with ontofactory 0618645's state builder and the ontology at larkspur-erp 388125e. Source: `experiments/decision-eval/RESULTS.md`.
+Two preregistered evaluations then tested whether code-graph and ontology facts improve the lanes Decision-1.1 picks. Both ran on 2026-12-02 UTC with ontofactory 0618645's state builder, and each compared three requests per item: the item with its own facts, the item with another item's facts, and the item text alone (`routing_state(item, None)`). Neither found a gain that can be credited to the facts. So rule version 8 sends Decision-1.1 the text-only request, byte for byte, and the code graph and the ontology serve the agents' briefs, the impact lists and the check rules.
+
+### Written Larkspur items
+
+Source: `experiments/decision-eval/RESULTS.md`, with the ontology at larkspur-erp 388125e.
 
 - The primary set is 208 model-written Larkspur items whose two labellers agreed on the lane and whose state had facts. Decision-1.1 acted on the agreed lane for 202 of them (97.1%) with the facts, and for 202 (97.1%) with the issue text alone. The difference is 0.0 points (95% interval -2.1 to +2.1), exact McNemar p = 1.0.
 - With another item's facts it scored 95.7%. The item's own facts gained +1.4 points (interval -0.4 to +3.3), p = 0.25. The preregistered verdict is that no effect was detected.
@@ -59,6 +65,33 @@ Limits of that study:
 - gpt-5.1 and Kimi-K2.6 labelled the items from the text alone, so a fact that should change the lane cannot show up as a gain.
 - The test has a ceiling. From the text alone Decision-1.1 got 97.1% right, so at most 2.9 points were left to gain. The study was sized for a 10-point gain. On items like these, the interval bounds the effect of the facts at about 2 points either way.
 - It covers one Decision-1.1 deployment on one night and one company's ontology.
+
+### Real frappe/erpnext issues
+
+Source: `experiments/decision-eval/real/RESULTS.md`, with the ERPNext and Frappe core v16.61.0 DocTypes, hooks and code graph (36,640 nodes).
+
+- The issues are a seeded sample of 300 frappe/erpnext issues created from 2026-01-01 to 2026-10-31 and closed by a merged pull request into develop. gpt-5.1 and Kimi-K2.6 labelled each one proof or test from the issue, its pull request and a diff excerpt of up to 12,000 characters. The primary set is the 201 issues whose labels agree and whose state had facts: 105 proof and 96 test.
+- With the facts Decision-1.1 acted on the right lane for 167 issues (83.1%), against 157 (78.1%) with the issue text alone. That is 15 issues right only with facts and 5 only without: +5.0 points (95% interval +0.6 to +9.3), exact McNemar p = 0.041.
+- Another issue's facts scored the same 83.1% (7 to 7, p = 1.0). Under the preregistered rule, a gain over text that shuffled facts match cannot be credited to what the facts say.
+- The facts changed Decision-1.1's confidence, not its judgment. With the text alone it abstained (top lane below 0.70) on 18.4% of the issues, against 11.4% with facts, and 14 of the 15 issues only the facts got right were abstentions with text. Taking the top lane with no threshold, the text scored 90.0% and the facts 87.6% (p = 0.30).
+- The factory's lane policy sends an abstention to proof, or to human when that is the top lane. Through it, with larkspur-erp 388125e's `[rules]`, the three arms put 84.6% (facts), 85.1% (text) and 85.6% (another issue's facts) of the issues in the right lane: p = 1.0 for facts against text, 0.79 against shuffled facts.
+- Decision-1.1 stays ahead of the factory's other routers on these issues. From the text alone it scored 78.1%, against 65.2% for the keyword rule and 58.2% for the local router acting at 0.70.
+
+Limits of that study:
+
+- The labels are model judgments with moderate agreement: 74.0% on the lane, Cohen's kappa 0.51. Against either labeller's lanes alone, the effect of the facts changes sign.
+- p = 0.041 rests on one pair: 14 to 6 would give p = 0.115.
+- Only proof and test are scored. The labels have no human lane, and work_type is not scored.
+- These public issues and their fixes may be in the models' training data.
+- It covers one deployment, one day, and 2026 issues against a v16.61.0 ontology.
+
+### Cost of the facts
+
+Over all 300 issues of the second study, the requests with facts used 787,777 input tokens and the text-only requests 344,658: 2.3 times as many. On the 250 written items the ratio was 2.6 (467,006 against 180,196). Source: the `usage` counts of the first answered reply per request in each study's `replies.jsonl`.
+
+### Links in issue text
+
+The second study routed each issue with its image tags and GitHub attachment links removed. In the raw text, screenshot URLs (`github.com/user-attachments/assets/...`) gave User facts to 200 of the 300 issues and Asset facts to 137, because the concept matcher read "user" and "assets" in them (`experiments/decision-eval/real/RESULTS.md`, "What was run"). The matcher now strips links before it matches: an http or https URL, and the target of a markdown link or image. So the agents' briefs and impact lists no longer name a concept from a link either.
 
 ## The typed-fact rule
 

@@ -14,6 +14,14 @@ This page lists designs that ontofactory used before, what replaced them and why
 | 2026-11-28 | f707890 | The hash-chained factory log |
 | 2026-11-26 | fec0d42 | First build |
 
+## Facts in Decision-1.1's state
+
+From a634968 until rule version 8, Decision-1.1 decided the lane from a JSON state of code-graph and ontology facts. The state held the issue and one fact for each DocType the issue named: its DocEvent handlers and their confirmed calls, its Currency and Percent fields, the roles that may read, write or submit it, and up to 10 contracts on the handlers. `state.routing_hits` picked the DocTypes. Route lines recorded the hits as `concepts` and the digest of the ontology built at the route base as `ontology_sha256`, and from 0618645 the facts' DocTypes as `state_facts`. Over 8,000 characters, the state lost the end of the body down to 2,000 characters, then fact entries, then whole facts.
+
+Two preregistered evaluations on 2026-12-02 compared that state with the issue text alone. On 208 written Larkspur items both scored 97.1% (p = 1.0). On 201 real frappe/erpnext issues the facts scored 83.1% against 78.1% for the text, but another issue's facts also scored 83.1%, and through the lane policy the three arms scored 84.6%, 85.1% and 85.6%. There the facts cost 2.3 times the input tokens. The user decided "Drop the facts". Rule version 8 sends Decision-1.1 the text-only request those evaluations measured, builds no ontology for routing and records no concepts. [EVIDENCE.md](EVIDENCE.md#decision-11) has the figures and the limits of both tests.
+
+The same change stopped links from matching concepts. In the real issues' raw text, GitHub attachment links had given User facts to 200 of the 300 issues and Asset facts to 137. Briefs and impact lists use the same matcher, so links could put those DocTypes there too.
+
 ## The typed-fact rule
 
 From 8264a62 until its retirement, the live lane was the strictest of three parts: the keyword rule, the router and the typed-fact rule. The typed-fact rule said proof when a Role node, or a Field node of fieldtype Currency or Percent, was among the issue's concept hits in the ontology built at the route base. It only raised a lane. It had no `[rules]` mode, and backend `rule` never read it. Route lines recorded `typed_fact_lane` and `typed_fact_hits`.
@@ -30,7 +38,7 @@ Replay answers only the lines that the ontofactory commit given as `--at` wrote.
 
 ## Concept matching for routing
 
-Replay-1 and rule versions 2 to 4 took the top 10 concept hits of `concepts_for_text`, with no score floor. Rule version 5 (a634968) counted a name when every word of it appeared anywhere in the text. That matched names from words spread over a text: "delivery addresses", "sales invoice" and "Warehouse users" named Delivery User and Sales User. Rule version 6 (0618645) counts a name only when the text says it whole, in order and side by side for a multi-word DocType or Role. A fixed score floor was rejected, because a score falls as its text grows. [EVIDENCE.md](EVIDENCE.md#routing-hits-and-the-routing-state) has the figures.
+Replay-1 and rule versions 2 to 4 took the top 10 concept hits of `concepts_for_text`, with no score floor. Rule version 5 (a634968) counted a name when every word of it appeared anywhere in the text. That matched names from words spread over a text: "delivery addresses", "sales invoice" and "Warehouse users" named Delivery User and Sales User. Rule version 6 (0618645) counted a name only when the text said it whole, in order and side by side for a multi-word DocType or Role. A fixed score floor was rejected, because a score falls as its text grows. [EVIDENCE.md](EVIDENCE.md#routing-hits-and-the-facts-state) has the figures. Rule version 8 took concept matching out of routing.
 
 ## Decision-1.1 before it decided the lane
 

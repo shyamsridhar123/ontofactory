@@ -5,11 +5,10 @@ import os
 
 import pytest
 
-from ontofactory.ontology import Ontology, concepts_for_text
 from ontofactory.router import features, local, policy
 from ontofactory.router.contract import Thresholds
 from ontofactory.router.md1 import ENV_API_KEY, ENV_DEPLOYMENT, ENV_ENDPOINT, ENV_TIMEOUT, Md1Error
-from ontofactory.router.state import canonical, routing_hits, routing_state
+from ontofactory.router.state import canonical, routing_state
 
 # issue texts by the lane the keyword rule gives them (policy.keyword_lane)
 ITEM = {"id": "WI-7", "title": "Footer link points to the old wiki",
@@ -18,24 +17,6 @@ MONEY = {**ITEM, "title": "Typo in the Price label", "body": "The order form say
 QUESTION = {**ITEM, "title": "Who approved order SO-7?", "body": "Finance asks who approved it."}  # human
 SALES = {"id": "WI-8", "title": "Approval before big discounts on sales invoices",  # proof, and names Sales Invoice
          "body": "The Accounts Manager approves anything above 10%.", "labels": ["finance", "lane:test"]}
-
-
-def ledger() -> Ontology:
-    """A Sales Invoice with a Currency, a Percent and a Data field, a role that may read it and one with no
-    permission on it. concepts_for_text over it gives the hits the runner passes to route."""
-    onto = Ontology()
-    onto.add_node("DocType:Sales Invoice")
-    for name, fieldtype in (("grand_total", "Currency"), ("discount_percentage", "Percent"), ("remarks", "Data")):
-        onto.add_node(f"Field:Sales Invoice.{name}", props={"doctype": "Sales Invoice", "fieldname": name,
-                                                             "fieldtype": fieldtype})
-        onto.add_edge("DocType:Sales Invoice", "hasField", f"Field:Sales Invoice.{name}")
-    onto.add_node("Role:Accounts Manager")
-    onto.add_edge("Role:Accounts Manager", "canRead", "DocType:Sales Invoice")
-    onto.add_node("Role:Auditor")
-    return onto
-
-
-LEDGER = ledger()
 
 
 @pytest.fixture(autouse=True)
@@ -87,50 +68,36 @@ def answering(backend, p):
     return {"client": FakeClient(p), "model": StubModel(probs())} if backend == "md1" else {"model": StubModel(p)}
 
 
-def test_the_router_reads_the_text_only_whatever_hits_are_passed():
-    """Live concepts did not beat placebo concepts in replay-1, so the local model reads the issue text alone
-    (gates/MISSION.md, phase 2). The hits reach the route line and nothing else."""
-    stub = StubModel(probs())
-    hits = [("DocType:Sales Invoice", 0.7), *concepts_for_text(LEDGER, "Accounts Manager")]
-    d = policy.route(ITEM, hits, backend="local", model=stub, onto=LEDGER)
-    assert (d.lane, d.work_type, d.load_graph, d.abstained, d.lane_source) == ("proof", "bug", True, False, "router")
-    assert d.work_item_id == "WI-7" and d.backend == "local" and "md" not in d.provenance
-    assert stub.calls[0][1] == []
-    assert d.provenance["concepts"] == [["DocType:Sales Invoice", 0.7], list(hits[1])]
+def test_decision_routes_on_the_issue_text_alone():
+    """Microsoft Decision-1.1 decides from the issue text alone. route takes no routing hits and no ontology: the
+    client gets routing_state(work_item), the request both preregistered evaluations measured as their text-only arm,
+    and the decision records no concepts. Under backend local the local model reads the work item alone too. In those
+    evaluations the code-graph and ontology facts gained nothing that could be credited to them (docs/EVIDENCE.md,
+    "Decision-1.1"). The route's own lane: label is no input."""
+    client, stub = FakeClient(DOWN), StubModel(probs())
+    d = policy.route(SALES, backend="md1", client=client, model=stub)
+    state = routing_state({**SALES, "labels": ["finance"]})
+    assert client.states == [state] and stub.calls == []
+    assert state == {"item": {"id": "WI-8", "title": SALES["title"], "body": SALES["body"], "labels": ["finance"]},
+                     "facts": []}
+    p = d.provenance
+    assert p["state_sha256"] == hashlib.sha256(canonical(state).encode("utf-8")).hexdigest()
+    assert "concepts" not in p and "state_facts" not in p and p["rule_version"] == 8
+
+    d = policy.route(ITEM, backend="local", model=stub)
+    assert stub.calls == [(ITEM, [])] and "concepts" not in d.provenance and "md" not in d.provenance
+    with pytest.raises(TypeError):
+        policy.route(ITEM, [("DocType:Sales Invoice", 0.7)], backend="local", model=stub)
+    with pytest.raises(TypeError):
+        policy.route(ITEM, backend="md1", client=FakeClient(DOWN), model=stub, onto=None)
 
 
 @pytest.mark.parametrize("backend", ["local", "md1"])
-@pytest.mark.parametrize("text", ["Accounts Manager", "grand total", "discount percentage"],
-                         ids=["role", "currency", "percent"])
-@pytest.mark.parametrize("item, p, modes, lane, source", [
-    (ITEM, probs(lane="test", money=0.05), {}, "test", "keyword"),
-    (ITEM, probs(lane="proof", money=0.95), {"router-escalation": "shadow"}, "test", "keyword"),
-    (MONEY, probs(lane="test", money=0.05), {"router-downgrade": "block"}, "test", "router"),
-], ids=["tie", "escalation-shadow", "downgrade-block"])
-def test_no_lane_is_set_by_the_typed_fact_rule(item, p, modes, lane, source, text, backend):
-    """The typed-fact rule said proof when a Role, or a Field of fieldtype Currency or Percent, was among the routing
-    hits, and it raised each of these lanes to proof. It was retired at rule version 7: at larkspur-erp 7d9cb27 it
-    said proof on 3 of replay-1's 60 held-out rows, all proof by the keyword rule already, caught none of the 4
-    labelled-proof rows the keyword rule misses, and every typed hit on the 64 texts was in Decision-1.1's state. Such
-    a hit now leaves the lane and lane_source the keyword rule and the router give, under the local model and under
-    Decision-1.1, and the decision has no typed-fact reason or provenance key."""
-    hits = concepts_for_text(LEDGER, text)
-    d = policy.route(item, hits, backend, modes=modes, onto=LEDGER, **answering(backend, p))
-    assert hits and d.provenance["answered_by"]["lane"] == backend
-    assert (d.lane, d.lane_source) == (lane, source)
-    assert not any("typed-fact" in r for r in d.reasons)
-    assert not [key for key in d.provenance if key.startswith("typed_fact")]
-
-
-@pytest.mark.parametrize("backend", ["local", "md1"])
-@pytest.mark.parametrize("text", ["", "Accounts Manager", "grand total", "discount percentage"],
-                         ids=["no-hit", "role", "currency", "percent"])
-def test_an_abstention_to_proof_always_gets_card_d0(text, backend):
+def test_an_abstention_to_proof_always_gets_card_d0(backend):
     """An undecided lane abstains to proof, where plan adds card D0 and a person's no moves the item to test. The
-    runner adds D0 to an item whose route says lane_source abstention (Runner._abstained), and with the typed-fact rule
-    retired no hit holds the item in proof past that no: the decision is an abstention whatever the hits."""
+    runner adds D0 to an item whose route says lane_source abstention (Runner._abstained), whichever router answered."""
     p = probs(lane="test", lane_p=0.6, money=0.05)
-    d = policy.route(ITEM, concepts_for_text(LEDGER, text), backend, onto=LEDGER, **answering(backend, p))
+    d = policy.route(ITEM, backend=backend, **answering(backend, p))
     assert (d.lane, d.abstained, d.lane_source, d.router_lane) == ("proof", True, "abstention", "proof")
     assert "lane undecided; abstain to proof with decision card D0" in d.reasons
     assert not any(r.startswith("no card D0") for r in d.reasons)
@@ -258,14 +225,12 @@ def test_reasons_describe_every_answer():
 
 
 def test_route_records_what_replay_needs_to_recompute_the_decision():
-    """The factory log's route line carries this: the labels the model read and the concept hits route got, the
-    thresholds, the feature and policy versions, a digest of the question wording, the training data digest and
-    which backend answered each question."""
+    """The factory log's route line carries this: the labels the model read, the thresholds, the feature and policy
+    versions, a digest of the question wording, the training data digest and which backend answered each question."""
     item = {**ITEM, "labels": ["bug", "lane:proof", "Type:bug"]}
-    d = policy.route(item, [("DocType:Sales Invoice", 0.7)], backend="local", model=StubModel(probs()),
-                     thresholds=Thresholds(0.75, 0.85, 0.15))
+    d = policy.route(item, backend="local", model=StubModel(probs()), thresholds=Thresholds(0.75, 0.85, 0.15))
     p = d.provenance
-    assert (p["labels"], p["concepts"]) == (["bug"], [["DocType:Sales Invoice", 0.7]])
+    assert p["labels"] == ["bug"] and "concepts" not in p
     assert p["thresholds"] == {"choice": 0.75, "yes": 0.85, "no": 0.15}
     assert (p["feature_version"], p["rule_version"]) == (features.FEATURE_VERSION, policy.RULE_VERSION)
     wording = json.dumps([dataclasses.asdict(q) for q in policy.QUESTIONS], sort_keys=True)
@@ -280,18 +245,15 @@ DOWN = {"work_type": spread("feature", 0.9, policy.LABEL_SETS["work_type"]),  # 
 
 
 def test_decision_answers_set_the_lane_and_the_local_model_fills_gaps(monkeypatch):
-    """Decision-1.1 decides from routing_state: the item and the code-graph and ontology facts of the DocTypes the
-    routing hits name, sent as a JSON object. Each question it answers usably is decided from its probabilities with
-    the thresholds, and the [rules] modes govern its lane as they govern the local model's: with router-downgrade in
-    block mode its test stands below the keyword rule's proof, and with the default modes the keyword rule's proof
-    stands. The local model answers only what Decision-1.1 leaves unusable, with a reason line saying so. The
-    provenance keeps the reply, the state's digest, its DocTypes and what trimming cut."""
-    hits = routing_hits(LEDGER, f"{SALES['title']}\n\n{SALES['body']}")
-    state = routing_state({**SALES, "labels": ["finance"]}, LEDGER)  # route's own lane: label is no input
-    assert [f["doctype"] for f in state["facts"]] == ["Sales Invoice"]
+    """Decision-1.1 decides from routing_state, the issue text sent as a JSON object. Each question it answers usably
+    is decided from its probabilities with the thresholds, and the [rules] modes govern its lane as they govern the
+    local model's: with router-downgrade in block mode its test stands below the keyword rule's proof, and with the
+    default modes the keyword rule's proof stands. The local model answers only what Decision-1.1 leaves unusable,
+    with a reason line saying so. The provenance keeps the reply, the state's digest and what trimming cut."""
+    state = routing_state({**SALES, "labels": ["finance"]})  # route's own lane: label is no input
     assert policy.keyword_lane(SALES["title"], SALES["body"]) == "proof"
     stub, client = StubModel(probs()), FakeClient(DOWN)
-    d = policy.route(SALES, hits, "md1", client=client, onto=LEDGER, model=stub, modes={"router-downgrade": "block"})
+    d = policy.route(SALES, backend="md1", client=client, model=stub, modes={"router-downgrade": "block"})
     assert (d.lane, d.lane_source, d.router_lane, d.keyword_lane, d.work_type) == (
         "test", "router", "test", "proof", "feature")
     assert client.states == [state] and stub.calls == []
@@ -299,21 +261,21 @@ def test_decision_answers_set_the_lane_and_the_local_model_fills_gaps(monkeypatc
     assert p["answered_by"] == dict.fromkeys(policy.LABEL_SETS, "md1") and d.backend == "md1"
     assert p["md"] == {"answers": DOWN, "confidence": {}, "model": "microsoft-decision-1.1", "error": None}
     assert p["state_sha256"] == hashlib.sha256(canonical(state).encode("utf-8")).hexdigest()
-    assert (p["state_facts"], p["state_trimmed"]) == (["Sales Invoice"], {})
+    assert p["state_trimmed"] == {}
     assert "lane: test (top test p=0.90, md1)" in d.reasons and json.loads(json.dumps(p)) == p
 
-    d = policy.route(SALES, hits, "md1", client=FakeClient(DOWN), onto=LEDGER, model=stub)
+    d = policy.route(SALES, backend="md1", client=FakeClient(DOWN), model=stub)
     assert (d.lane, d.lane_source, d.router_lane) == ("proof", "keyword", "test")  # router-downgrade in shadow
 
     gap = FakeClient({name: answer for name, answer in DOWN.items() if name != "lane"})
     stub = StubModel(probs(lane="test", money=0.05))
-    d = policy.route(SALES, hits, "md1", client=gap, onto=LEDGER, model=stub, modes={"router-downgrade": "block"})
+    d = policy.route(SALES, backend="md1", client=gap, model=stub, modes={"router-downgrade": "block"})
     assert d.provenance["answered_by"] == {"work_type": "md1", "lane": "local", "touches_money_or_access": "md1"}
     assert "lane: Decision-1.1 gave no usable answer, so the local model answered it" in d.reasons
     assert (d.lane, d.lane_source, len(stub.calls)) == ("test", "router", 1)
 
     monkeypatch.setattr(policy.Md1Client, "from_env", classmethod(lambda cls, env=None, **kw: FakeClient(DOWN)))
-    d = policy.route(SALES, hits, "auto", onto=LEDGER, model=stub, modes={"router-downgrade": "block"})
+    d = policy.route(SALES, backend="auto", model=stub, modes={"router-downgrade": "block"})
     assert (d.lane, d.provenance["answered_by"]["lane"]) == ("test", "md1")  # auto with an endpoint decides too
 
 
@@ -325,10 +287,9 @@ def test_a_failed_decision_call_stops_the_route(monkeypatch):
     (md1.py)."""
     stub, failed = StubModel(probs()), FakeClient({}, error="HTTPError 403 PermissionDenied")
     with pytest.raises(Md1Error, match="HTTPError 403 PermissionDenied"):
-        policy.route(SALES, routing_hits(LEDGER, SALES["title"]), "md1", client=failed, onto=LEDGER, model=stub)
+        policy.route(SALES, backend="md1", client=failed, model=stub)
     with pytest.raises(Md1Error, match="no usable answer"):
-        policy.route(SALES, routing_hits(LEDGER, SALES["title"]), "md1", client=FakeClient({}), onto=LEDGER,
-                     model=stub)
+        policy.route(SALES, backend="md1", client=FakeClient({}), model=stub)
     monkeypatch.setattr(policy.Md1Client, "from_env", classmethod(lambda cls, env=None, **kw: FakeClient(
         {}, error="URLError")))
     with pytest.raises(Md1Error, match="URLError"):

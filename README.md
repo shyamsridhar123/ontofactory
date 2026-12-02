@@ -1,6 +1,6 @@
 # ontofactory
 
-ontofactory is a software factory. It takes a GitHub issue through twelve stages, from intake to a merged, deployed and smoke-tested change. AI agents write the plan, the code and the fixes. Microsoft Decision-1.1 picks the lane for each issue from code-graph and ontology facts. The lane decides how much proof a change needs: tests only, a formal spec with Proof-Driven Development, or a person. Every decision goes into a hash-chained log that `ontofactory replay` can recompute.
+ontofactory is a software factory. It takes a GitHub issue through twelve stages, from intake to a merged, deployed and smoke-tested change. AI agents write the plan, the code and the fixes. Microsoft Decision-1.1 picks the lane for each issue from the issue text. The lane decides how much proof a change needs: tests only, a formal spec with Proof-Driven Development, or a person. The code graph and the ontology feed the agents' briefs and impact lists and the check rules that end verify. Every decision goes into a hash-chained log that `ontofactory replay` can recompute.
 
 The test bed is [larkspur-erp](https://github.com/shyamsridhar123/larkspur-erp), an ERPNext v16.61.0 sandbox for the fictitious Larkspur Field Supply Co.
 
@@ -34,7 +34,7 @@ A human-lane item stops after route. An incident starts with an extra stage, obs
 
 ### Routing
 
-Route runs once per item, at the commit where `factory/<item-id>` starts. It uses the `[router]` settings and `[rules]` modes of that commit, and the ontology built there. It asks three questions:
+Route runs once per item, at the commit where `factory/<item-id>` starts. It uses the `[router]` settings and `[rules]` modes of that commit and the issue text. It reads no code graph and no ontology. It asks three questions:
 
 | Question | Answers |
 | --- | --- |
@@ -42,18 +42,14 @@ Route runs once per item, at the commit where `factory/<item-id>` starts. It use
 | `lane` | proof (money, approvals, pricing or permissions logic), test (an ordinary change), human (a person must decide first) |
 | `touches_money_or_access` | yes or no |
 
-With backend `md1`, or `auto` while `ONTOFACTORY_DECISION_ENDPOINT` is set, Microsoft Decision-1.1 answers the questions. It reads a JSON state that `router/state.py` builds:
+With backend `md1`, or `auto` while `ONTOFACTORY_DECISION_ENDPOINT` is set, Microsoft Decision-1.1 answers the questions. It reads a JSON state that `router/state.py` builds from the issue alone: its id, title, body and labels. The state is at most 8,000 characters. When it is longer, the end of the body goes, and the state counts the characters that went under `trimmed`.
 
-- the issue: id, title, body and labels;
-- one fact for each DocType that the issue names by its whole name, with:
-  - its DocEvent handlers and their calls in the code graph;
-  - its Currency and Percent fields;
-  - the roles that may read, write or submit it;
-  - up to 10 contracts on the handlers.
+Decision-1.1 reads the issue text alone. Two preregistered evaluations compared its lanes with and without code-graph and ontology facts in its state:
 
-A DocType with no handler, no money field and no role that the text names gets no fact. The routing hits set no lane themselves: they only pick the DocTypes for the state.
+- On 208 written Larkspur items, it acted on the agreed lane for 97.1% of them with the facts and for 97.1% with the text alone (p = 1.0).
+- On 201 real frappe/erpnext issues, labelled from the changes that fixed them, the facts scored 83.1% against 78.1% for the text alone. Another issue's facts also scored 83.1%, so the gain cannot be credited to what the facts say. Through the lane policy below, the three arms scored 84.6% (facts), 85.1% (text) and 85.6% (another issue's facts). The facts cost 2.3 times the input tokens.
 
-The state is at most 8,000 characters. When it is longer, the end of the issue body goes first, then facts, in a fixed order, and the state counts what went under `trimmed`.
+Both tests have limits. The first used model-written items, and the second used model-made labels with moderate agreement. Each ran on one Decision-1.1 deployment on one day. [docs/EVIDENCE.md](docs/EVIDENCE.md#decision-11) gives the limits in full.
 
 `router/policy.py` turns the answers into a lane:
 
@@ -63,13 +59,15 @@ The state is at most 8,000 characters. When it is longer, the end of the issue b
 4. The keyword rule is the floor: human for a title phrased as a question, proof when its money or access words match, test otherwise. The live lane is the stricter of the keyword lane and the router's lane, in the order test, proof, human.
 5. `[rules]` modes decide when the router's lane acts. With the defaults, the router can raise the lane above the keyword lane but cannot lower it. A router lane below the keyword lane is a router downgrade. It is logged in shadow, and it acts only when `router-downgrade` is `block`.
 
-The route line records which part set the lane, as `lane_source`: keyword, router or abstention. It also records the rule version, 7. Rule version 7 retired the typed-fact rule, which raised a lane to proof on role and money concept hits; [docs/HISTORY.md](docs/HISTORY.md#the-typed-fact-rule) says why.
+The route line records which part set the lane, as `lane_source`: keyword, router or abstention. It also records the rule version, 8. Rule version 8 took the code-graph and ontology facts out of Decision-1.1's state, and rule version 7 retired the typed-fact rule, which raised a lane to proof on role and money concept hits. [docs/HISTORY.md](docs/HISTORY.md) says why.
 
 A failed call stops the route. When the reply names an error, or answers no question usably, route fails and no other model sets the lane. When Decision-1.1 leaves one question unusable, the local model answers that question, and a reason line says so. Backend `md1` without an endpoint is a configuration error.
 
-Two backends need no service. Backend `local` is a multinomial logistic regression over word n-grams of the issue text, trained on `router/data/routing_train.jsonl`. Backend `rule` is the keyword rule alone, with no model and no ontology build. It is the lean factory's router.
+Two backends need no service. Backend `local` is a multinomial logistic regression over word n-grams of the issue text, trained on `router/data/routing_train.jsonl`. Backend `rule` is the keyword rule alone, with no model. It is the lean factory's router.
 
 The router ignores `lane:` and `type:` labels on the issue, because route posts its own answers there.
+
+The code graph and the ontology are not part of routing. They feed the ontology brief and the impact list that agents get, and the `ontofactory check` rules that end verify.
 
 ### Proof lane and test lane
 
@@ -297,7 +295,7 @@ ontofactory ontology build --repo ../larkspur-erp
 
 ### brief
 
-`brief` prints the ontology brief an agent prompt gets for a text, at most `--max-tokens` (default 400, estimated as characters / 4).
+`brief` prints the ontology brief an agent prompt gets for a text, at most `--max-tokens` (default 400, estimated as characters / 4). A link in the text names no concept: an http or https URL, or the target of a markdown link or image.
 
 ```bash
 ontofactory brief --repo ../larkspur-erp "Sales orders with big discounts need a manager to approve them"
@@ -305,7 +303,7 @@ ontofactory brief --repo ../larkspur-erp "Sales orders with big discounts need a
 
 ### route
 
-`route` routes an issue text as the factory would. It prints the lane, the part of the lane policy that set it, the work type, each answer's probabilities, the concepts the text names and the reasons. `--json` prints the full decision. `--backend` overrides `[router] backend`. `--ontology FILE` uses a saved ontology in place of `.ontofactory/ontology.json`; give it the ontology built at the route base to route as the factory does.
+`route` routes an issue text as the factory would, from the text alone. It prints the lane, the part of the lane policy that set it, the work type, each answer's probabilities and the reasons. `--json` prints the full decision. `--backend` overrides `[router] backend`.
 
 ```bash
 ontofactory route --repo ../larkspur-erp "Approval before big discounts go out on Sales Orders" --body "Above 10% needs a Sales Manager"
