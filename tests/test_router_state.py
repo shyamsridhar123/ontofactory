@@ -150,6 +150,27 @@ def ids(hits):
     return [h[0] for h in hits]
 
 
+def test_the_live_route_path_records_routing_hits_and_no_catch_all_role():
+    """The runner's router, which route_at and replay also route with, records the routing hits as a route line's
+    concepts: never one of Frappe's catch-all roles, so a route line cannot show Role:All for "all three teams". This
+    guards what the frozen decision routing gate's check 3 read through typed_fact_hits until the rule was retired."""
+    from dataclasses import replace
+
+    from ontofactory.config import Config
+    from ontofactory.lifecycle.model import WorkItem
+    from ontofactory.lifecycle.runner import _default_router
+
+    onto = shop()
+    config = Config()
+    config = replace(config, router=replace(config.router, backend="local"))
+    wi = WorkItem("GEN-1", "All desk users and the Sales Manager see the customer on sales orders",
+                  "Guests and each Employee do not.", [])
+    decision = _default_router(config)(wi, onto)
+    recorded = [c if isinstance(c, str) else c[0] for c in decision.provenance["concepts"]]
+    assert not set(recorded) & set(GENERIC_ROLES)
+    assert recorded == ids(routing_hits(onto, wi.text)) and recorded
+
+
 def test_routing_hits_need_each_name_said_whole():
     """Every word of a hit's name is in the text, and for a multi-word DocType or Role in the order of the name and
     side by side, so "Sales" in a signature and "order" as a verb name no Sales Order. A Field counts only on a DocType
