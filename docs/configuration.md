@@ -1,0 +1,108 @@
+# Configuration
+
+Each target repository has `.ontofactory/config.toml`. Every key has a default. An unknown section or key is an error. The Larkspur sandbox uses:
+
+```toml
+[project]
+app_package = "larkspur"
+github = "shyamsridhar123/larkspur-erp"
+default_branch = "main"
+protected_paths = ["sandbox/", "tests/smoke/run.py", "tests/smoke/observe.py"]
+
+[ontology]
+doctype_sources = ["larkspur", ".ontofactory/upstream/erpnext", ".ontofactory/upstream/frappe-core"]
+modules = ["Selling", "Stock", "Setup", "Accounts", "Core", "Larkspur"]
+code_paths = ["larkspur"]
+graph_paths = ["larkspur"]
+
+[engine]
+command = "../ontofactory/.tools/claude/2.1.295/claude.exe"
+model = "claude-opus-5"
+max_turns = 60
+
+[router]
+backend = "md1"
+
+[rules]
+router-downgrade = "block"
+
+[tests]
+command = "bash sandbox/test-app.sh"
+trusted_command = "bash sandbox/test-app.sh --module {module} --test {name}"
+reset_command = "bash sandbox/test-app.sh --drop"
+
+[deploy]
+command = "bash sandbox/deploy.sh"
+
+[smoke]
+command = "python tests/smoke/run.py"
+
+[approval]
+approver = "sandbox-operator (simulated Larkspur approver)"
+card_approvers = ["sandbox-operator"]
+
+[tools]
+graphify = "../ontofactory/.tools/graphify/Scripts/graphify.exe"
+crosshair = "../ontofactory/.tools/verify/Scripts/crosshair.exe"
+```
+
+| Section | Key | Default | Meaning |
+| --- | --- | --- | --- |
+| `[project]` | `name` | the folder name | The project name in the approval comment, and in `lifecycle.json` when `github` is empty |
+| | `github` | empty | `owner/repo` |
+| | `app_package` | empty | The app under change, such as `larkspur` |
+| | `default_branch` | `main` | The branch items start from and merge into |
+| | `protected_paths` | empty | Paths implement and fix may not change; a trailing `/` names a folder |
+| `[ontology]` | `doctype_sources` | empty | Folders with `*/doctype/<name>/<name>.json` |
+| | `modules` | empty (all) | Frappe modules to keep |
+| | `code_paths` | empty | Source folders the ontology build reads for handlers, controllers, custom fields and spec targets |
+| | `graph_paths` | empty | Source folders for the code graph |
+| | `money_fields` | empty | `"DocType.fieldname"` of fields R-MONEY treats as money besides Currency and Percent fields |
+| `[router]` | `backend` | `auto` | `auto`, `md1`, `local` or `rule` |
+| | `act_threshold` | 0.70 | A choice question is decided at this top probability |
+| | `noul_yes`, `noul_no` | 0.80, 0.20 | A yes or no question is decided at or beyond these |
+| `[pdd]` | `specs_dir` | `specs` | Where item specs live |
+| | `max_fix_attempts` | 3 | Fix-agent attempts per verify |
+| `[tests]` | `command` | this interpreter's pytest | The repository tests, which verify runs in both lanes |
+| | `trusted_command` | this interpreter's pytest | One trusted-boundary test: `{test}` is its id, `{module}` the dotted module of its file and `{name}` its last `::` part |
+| | `reset_command` | empty | Runs before and after a test run at the base, so the base gets a fresh test environment |
+| `[engine]` | `command` | `claude` | The pinned Claude Code binary |
+| | `model` | empty | The Foundry deployment; the engine needs it |
+| | `max_turns` | 60 | Turns per agent call |
+| `[deploy]` | `command` | empty (skipped) | The deploy command |
+| `[smoke]` | `command` | empty (skipped) | The smoke command |
+| `[approval]` | `approver` | empty (a person approves) | A simulated approver for a sandbox |
+| | `card_approvers` | empty (any name) | Names an `Approved by:` line must start with |
+| `[tools]` | `graphify`, `crosshair` | empty | Tool paths; a relative path is relative to the repository root, a bare name is looked up on PATH |
+
+With `trusted_command` set, verify refuses a run at the base until `reset_command` is set too. Otherwise the base would reuse the test site that the head's run migrated.
+
+## Rules
+
+`[rules]` gives one of three modes to each of the 11 rule ids. `block` acts on the rule. `shadow` only logs it. `off` drops it and writes no line.
+
+| Rule | Default | In `block` mode |
+| --- | --- | --- |
+| `router-escalation` | block | A router lane above the keyword lane sets the lane |
+| `strictest-path-abstention` | block | A router abstention above the keyword lane sets the lane |
+| `router-downgrade` | shadow | A router lane below the keyword lane sets the lane |
+| `brief-impact` | block | Agents get the ontology brief and the impact text; in `shadow` or `off` they get neither |
+| `B1`, `B2`, `B3`, `R-COPY`, `R-MONEY`, `R-ACCESS`, `R-GUARD` | shadow | A rule that fires fails verify, and the fix agent gets its findings until it stops firing or `max_fix_attempts` runs out. No head with a failing `ontofactory/check` status is pushed. |
+
+## Environment variables
+
+| Variable | Needed for |
+| --- | --- |
+| `ANTHROPIC_FOUNDRY_RESOURCE` | The engine: the bare name of the Foundry resource |
+| `ONTOFACTORY_ENGINE_TENANT` | The engine: the tenant az's default account must be in |
+| `ONTOFACTORY_DECISION_ENDPOINT` | Decision-1.1: the https endpoint; with backend `auto` it selects Decision-1.1 |
+| `ONTOFACTORY_DECISION_DEPLOYMENT` | Decision-1.1: the deployment name |
+| `ONTOFACTORY_DECISION_TENANT` | Decision-1.1, optional: the tenant for `az account get-access-token --tenant` |
+| `ONTOFACTORY_DECISION_API_KEY` | Decision-1.1, optional: an `api-key` header in place of an az token |
+| `ONTOFACTORY_DECISION_TIMEOUT` | Decision-1.1, optional: the request timeout in seconds (default 20) |
+
+## Commits and commands
+
+Commit `config.toml` on the default branch before `ontofactory run`. The runner commits what each stage may change and nothing else. Commits leave out the run record and log under `factory-runs/` (`lifecycle.json`, `attempts.jsonl`, `attempts.anchored`, `events/` and the `*.gh.jsonl` call logs), `.ontofactory/ontology.json`, `.ontofactory/cache/`, `.hypothesis/` and `.pytest_cache/`. Other files under `factory-runs/` can be committed, such as Larkspur's `errorlog-baseline.json`.
+
+Deploy, smoke, reset and test commands run without a shell. In the deploy, smoke and reset commands, `{item}` becomes the item id. On Windows a backslash stays a path separator. Put quotes around an argument that holds spaces, such as `"C:\Program Files\Git\bin\bash.exe"`. A bare `bash` can resolve to WSL's `bash.exe`; give the full path to Git Bash if that happens.
