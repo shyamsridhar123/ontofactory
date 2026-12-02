@@ -7,17 +7,16 @@ never consults GitHub or any other remote service.
 
 The runner routes with route_at, the function replay recomputes route lines with: the [router] config and [rules]
 modes of the base's tree, the snapshot read in place, the local model trained in this process over the issue text
-alone, and the routing hits (router/state.routing_hits) the typed-fact rule reads from the ontology built at the base
-(--ontology names another ontology, and an empty one leaves no hit). A route line matches when the lane, its
-lane_source and the router probabilities to 4 decimals are the same, and so are what they rest on: the snapshot's
-digest (compared first, so a changed snapshot is named as the cause), the thresholds and modes of the base's config,
-the training digest, FEATURE_VERSION, the question wording's digest, the rule version, the typed-fact lane and the
-hits that made it proof. A line of backend md, which Microsoft Decision-1.1 answered, is recomputed from the reply it
-records and never by calling the service: the reply must name no error, the snapshot's digest and then the routing
-state rebuilt at its base must have the sha256 the line records, the reply then goes through the same policy, and
-who answered each question must match too. A line of
-backend rule (the lean factory's keyword lane) is recomputed from its issue text alone, and so is
---lean's verdict for any route line, which the typed-fact rule never touches. A router-downgrade line matches when
+alone, and the ontology built at the base (--ontology names another), whose routing hits (router/state.routing_hits)
+the line records and whose facts Decision-1.1 reads. A route line matches when the lane, its lane_source and the
+router probabilities to 4 decimals are the same, and so are what they rest on: the snapshot's digest (compared first,
+so a changed snapshot is named as the cause), the thresholds and modes of the base's config, the training digest,
+FEATURE_VERSION, the question wording's digest and the rule version. A line of backend md, which Microsoft
+Decision-1.1 answered, is recomputed from the reply it records and never by calling the service: the reply must name
+no error, the snapshot's digest and then the routing state rebuilt at its base must have the sha256 the line records,
+the reply then goes through the same policy, and who answered each question must match too. A line of backend rule
+(the lean factory's keyword lane) is recomputed from its issue text alone, and so is --lean's verdict for any route
+line. A router-downgrade line matches when
 the route line before it, recomputed (a line of backend md under the same checks), has a router lane below the
 keyword rule's, the downgrade's verdict, whether it acted (the base's router-downgrade mode) and the same rule
 version. An agent-escalation line matches when the item is in the test lane and the agent line just before it is
@@ -56,8 +55,7 @@ CHECK_RULES = attempts.CHECK_RULES  # `ontofactory check` (lifecycle/check.py)
 UPSTREAM = (".ontofactory", "upstream")  # untracked, so read where it is in --repo, never from git
 SHA = re.compile(r"[0-9a-f]{40}")
 # what a recomputed route line is compared on besides its verdict, lane_source and probabilities
-ROUTE_INPUTS = ("thresholds", "train_sha256", "feature_version", "questions_sha256", "rule_version", "modes",
-                "typed_fact_lane", "typed_fact_hits")
+ROUTE_INPUTS = ("thresholds", "train_sha256", "feature_version", "questions_sha256", "rule_version", "modes")
 
 
 def replay(repo: str | Path, record: str | Path, item: str, at: str, *, lean: bool = False,

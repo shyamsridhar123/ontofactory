@@ -81,8 +81,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--label", action="append", default=[], help="an issue label (repeatable)")
     p.add_argument("--id", default="CLI-1", help="work item id (default: CLI-1)")
     p.add_argument("--backend", choices=("auto", "local", "md1", "rule"), help="default: [router] backend")
-    p.add_argument("--ontology", metavar="FILE", help="a saved ontology whose concept hits the typed-fact rule reads, "
-                                                      "in place of .ontofactory/ontology.json or one built in memory "
+    p.add_argument("--ontology", metavar="FILE", help="a saved ontology to route with, in place of "
+                                                      ".ontofactory/ontology.json or one built in memory "
                                                       "(the factory reads the ontology built at the route base)")
     p.add_argument("--json", action="store_true", help="print the full decision as JSON")
 
@@ -228,7 +228,7 @@ def cmd_route(args, repo: Path, config) -> int:
 
     item = WorkItem(args.id, " ".join(args.title), args.body, list(args.label))
     onto = Ontology.load(args.ontology) if args.ontology else _ontology(repo, config)
-    hits = routing_hits(onto, item.text)  # the typed-fact rule's input; Decision-1.1 reads the facts they name
+    hits = routing_hits(onto, item.text)  # Decision-1.1 reads the facts of the DocTypes they name
     thresholds = Thresholds(config.router.act_threshold, config.router.noul_yes, config.router.noul_no)
     decision = route(item.to_dict(), hits, args.backend or config.router.backend, thresholds=thresholds,
                      modes={rule: config.mode(rule) for rule in ROUTE_MODES}, onto=onto)
@@ -241,7 +241,7 @@ def cmd_route(args, repo: Path, config) -> int:
     for name, answer in decision.answers.items():
         probs = ", ".join(f"{k} {v:.2f}" for k, v in sorted(answer.probabilities.items(), key=lambda kv: -kv[1]))
         print(f"  {name}: {answer.choice or 'undecided'} ({probs})")
-    print("concepts (the typed-fact rule's input; Decision-1.1 reads the facts of the DocTypes they name): "
+    print("concepts (Decision-1.1 reads the facts of the DocTypes they name): "
           + (", ".join(f"{nid} {score:.2f}" for nid, score in hits) or "none matched"))
     print("reasons:")
     for reason in decision.reasons:

@@ -1,6 +1,6 @@
 """ontofactory replay on hand-written logs (gates/MISSION.md, "Commands"): which lines it answers, check lines on an
 empty diff, and records it refuses. Route lines replay in the runner's tests, where the runner writes them, and
-check lines on real diffs in test_check.py; the typed-fact and Decision-1.1 route lines here are written from
+check lines on real diffs in test_check.py; the local and Decision-1.1 route lines here are written from
 route_at, as the runner writes them."""
 
 import json
@@ -197,12 +197,10 @@ def test_a_frozen_check_line_replays_from_the_manifest_and_the_reviewer_reply_it
 AUDITOR = "Rename the Auditor column in the list view\n\nThe list shows Auditor where it should say Reviewer."
 
 
-def test_typed_fact_a_route_line_replays_and_an_empty_ontology_takes_its_lane_away(tmp_path, capsys):
-    """The typed-fact rule joined the lane policy by replay-1's preregistered test (gates/MISSION.md, phase 2): the
-    Auditor role among the concept hits of the ontology built at the base raises the text-only lane, test, to proof.
-    Replay builds that ontology again from git objects, so the line, written from route_at as the runner writes it,
-    matches, and a forged typed-fact hit does not. --ontology with the mission gate's empty ontology leaves no hit,
-    so the verdict falls to test, which is how check 4 credits the ontology layer; --lean ignores the rule."""
+def test_a_local_route_line_replays_and_an_empty_ontology_leaves_its_lane(tmp_path, capsys):
+    """A route line of backend local, written from route_at as the runner writes it, replays to match. The Auditor
+    role among the routing hits of the ontology built at the base sets no lane since the typed-fact rule was retired
+    (rule version 7), so --ontology with the mission gate's empty ontology gives the same test, and so does --lean."""
     from ontofactory.lifecycle.model import route_record
     from ontofactory.lifecycle.replay import Inputs, route_at
 
@@ -215,19 +213,18 @@ def test_typed_fact_a_route_line_replays_and_an_empty_ontology_takes_its_lane_aw
              "issue_sha256": attempts.sha256(AUDITOR), "probabilities": route_record(decision)["probabilities"],
              **decision.provenance}
     assert (route["verdict"], route["lane_source"], route["keyword_lane"], route["router_lane"]) == (
-        "proof", "typed-fact", "test", "test")
-    assert (route["typed_fact_lane"], route["typed_fact_hits"]) == ("proof", ["Role:Auditor"])
-    log = write(tmp_path / "attempts.jsonl", route, {**route, "typed_fact_hits": ["Role:Guest"]})
-    assert replay(repo, log) == 1
-    assert capsys.readouterr().out.splitlines() == [
-        "1 match", "2 MISMATCH typed_fact_hits ['Role:Auditor'] (recorded ['Role:Guest'])"]
+        "test", "keyword", "test", "test")
+    assert [hit[0] for hit in route["concepts"]] == ["Role:Auditor"]
+    log = write(tmp_path / "attempts.jsonl", route)
+    assert replay(repo, log) == 0
+    assert capsys.readouterr().out == "1 match\n"
 
     empty = tmp_path / "ontology.json"
     empty.write_text(json.dumps(EMPTY_ONTOLOGY), encoding="utf-8")
     assert replay(repo, log, "--ontology", str(empty)) == 0
-    assert [line.split()[:2] for line in capsys.readouterr().out.splitlines()] == [["1", "test"], ["2", "test"]]
+    assert capsys.readouterr().out.split()[:2] == ["1", "test"]
     assert replay(repo, log, "--lean") == 0
-    assert capsys.readouterr().out.split() == ["1", "test", "2", "test"]
+    assert capsys.readouterr().out.split() == ["1", "test"]
 
 
 FIELD = "Show the order date on field orders\n\nThe Field Sales Manager wants the date in the list view."

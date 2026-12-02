@@ -170,16 +170,16 @@ def test_route_prints_the_decision_and_the_ontology_concepts(app_repo, capsys):
     assert set(data["route"]) == {"lane", "work_type", "load_graph", "abstained", "backend", "probabilities"}
     assert data["route"]["lane"] in ("proof", "test", "human") and data["route"]["backend"] == "local"
     assert any(hit[0] == "DocType:Field Order" for hit in data["concepts"])
-    assert data["decision"]["provenance"]["concepts"] == data["concepts"]  # the typed-fact rule's input
+    assert data["decision"]["provenance"]["concepts"] == data["concepts"]
 
 
-def test_typed_fact_route_takes_an_ontology_file_to_route_as_the_factory_does(app_repo, tmp_path, capsys):
-    """The factory routes with the concept hits of the ontology it builds at the base, and the Auditor role among them
-    makes the typed-fact rule raise a test-lane text to proof. route finds the hits in the repository's ontology, or in
-    the saved ontology --ontology names, as replay --ontology does; an empty one leaves the keyword rule's test."""
+def test_route_takes_an_ontology_file_to_route_as_the_factory_does(app_repo, tmp_path, capsys):
+    """The factory routes with the routing hits of the ontology it builds at the base. route finds the hits in the
+    repository's ontology, or in the saved ontology --ontology names, as replay --ontology does. The Auditor role among
+    them sets no lane since the typed-fact rule was retired (rule version 7), so both give the keyword rule's test."""
     text = "Rename the Auditor column in the list view"
     code, out, _ = cli(capsys, "route", "--repo", app_repo, text)
-    assert code == 0 and out.splitlines()[0].startswith("CLI-1: lane proof (set by typed-fact)")
+    assert code == 0 and out.splitlines()[0].startswith("CLI-1: lane test (set by keyword)")
     assert "Role:Auditor" in out
     empty = tmp_path / "empty.json"
     empty.write_text(json.dumps({"version": 1, "report": {"dropped": [], "warnings": []}, "nodes": [], "edges": []}),
@@ -187,7 +187,7 @@ def test_typed_fact_route_takes_an_ontology_file_to_route_as_the_factory_does(ap
     code, out, _ = cli(capsys, "route", "--repo", app_repo, "--ontology", empty, "--json", text)
     data = json.loads(out)
     assert code == 0 and data["route"]["lane"] == "test" and data["decision"]["lane_source"] == "keyword"
-    assert data["concepts"] == [] and data["decision"]["provenance"]["typed_fact_lane"] == "test"
+    assert data["concepts"] == []
     assert cli(capsys, "route", "--repo", app_repo, "--ontology", tmp_path / "missing.json", text)[0] == 2
 
 

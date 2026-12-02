@@ -158,9 +158,8 @@ map EXTRACTED -> confirmed, INFERRED -> proposed, AMBIGUOUS -> ambiguous.
 `validate() -> list[str]`, `save(path)`, `load(path)`, `stats() -> dict`, `merge(other)`.
 
 `query.py`: `concepts_for_text(onto, text, whole=False) -> list[(node_id, score)]` (labels, field names,
-synonyms, case and plural folding; each hit is a `Hit` that keeps the node's `fieldtype` for the typed-fact
-rule; `whole=True` keeps the hits whose whole name the text says, as a phrase for a multi-word DocType or Role,
-and a Field only on the DocType the text names best, which the router reads);
+synonyms, case and plural folding; `whole=True` keeps the hits whose whole name the text says, as a phrase for
+a multi-word DocType or Role, and a Field only on the DocType the text names best, which the router reads);
 `impact(onto, symbol_id, depth=3) -> dict` (callers, DocTypes, requirements,
 contracts, tests); `trace(onto, requirement_id) -> dict`.
 
@@ -186,54 +185,33 @@ Thresholds (config, defaults): choice decided when top p >= 0.70; noul yes >= 0.
 else undecided. The router's lane: an undecided `lane` whose top answer is human abstains to
 `human`; any other undecided `lane`, or an undecided `touches_money_or_access`, abstains to `proof`,
 where plan adds card D0 ("Does this change alter money or access logic?") and a person's no at
-decide moves the item to `test` (no D0 when the typed-fact rule says proof too, below);
+decide moves the item to `test`, whatever the routing hits;
 `touches_money_or_access=yes` with `lane=test` escalates to `proof`.
-The live lane is the strictest (test, proof, human) of the router's lane, `policy.keyword_lane`,
-the lean factory's rule, and the typed-fact rule's lane, and `lane_source` names the part that set it:
-`keyword` (ties included, since the lean factory has that lane too), `router`, `abstention` or
-`typed-fact`. `[rules]` turns each part of the router's side on or
-off: a router lane above the keyword rule's acts while `router-escalation` (for an abstention,
-`strictest-path-abstention`) is in block mode, the default; a router lane below it is a router
+The live lane is the stricter (test, proof, human) of the router's lane and `policy.keyword_lane`,
+the lean factory's rule, and `lane_source` names the part that set it: `keyword` (ties included,
+since the lean factory has that lane too), `router` or `abstention`. `[rules]` turns each part of the
+router's side on or off: a router lane above the keyword rule's acts while `router-escalation` (for an
+abstention, `strictest-path-abstention`) is in block mode, the default; a router lane below it is a router
 downgrade, logged in shadow (the default) and acted on only in block mode, which waits for the public
 replay to clear it. A plan_test or implement_test agent's `RESULT: needs proof lane` moves the item to
 proof, and so do R-MONEY and R-ACCESS acting in the test lane.
 
-The typed-fact rule (`policy.typed_fact_hits`, as replay-1 ran it in
-`experiments/replay-1/make_replay_1.py:112-117`) says proof when a Role node, or a Field node of
-fieldtype Currency or Percent, is among the routing hits (`state.routing_hits`, below) of the issue text
-in the ontology built at the route base, and test otherwise. On a lane Decision-1.1 answered it acts only on
-the hits its state does not hold (`state.in_state`: a role with a permission on a DocType of the state, or a
-money field of one, was in front of Decision-1.1); the route line records the hits it held as
-`typed_fact_in_state`, and `typed_fact_lane` and `typed_fact_hits` count only the hits the rule acted on. It
-joined the policy by MISSION's
-preregistered test (phase 2, "Lane policy"): it joins if replay-1 shows it catching labelled-proof rows
-the keyword rule misses while sending under half the labelled test rows to proof. On replay-1's 60
-held-out rows the keyword rule misses 4 of the 21 labelled-proof rows (heldout-008 and heldout-024 go
-to test, heldout-002 and heldout-032 to human); the typed-fact rule sends 2 of those 4, heldout-002
-and heldout-008, to proof, and 7 of the 23 labelled test rows, under half. It raises the lane the rest
-of the policy gives with no hits only when its own lane is strictly stricter, and then `lane_source` is
-`typed-fact`; a tie keeps the source. A tie with an abstention to proof gets no card D0
-(`Runner._abstained`): the live lane is the stricter of the no-hit lane, D0 included, and the typed-fact
-lane, so a no could not lower it, and the route line's reasons say so. It has no `[rules]` mode, and
-backend `rule` never reads it. Its cost on today's policy: against the text-only lane it raises 5 of
-the 60 held-out rows from test to proof, heldout-012, 017, 021, 045 and 055, 3 labelled test and 2
-labelled human, on hits such as the Maintenance User, HR Manager and System Manager roles and the
-Currency field Shipping Rule.shipping_amount. Its gain: the text-only lane sends no labelled proof row
-straight to test, but it keeps heldout-008 and heldout-024 in proof only by abstention, where a no on
-card D0 would move them to test; the rule holds heldout-008 in proof, with no D0 card. That catch rests
-on two Role nodes whose only terms are plain words, Role:All ("all three teams") and Role:Employee ("An
-employee in Facilities"); Role:All is also one of heldout-021's hits ("with all its tasks"). Those
-figures are replay-1's, with the old matcher (the top 10 `concepts_for_text` hits, no floor). With the
-routing hits (rule version 6) the rule says proof on 3 of the 60 rows, against 25 before: heldout-027 and
-054, labelled proof (Sales Manager), and heldout-007, labelled test (Accounts Manager, from "Account
-managers"). The keyword rule already says proof on all three, so with the default modes it moves no lane
-there, and it catches none of the 4 labelled-proof rows the keyword rule misses. Rule version 5, whose hits
-needed every word of a name anywhere in the text, also caught heldout-002 (Delivery User and Sales User, from
-"delivery addresses", "sales invoice" and "Warehouse users"), 014 (System Manager), 019 (Customer Credit
-Limit's credit_limit) and 040 (Accounts User), each from words spread over the text, and 051 (the amount
-field of Payment Ledger Entry, a DocType the text names only in part). On the Larkspur items it says proof for LFS-1 (Sales Manager) and INC-9 (Sales User, which its
-steps name), and test for LFS-2 and LFS-3. The route line
-records the typed-fact lane and the ids of the hits that made it proof (`typed_fact_lane`, `typed_fact_hits`).
+The typed-fact rule is retired (rule version 7). It said proof when a Role node, or a Field node of
+fieldtype Currency or Percent, was among the routing hits (`policy.typed_fact_hits`, as replay-1 ran it in
+`experiments/replay-1/make_replay_1.py:112-117`), and it joined the policy by MISSION's preregistered test
+(phase 2, "Lane policy") on replay-1's figures: with the old matcher (the top 10 `concepts_for_text` hits, no
+floor) it sent 2 of the 4 labelled-proof rows the keyword rule misses, heldout-002 and heldout-008, to proof,
+and 7 of the 23 labelled test rows. Measured again at larkspur-erp 7d9cb27 after ontofactory 0618645, with the
+routing hits, it said proof on 3 of replay-1's 60 held-out rows: heldout-027 and 054, labelled proof (Sales
+Manager), and heldout-007, labelled test (Accounts Manager, from "Account managers"). The keyword rule already
+says proof on all three. It caught none of the 4 labelled-proof rows the keyword rule misses (heldout-002, 008,
+024 and 032), and on all 64 texts (those 60 rows and LFS-1, LFS-2, LFS-3 and INC-9) each of its 5 hits was
+already in Decision-1.1's state, so it never acted on a lane Decision-1.1 answered. Decision-1.1 decides the lane
+from code-graph and ontology facts (`state.routing_state`, below) that carry the money fields and roles the rule
+looked for. With the rule gone, the routing hits set no lane, an abstention that sets the lane to proof always
+gets card D0, and a route line has no `typed_fact_lane`, `typed_fact_hits` or `typed_fact_in_state`;
+`lane_source` `typed-fact` appears only on lines of rule version 6 or earlier, which replay answers from a
+checkout of the commit that wrote them.
 
 Routing hits (`state.routing_hits`) are `concepts_for_text(..., whole=True)` less Frappe's automatic and
 catch-all roles (All, Guest, Desk User, Employee), which a text names for reasons of its own ("all three
@@ -300,7 +278,7 @@ the defaults it can raise the keyword rule's lane but not lower it, and with `ro
 mode it stands both ways. The provenance keeps the reply under `md` (answers with noul criteria keyed true
 and false, each choice answer's confidence, the model the reply names), `state_sha256`, the sha256 of
 the state's canonical JSON, `state_facts` and `state_trimmed`, the DocTypes of its facts and what trimming
-cut, so a route line shows what Decision-1.1 had without a rebuild, and `typed_fact_in_state`. One live call on
+cut, so a route line shows what Decision-1.1 had without a rebuild. One live call on
 LFS-1 at larkspur-erp 7d9cb27 (2026-12-01) answered lane proof
 0.993, touches money or access 0.967 and work type feature 0.973, naming model microsoft-decision-1.1.
 
@@ -392,10 +370,10 @@ its agent lines before it posts their statuses, so a status GitHub refuses costs
 run posts every missing status before its first stage. Route lines carry the issue text as the
 router read it, the probabilities and the router's provenance (training digest, feature and rule
 versions, thresholds, a digest of the question wording, labels, the routing hits of the ontology built
-at the base, the typed-fact lane and the ids of the hits that made it proof, who answered each question,
+at the base, who answered each question,
 the keyword rule's lane and the router's own lane, the `[rules]` modes of the lane policy, and for a line
-of backend `md`, which Decision-1.1 answered, its reply under `md`, `state_sha256`, `state_facts`, `state_trimmed`
-and `typed_fact_in_state`), the sha256 of the ontology built at the
+of backend `md`, which Decision-1.1 answered, its reply under `md`, `state_sha256`, `state_facts` and
+`state_trimmed`), the sha256 of the ontology built at the
 base (none for backend `rule`, which builds nothing) and the directory digest of the untracked
 `.ontofactory/upstream/` snapshot (`upstream_sha256`). A snapshot that holds a link is refused before
 any route line: the digest counts regular files only, and the mission gate's copy of the snapshot fails
@@ -456,7 +434,7 @@ the working tree's. A route line is recomputed with `route_at`, as the runner de
 thresholds and `[rules]` modes of the base's config, and matches when the lane, its `lane_source` and the
 probabilities to 4 decimals agree and so do the snapshot digest (compared first, so a changed snapshot is
 named as the cause), the thresholds, the modes, the training digest, FEATURE_VERSION, the question
-wording's digest, the rule version, the typed-fact lane and the hits that made it proof; a line of
+wording's digest and the rule version; a line of
 backend `md` is recomputed from the Decision-1.1 reply it records, never by calling the service: the
 reply must name no error, the snapshot digest and then the routing state rebuilt at its base must have
 the line's `upstream_sha256` and `state_sha256`, the reply then goes through the same policy, and who
@@ -464,8 +442,9 @@ answered each question must match too, so a line whose reply was changed is a MI
 backend `rule` is recomputed from its issue text alone.
 The ontology digest is recorded, not compared, so a byte difference that changes no
 concept hit (a build warning that names the checkout's path, say) cannot fail a matching decision. Under
-`--ontology` with an empty ontology the typed-fact rule finds no hit, so a route line it set comes back
-with the lane the rest of the policy gives (check 4's credit for the ontology layer). A
+`--ontology` with an empty ontology a line of backend `local` keeps its lane, since no part of the lane
+policy reads the routing hits, and a line of backend `md` whose state held a fact is an ERROR, since the
+state rebuilt from that ontology is not the one its reply answered. A
 router-downgrade line matches when the route line before it, recomputed (a line of backend `md` under the
 same checks, so a downgrade line is never recomputed from a reply that answered another state), has the
 same router lane below the keyword rule's, the same rule version and the same `acted` (block mode in the base's config); an

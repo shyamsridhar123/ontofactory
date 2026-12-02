@@ -75,14 +75,6 @@ def routing_state(work_item: dict, onto) -> dict:
     return _fit(state)
 
 
-def in_state(state: dict, ids) -> list[str]:
-    """The ids (the typed-fact rule's hits) whose Role, or Currency or Percent Field, a fact of the state holds."""
-    held = {f"Role:{r['role']}" for f in state["facts"] for r in f["roles"]}
-    held |= {f"Field:{m['field']}" if "." in m["field"] else f"Field:{f['doctype']}.{m['field']}"
-             for f in state["facts"] for m in f["money_fields"]}
-    return [i for i in ids if i in held]
-
-
 def _fact(onto, doctype: str) -> dict:
     events: dict[str, list[str]] = {}
     for on in onto.inn(doctype, "on"):

@@ -9,12 +9,10 @@ Lanes. A proof-lane item takes the PDD path: plan writes intent, decision cards 
 decide waits until a person answers every card and freezes the spec; verify proves it. A
 test-lane item (an ordinary change) gets a short plan, no cards (decide is skipped), and a
 verify that runs the repository tests and says in the receipt that no proof was attempted.
-The lane is the strictest of the keyword rule, the router and the typed-fact rule (router/policy.py), the
-router's part acting as [rules] says. With [router] backend md1 the router is Microsoft Decision-1.1, deciding from
-the code-graph and ontology facts of the DocTypes the issue names (router/state.py), and the typed-fact rule does not
-act on its lane. When the router abstained to the proof lane and the typed-fact rule says
-test, plan adds card D0, "Does this change alter money or access logic?", and a person's no at decide moves the
-item to the test lane; when the typed-fact rule says proof too, a no could not lower the lane, so there is no D0.
+The lane is the strictest of the keyword rule and the router (router/policy.py), the router's part acting as [rules]
+says. With [router] backend md1 the router is Microsoft Decision-1.1, deciding from the code-graph and ontology facts
+of the DocTypes the issue names (router/state.py). When the router abstained to the proof lane, plan adds card D0,
+"Does this change alter money or access logic?", and a person's no at decide moves the item to the test lane.
 When the plan_test or the implement_test agent answers `RESULT: needs proof lane`, the item moves to the proof
 lane and plans there, and the log keeps the disagreement as an agent-escalation line.
 
@@ -550,15 +548,11 @@ class Runner:
 
     def _abstained(self, item: Item) -> bool:
         """The item is in the proof lane only because the router abstained there: its last lane line is a route line
-        with verdict proof and lane_source abstention (an escalation since then is a lane of its own) whose typed-fact
-        lane is not proof. A typed-fact proof that ties the abstention holds the item in the proof lane whatever card
-        D0 says, so the item gets no D0. For a lane Decision-1.1 answered, that lane counts only the hits its state did
-        not hold (policy.route)."""
+        with verdict proof and lane_source abstention (an escalation since then is a lane of its own)."""
         lines = [r for r in self._lines(item.id)
                  if r["kind"] == "decision" and r["rule"] in ("route", ESCALATION, CHECK_ESCALATION)]
         return (self._lane(item) == "proof" and bool(lines) and lines[-1]["rule"] == "route"
-                and (lines[-1]["verdict"], lines[-1]["lane_source"]) == ("proof", "abstention")
-                and lines[-1].get("typed_fact_lane") != "proof")
+                and (lines[-1]["verdict"], lines[-1]["lane_source"]) == ("proof", "abstention"))
 
     def _decide(self, item: Item) -> tuple[str, str]:
         from ..pdd.intent import parse_cards
@@ -1842,8 +1836,8 @@ def _default_github(config: Config):
 def _default_router(config: Config, client=None):
     """The router with config's [router] thresholds and backend, its [rules] modes for the lane policy, and the
     model trained in this process (policy.fresh_model): the router route lines are decided and replayed with. onto, the
-    ontology route_at built at the base, gives the routing hits (state.routing_hits), which the typed-fact rule reads,
-    and with backend md1 (or auto with an endpoint) the code-graph and ontology facts Decision-1.1 decides from
+    ontology route_at built at the base, gives the routing hits (state.routing_hits) the route line records, and with
+    backend md1 (or auto with an endpoint) the code-graph and ontology facts Decision-1.1 decides from
     (state.routing_state). client stands in for Md1Client: replay passes one that hands back a route line's recorded
     reply. Backend rule trains no model and gets no ontology (route_at builds none), so the lean factory passes no
     hits."""

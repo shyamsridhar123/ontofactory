@@ -86,15 +86,8 @@ def _index(onto: Ontology) -> _Index:
     return index
 
 
-class Hit(tuple):
-    """A concepts_for_text hit, (node id, score), that also keeps the node's props["fieldtype"] (a Field's; None for
-    other nodes): the typed-fact rule (router/policy.py) reads it, since a Field's id does not say it holds money."""
-
-    fieldtype: str | None = None
-
-
 def concepts_for_text(onto: Ontology, text: str, limit: int = 10, *, whole: bool = False) -> list[tuple[str, float]]:
-    """[(node_id, score)] best first, score in (0, 1], each a Hit that keeps the node's fieldtype.
+    """[(node_id, score)] best first, score in (0, 1].
 
     Matches DocType, Field, Role, Requirement and DecisionCard nodes on their label, Field fieldname
     and props["synonyms"], case- and plural-folded, as idf-weighted cosine similarity. When the text
@@ -133,9 +126,7 @@ def concepts_for_text(onto: Ontology, text: str, limit: int = 10, *, whole: bool
         if whole and (nid not in whole_hit or owner and owner not in best_named):
             continue
         if round(value, 4) > 0:
-            hit = Hit((nid, round(value, 4)))
-            hit.fieldtype = onto.nodes[nid]["props"].get("fieldtype")
-            hits.append(hit)
+            hits.append((nid, round(value, 4)))
     hits.sort(key=lambda h: (-h[1], h[0]))
     return hits[:max(0, limit)]
 

@@ -4,8 +4,7 @@ ontology facts Decision-1.1 decides the lane from."""
 import json
 
 from ontofactory.ontology import Ontology, concepts_for_text
-from ontofactory.router.state import (BODY_KEEP, GENERIC_ROLES, STATE_MAX_CHARS, canonical, in_state, routing_hits,
-                                      routing_state)
+from ontofactory.router.state import BODY_KEEP, GENERIC_ROLES, STATE_MAX_CHARS, canonical, routing_hits, routing_state
 
 PERMS = ("canRead", "canWrite", "canSubmit")
 TEXT = ("Approval for big discounts on sales orders", "Above 20 percent needs a director.")
@@ -144,7 +143,6 @@ def test_routing_hits_drop_generic_roles_and_weak_matches():
     assert set(GENERIC_ROLES) <= {h[0] for h in every}  # the text names all four, and none of them is a routing hit
     assert {"DocType:Sales Order Item", "Field:Delivery Note.customer", "Role:System Manager"} <= {h[0] for h in every}
     assert [h for h in every if h[0] in ids] == hits  # concepts_for_text's hits, scores and order, filtered
-    assert [h.fieldtype for h in hits] == [None if not i.startswith("Field:") else "Link" for i in ids]
     assert routing_hits(onto, "") == [] and [h[0] for h in routing_hits(onto, TEXT[0])] == ["DocType:Sales Order"]
 
 
@@ -165,14 +163,3 @@ def test_routing_hits_need_each_name_said_whole():
     assert ids(routing_hits(onto, "The customer is missing on sales lines")) == []
     assert sorted(ids(routing_hits(onto, "The grand total on sales orders is off by a cent"))) == [
         "DocType:Sales Order", "Field:Sales Order.grand_total"]
-
-
-def test_in_state_names_the_typed_hits_the_state_holds():
-    """The typed-fact rule's hits whose role or money field a fact of the state holds: Decision-1.1 had them."""
-    onto = shop()
-    state = routing_state(item(*TEXT), onto)
-    hits = ["Role:Sales Manager", "Role:System Manager", "Field:Sales Order.grand_total",
-            "Field:Sales Order Item.rate", "Field:Delivery Note.customer"]
-    assert in_state(state, hits) == ["Role:Sales Manager", "Field:Sales Order.grand_total",
-                                     "Field:Sales Order Item.rate"]
-    assert in_state(routing_state(item(*TEXT), None), hits) == []

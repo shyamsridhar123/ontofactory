@@ -9,18 +9,16 @@ error is set, or that answers no question usably, raises Md1Error, so the route 
 the lane; backend md1 with no endpoint raises ValueError. Backend local is the local model alone, from the issue text
 alone (live concepts did not beat placebo concepts for it in replay-1).
 
-The live lane is the strictest (test, then proof, then human) of the keyword rule (keyword_lane), the router's lane
-(Decision-1.1's or the local model's) and the typed-fact rule's (typed_fact_hits: proof when a Role, or a Field of
-fieldtype Currency or Percent, is among the routing hits), and lane_source names the part that set it (gates/MISSION.md,
-phase 2). On a lane Decision-1.1 answered, the typed-fact rule acts only on the hits its state does not hold
-(state.in_state): a role with a permission on a DocType of the state, or a money field of one, was in front of
-Decision-1.1 when it answered. An unsure router does not stop the factory: an undecided lane whose
-top answer is not human, or an undecided money or access answer, abstains to proof, where plan adds decision card D0
-unless the typed-fact rule says proof too. A router lane below the keyword rule's is a router downgrade, logged in
-shadow unless [rules] puts router-downgrade in block mode; [rules] modes turn each part of the router's side of the
-policy on or off (decide), for Decision-1.1's lane as for the local model's. Backend "rule" is the lean factory's
-router: the keyword lane alone, with no model, no service and no concept hits (keyword_route). The local model trains
-on first use from data/routing_train.jsonl and is cached as JSON, keyed by a digest of the data and trainer.
+The live lane is the strictest (test, then proof, then human) of the keyword rule (keyword_lane) and the router's lane
+(Decision-1.1's where it answers the lane, else the local model's), under the [rules] modes (decide), and lane_source
+names the part that set it (gates/MISSION.md, phase 2). An unsure router does not stop the factory: an undecided lane
+whose top answer is not human, or an undecided money or access answer, abstains to proof, and an abstention to proof
+that sets the lane (lane_source abstention) always gets decision card D0 at plan, whose no moves the item to test. A
+router lane below the keyword rule's is a router downgrade, logged in shadow unless [rules] puts router-downgrade in
+block mode; [rules] modes turn each part of the router's side of the policy on or off, for Decision-1.1's lane as for
+the local model's. The routing hits set no lane; route records them. Backend "rule" is the lean factory's router: the
+keyword lane alone, with no model, no service and no concept hits (keyword_route). The local model trains on first use
+from data/routing_train.jsonl and is cached as JSON, keyed by a digest of the data and trainer.
 """
 from __future__ import annotations
 
@@ -28,7 +26,7 @@ import hashlib
 import json
 import logging
 import os
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable
 from dataclasses import asdict
 from pathlib import Path
 
@@ -38,7 +36,7 @@ from .contract import NOUL, Answer, Question, RoutingDecision, Thresholds, make_
 from .features import concept_ids, label_names
 from .local import LocalModel
 from .md1 import Md1Client, Md1Error
-from .state import canonical, in_state, routing_state
+from .state import canonical, routing_state
 
 log = logging.getLogger(__name__)
 
@@ -93,9 +91,8 @@ LABEL_SETS = {q.name: q.labels for q in QUESTIONS}
 # the factory log's route lines record both, so a replay can tell a changed question or rule from noise
 QUESTIONS_SHA256 = hashlib.sha256(
     json.dumps([asdict(q) for q in QUESTIONS], sort_keys=True).encode("utf-8")).hexdigest()
-RULE_VERSION = 6  # bump when route() or decide() changes how the answers and the hits become a lane
+RULE_VERSION = 7  # bump when route() or decide() changes how the answers become a lane
 RANK = {"test": 0, "proof": 1, "human": 2}  # strictness: tests only, then proof, then a person decides
-TYPED_FIELDTYPES = ("Currency", "Percent")  # a Field hit of these types, or any Role hit, is a typed fact
 # the parts of the lane policy [rules] gives a mode, and their modes when it does not
 ESCALATION, DOWNGRADE, ABSTENTION = "router-escalation", "router-downgrade", "strictest-path-abstention"
 ROUTE_MODES = {rule: DEFAULT_MODES[rule] for rule in (ESCALATION, DOWNGRADE, ABSTENTION)}
@@ -226,18 +223,14 @@ def _describe(a: Answer) -> str:
 
 
 def decide(work_item_id: str, answers: dict[str, Answer], keyword: str | None = None,
-           modes: dict[str, str] | None = None, typed_facts: Sequence[str] = ()) -> RoutingDecision:
+           modes: dict[str, str] | None = None) -> RoutingDecision:
     """The lane policy. The router's lane: an undecided lane whose top answer is human abstains to human; any
     other undecided lane, or an undecided touches_money_or_access, abstains to proof, where plan adds card D0;
     touches_money_or_access=yes escalates test to proof. Given the keyword rule's lane, the live lane is the
     stricter of the two (RANK), and a tie is the keyword rule's: the lean factory has that lane too. modes ([rules],
     ROUTE_MODES where they say nothing) decide which part acts: a router lane above the keyword rule's sets the lane
     only while router-escalation (strictest-path-abstention for an abstention) is in block mode, and one below it
-    only while router-downgrade is; otherwise the keyword rule's lane stands. typed_facts, the ids typed_fact_hits
-    found, make the typed-fact rule's lane proof (else test): it raises the lane those parts gave only when it is
-    strictly stricter, and then sets lane_source, which a tie leaves as it was. A tie with an abstention to proof gets
-    no card D0, since its no could not lower the lane. route passes, for a lane Decision-1.1 answered, only the hits
-    its state does not hold. No [rules] mode governs the typed-fact rule."""
+    only while router-downgrade is; otherwise the keyword rule's lane stands."""
     modes = {**ROUTE_MODES, **(modes or {})}
     wt, lane_a, money = answers["work_type"], answers["lane"], answers["touches_money_or_access"]
     reasons = [_describe(a) for a in answers.values()]
@@ -267,13 +260,6 @@ def decide(work_item_id: str, answers: dict[str, Answer], keyword: str | None = 
             reasons.append(f"keyword rule: {keyword}; the router's {lane} is a {rule}, {modes[rule]} here, and acts "
                            "on nothing")
             lane, source = keyword, "keyword"
-    if typed_facts and RANK[lane] < RANK["proof"]:
-        reasons.append(f"typed-fact rule: {', '.join(typed_facts)} among the ontology concepts raises lane {lane} to "
-                       "proof")
-        lane, source = "proof", "typed-fact"
-    elif typed_facts and (lane, source) == ("proof", "abstention"):
-        reasons.append(f"no card D0: the typed-fact rule says proof too ({', '.join(typed_facts)} among the ontology "
-                       "concepts), so a no could not lower the lane")
     return RoutingDecision(work_item_id, answers, lane, work_type, True, abstained, reasons, lane_source=source,
                            router_lane=router, keyword_lane=keyword)
 
@@ -303,15 +289,6 @@ def keyword_lane(title: str, body: str = "") -> str:
     return "proof" if {"money", "access"} & set(found) else "test"
 
 
-def typed_fact_hits(concept_hits: Sequence) -> list[str]:
-    """The typed-fact rule's evidence, as replay-1 ran it (experiments/replay-1/make_replay_1.py:112-117): the ids of
-    the concept hits that are a Role node, or a Field node whose fieldtype is Currency or Percent. Its lane is proof
-    when there is one, test otherwise. A hit is an id, an (id, score) pair or a concepts_for_text hit, the only kind
-    that names a Field's fieldtype."""
-    return [nid for nid, hit in zip(concept_ids(concept_hits), concept_hits) if nid.startswith("Role:")
-            or (nid.startswith("Field:") and getattr(hit, "fieldtype", None) in TYPED_FIELDTYPES)]
-
-
 def keyword_route(work_item: dict) -> RoutingDecision:
     """The lean factory's route, backend "rule": keyword_lane over the title and body, set by the keyword rule, with
     every answer the rule's (probability 1 for its pick) and no model, ontology or decision service. The rule tells a
@@ -339,12 +316,11 @@ def route(work_item: dict, concept_hits: Iterable = (), backend: str = "auto", *
     concepts_for_text hits; the runner passes state.routing_hits) and the ontology they came from (onto). Labels
     that carry an earlier route's answer (ANSWER_LABELS) are ignored. Decision-1.1 (client, or Md1Client.from_env
     for md1 and auto) answers from routing_state(work_item, onto); the local model answers what it leaves unusable,
-    from the text alone, and every question under backend local. The hits feed the typed-fact rule
-    (typed_fact_hits), which on a lane Decision-1.1 answered reads only the hits its state does not hold; modes are the
-    [rules] modes of the lane policy's parts (decide). The decision's provenance records what replay needs to
-    recompute it: who answered each question, the typed-fact lane and the hits that made it proof, and with
-    Decision-1.1 its reply under "md", the sha256 of the state's canonical JSON, the DocTypes of its facts, what _fit
-    trimmed from it and the typed-fact hits it held. Backend "rule" is keyword_route, which reads no hits."""
+    from the text alone, and every question under backend local. No part of the lane policy reads the hits: the
+    decision records them under "concepts". modes are the [rules] modes of the lane policy's parts (decide). The
+    decision's provenance records what replay needs to recompute it: who answered each question, and with
+    Decision-1.1 its reply under "md", the sha256 of the state's canonical JSON, the DocTypes of its facts and what
+    _fit trimmed from it. Backend "rule" is keyword_route, which reads no hits."""
     if backend not in BACKENDS:
         raise ValueError(f"backend must be one of {BACKENDS}, got {backend!r}")
     work_item = {**work_item, "labels": [label for label in label_names(work_item.get("labels"))
@@ -374,14 +350,7 @@ def route(work_item: dict, concept_hits: Iterable = (), backend: str = "auto", *
                else make_answer(q, given[q.name], "md1", thresholds) for q in QUESTIONS}
     keyword = keyword_lane(str(work_item.get("title") or ""), str(work_item.get("body") or ""))
     modes = {**ROUTE_MODES, **(modes or {})}
-    typed = typed_fact_hits(hits)
-    held = in_state(state, typed) if state is not None else []  # Decision-1.1 had these
-    decided = answers["lane"].backend == "md1"
-    typed = [h for h in typed if h not in held] if decided else typed
-    decision = decide(str(work_item.get("id", "")), answers, keyword, modes, typed)
-    if decided and held:
-        decision.reasons.append(f"typed-fact rule: {', '.join(held)} among the ontology concepts; Decision-1.1's "
-                                "state holds them, so the rule does not act on them")
+    decision = decide(str(work_item.get("id", "")), answers, keyword, modes)
     if reply is not None:
         decision.reasons += [f"{name}: Decision-1.1 gave no usable answer, so the local model answered it"
                              for name in gaps]
@@ -391,10 +360,9 @@ def route(work_item: dict, concept_hits: Iterable = (), backend: str = "auto", *
         "thresholds": asdict(thresholds), "labels": work_item["labels"],
         "concepts": [h if isinstance(h, str) else list(h) for h in hits],
         "answered_by": {name: a.backend for name, a in answers.items()}, "keyword_lane": keyword,
-        "router_lane": decision.router_lane, "typed_fact_lane": "proof" if typed else "test", "typed_fact_hits": typed,
-        "modes": modes, **({"md": reply, "state_sha256": hashlib.sha256(canonical(state).encode("utf-8")).hexdigest(),
-                            "state_facts": [f["doctype"] for f in state["facts"]],
-                            "state_trimmed": state.get("trimmed", {}), "typed_fact_in_state": held}
-                           if reply is not None else {}),
+        "router_lane": decision.router_lane, "modes": modes,
+        **({"md": reply, "state_sha256": hashlib.sha256(canonical(state).encode("utf-8")).hexdigest(),
+            "state_facts": [f["doctype"] for f in state["facts"]], "state_trimmed": state.get("trimmed", {})}
+           if reply is not None else {}),
     }
     return decision
