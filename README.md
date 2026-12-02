@@ -281,7 +281,7 @@ Every command takes `--repo` (default: the current folder). Exit codes: 0 done, 
 
 ### index
 
-Builds the code graph of `graph_paths` and saves it to `.ontofactory/cache/code-graph.json`. `--backend` is `auto` (graphify, else pyast), `graphify` or `pyast`.
+`index` builds the code graph of `graph_paths` and saves it to `.ontofactory/cache/code-graph.json`. `--backend` is `auto` (graphify, else pyast), `graphify` or `pyast`.
 
 ```bash
 ontofactory index --repo ../larkspur-erp
@@ -297,7 +297,7 @@ ontofactory ontology build --repo ../larkspur-erp
 
 ### brief
 
-Prints the ontology brief an agent prompt gets for a text, at most `--max-tokens` (default 400, estimated as characters / 4).
+`brief` prints the ontology brief an agent prompt gets for a text, at most `--max-tokens` (default 400, estimated as characters / 4).
 
 ```bash
 ontofactory brief --repo ../larkspur-erp "Sales orders with big discounts need a manager to approve them"
@@ -305,7 +305,7 @@ ontofactory brief --repo ../larkspur-erp "Sales orders with big discounts need a
 
 ### route
 
-Routes an issue text as the factory would. It prints the lane, the part of the lane policy that set it, the work type, each answer's probabilities, the concepts the text names and the reasons. `--json` prints the full decision. `--backend` overrides `[router] backend`. `--ontology FILE` uses a saved ontology in place of `.ontofactory/ontology.json`; give it the ontology built at the route base to route as the factory does.
+`route` routes an issue text as the factory would. It prints the lane, the part of the lane policy that set it, the work type, each answer's probabilities, the concepts the text names and the reasons. `--json` prints the full decision. `--backend` overrides `[router] backend`. `--ontology FILE` uses a saved ontology in place of `.ontofactory/ontology.json`; give it the ontology built at the route base to route as the factory does.
 
 ```bash
 ontofactory route --repo ../larkspur-erp "Approval before big discounts go out on Sales Orders" --body "Above 10% needs a Sales Manager"
@@ -313,7 +313,7 @@ ontofactory route --repo ../larkspur-erp "Approval before big discounts go out o
 
 ### plan
 
-Runs intake, route and plan for an item, then prints its spec landscape and decision cards. It never runs decide. `--issue` names the GitHub issue the first time. `--replan` runs plan again after cards are answered.
+`plan` runs intake, route and plan for an item, then prints its spec landscape and decision cards. It never runs decide. `--issue` names the GitHub issue the first time. `--replan` runs plan again after cards are answered.
 
 ```bash
 ontofactory plan LFS-1 --issue 1 --repo ../larkspur-erp
@@ -321,7 +321,7 @@ ontofactory plan LFS-1 --issue 1 --repo ../larkspur-erp
 
 ### run
 
-Starts or resumes an item. It stops when a stage waits for a person or fails, and its `next:` line says why.
+`run` starts or resumes an item. It stops when a stage waits for a person or fails, and its `next:` line says why.
 
 - `--restart-from <stage>` runs a stage and every later stage again.
 - `--incident TITLE --body TEXT --suspects PR_URL` opens an incident issue and runs it.
@@ -336,7 +336,7 @@ ontofactory run LFS-1 --repo ../larkspur-erp
 
 ### prove
 
-Checks `specs/<item-id>/contracts.py` against the code: verification, the mutation check and the trusted-boundary tests. It lists every refuted clause, uncovered requirement, vacuous or untested clause, failing test and unreadable requirement line, and exits 1 if there is any.
+`prove` checks `specs/<item-id>/contracts.py` against the code: verification, the mutation check and the trusted-boundary tests. It lists every refuted clause, uncovered requirement, vacuous or untested clause, failing test and unreadable requirement line, and exits 1 if there is any.
 
 - `--ci` also fails a spec with an open or unreadable decision card, or one that changed after decide froze it. With no item, it proves every spec under `specs_dir`, and it passes when there is no spec yet.
 - `--no-trusted-run` checks that each trusted-boundary test exists and marks it `listed`, without running it. Use it in CI where another job runs the tests on a real site.
@@ -348,7 +348,7 @@ ontofactory prove LFS-1 --repo ../larkspur-erp
 
 ### receipt
 
-Proves an item, writes `specs/<item-id>/receipt.md` and `receipt.json`, and prints the receipt. `receipt.json` is the evidence that `ontology build` reads.
+`receipt` proves an item, writes `specs/<item-id>/receipt.md` and `receipt.json`, and prints the receipt. `receipt.json` is the evidence that `ontology build` reads.
 
 ```bash
 ontofactory receipt LFS-1 --repo ../larkspur-erp
@@ -356,7 +356,7 @@ ontofactory receipt LFS-1 --repo ../larkspur-erp
 
 ### metrics
 
-Summarizes `factory-runs/lifecycle.json`: items by lane, abstentions, agent cost, change failure rate, escaped defects, and per item the stage results, receipt counts and lead time. `--router` adds the local router's scores on the held-out set.
+`metrics` summarizes `factory-runs/lifecycle.json`: items by lane, abstentions, agent cost, change failure rate, escaped defects, and per item the stage results, receipt counts and lead time. `--router` adds the local router's scores on the held-out set.
 
 ```bash
 ontofactory metrics --router --repo ../larkspur-erp
@@ -364,7 +364,7 @@ ontofactory metrics --router --repo ../larkspur-erp
 
 ### replay
 
-Recomputes an item's decision lines in the factory log and prints `<seq> match` or `<seq> MISMATCH <detail>` for each line. It reads only the log, git objects in the repository and the untracked `.ontofactory/upstream/` snapshot. It never calls GitHub or Decision-1.1, and it leaves the working tree as it found it. It answers only the lines that the ontofactory commit given as `--at` wrote, so run it from a checkout of that commit. It exits 0 only when every line matches.
+`replay` recomputes an item's decision lines in the factory log and prints `<seq> match` or `<seq> MISMATCH <detail>` for each line. It reads only the log, git objects in the repository and the untracked `.ontofactory/upstream/` snapshot. It never calls GitHub or Decision-1.1, and it leaves the working tree as it found it. It answers only the lines that the ontofactory commit given as `--at` wrote, so run it from a checkout of that commit. It exits 0 only when every line matches.
 
 - `--lean` prints the lean factory's verdict for each line instead.
 - `--graph FILE` and `--ontology FILE` recompute with a saved code graph or ontology in place of the ones replay builds.
@@ -375,7 +375,7 @@ ontofactory replay --repo ../larkspur-erp --record ../larkspur-erp/factory-runs/
 
 ### check
 
-Runs the seven rules that end verify on the change between two commits (full SHAs), for an item in a lane, and prints each rule's verdict and findings. It exits 1 when a rule fired and never calls GitHub. `--graph` and `--ontology` work as they do for `replay`. A rule that does not apply to the lane passes.
+`check` runs the seven rules that end verify on the change between two commits (full SHAs), for an item in a lane, and prints each rule's verdict and findings. It exits 1 when a rule fired and never calls GitHub. `--graph` and `--ontology` work as they do for `replay`. A rule that does not apply to the lane passes.
 
 | Rule | Lane | Fires on |
 | --- | --- | --- |
