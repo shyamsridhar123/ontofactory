@@ -1,0 +1,140 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 440" width="1280" height="440" role="img" aria-labelledby="title desc">
+<title id="title">The twelve stages</title>
+<desc id="desc">Intake, route, plan, decide, implement, verify, pr, ci, approve, merge, deploy and smoke. The human lane stops after route. The test lane skips decide. Verify sends failures to a fix agent, up to three times by default.</desc>
+<style>
+  text { font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif; }
+  .body { fill:#F3C237 }
+  .shade { fill:#E5A42C }
+  .shine { fill:none;stroke:#FBE7A6;stroke-width:4.2;stroke-linecap:round }
+  .hand { fill:#EDB131 }
+  .eye { fill:#1D2847 }
+  .line { fill:none;stroke:#1D2847;stroke-width:2.5;stroke-linecap:round }
+  .tipL { fill:#FBF3E3 }
+  .card { fill:#FBF3E3 }
+  .soft { fill:#F4E7CD }
+  .soft2 { fill:#EEDCB8 }
+  .sand { fill:#E4CE9F }
+  .ink { fill:#1D2847 }
+  .mute { fill:#5E6684 }
+  .track { fill:none;stroke:#E2CC9C;stroke-width:6;stroke-linecap:round }
+  .trackD { fill:none;stroke:#D9C08B;stroke-width:3;stroke-linecap:round;stroke-dasharray:1 11 }
+  .stop { fill:#D9C08B }
+  .stalk { fill:none;stroke:#1D2847;stroke-width:2.6;stroke-linecap:round }
+  .tip { fill:#2E5DAA }
+  .shadow { fill:#1D2847;opacity:.09 }
+  .paper { fill:#FFFFFF }
+  .paperL { fill:#E8DDC7 }
+  .tag { fill:#2E5DAA }
+  .done { fill:#2E5DAA }
+  .doneL { fill:none;stroke:#FBF3E3;stroke-width:6;stroke-linecap:round;stroke-linejoin:round }
+  .spark { fill:#F3C237 }
+  .spark2 { fill:#F2D488 }
+  .motion { fill:none;stroke:#E4CE9F;stroke-width:5;stroke-linecap:round }
+  .pill { fill:#FFFFFF }
+  .pillT { fill:#1D2847 }
+  .num { fill:#A9956A }
+  .test { fill:#2E5DAA }
+  .testS { fill:none;stroke:#2E5DAA;stroke-width:4;stroke-linecap:round;stroke-linejoin:round }
+  .testBg { fill:#E3EAF6 }
+  .testPill { fill:#2E5DAA }
+  .proof { fill:#C8432F }
+  .proofS { fill:none;stroke:#C8432F;stroke-width:4;stroke-linecap:round;stroke-linejoin:round }
+  .proofBg { fill:#F8E1D9 }
+  .proofPill { fill:#C8432F }
+  .proofT { fill:#C8432F }
+  .human { fill:#1D2847 }
+  .humanS { fill:none;stroke:#1D2847;stroke-width:4;stroke-linecap:round;stroke-linejoin:round }
+  .humanBg { fill:#E9E5EF }
+  .person { fill:#3B4C86 }
+  .head { fill:#E9C9A5 }
+  .glow { fill:#F8DE8A;opacity:.75 }
+  .onPill { fill:#FBF3E3 }
+  .sealL { fill:none;stroke:#FBF3E3;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round }
+</style>
+<defs>
+  <path id="pb-body" d="M48 -36C47.8 -32.1 47.2 -25 46.6 -21.5C46.1 -18 45.5 -16.8 44.7 -14.9C43.9 -13 42.9 -11.5 41.8 -10C40.6 -8.6 39.3 -7.4 37.8 -6.3C36.3 -5.2 34.6 -4.3 32.7 -3.5C30.7 -2.7 28.7 -2.1 26.1 -1.5C23.5 -1 21.9 -0.6 17.2 -0.4C12.5 -0.1 4.2 0 -2.2 0C-8.5 0 -16.2 -0.1 -20.7 -0.4C-25.2 -0.6 -26.6 -1 -29 -1.5C-31.5 -2.1 -33.4 -2.7 -35.1 -3.5C-36.9 -4.3 -38.4 -5.2 -39.7 -6.3C-41 -7.4 -42.1 -8.6 -43.1 -10C-44 -11.5 -44.7 -13 -45.3 -14.9C-45.8 -16.8 -46.3 -18 -46.4 -21.5C-46.5 -25 -46.3 -32.1 -46 -36C-45.7 -39.9 -45.4 -42.1 -44.7 -44.7C-44 -47.3 -43.1 -49.5 -42 -51.6C-40.9 -53.8 -39.5 -55.8 -37.9 -57.6C-36.3 -59.4 -34.5 -61.1 -32.4 -62.6C-30.4 -64.1 -28.2 -65.5 -25.8 -66.7C-23.3 -67.8 -20.7 -68.8 -17.9 -69.6C-15.1 -70.4 -12.3 -71 -9 -71.4C-5.6 -71.8 -1.6 -72 2.2 -72C5.9 -72 10.3 -71.8 13.7 -71.4C17.2 -71 20 -70.4 22.8 -69.6C25.7 -68.8 28.3 -67.8 30.6 -66.7C33 -65.5 35.2 -64.1 37.1 -62.6C39 -61.1 40.7 -59.4 42.2 -57.6C43.6 -55.8 44.8 -53.8 45.7 -51.6C46.7 -49.5 47.3 -47.3 47.7 -44.7C48.1 -42.1 48.2 -39.9 48 -36Z"/>
+  <mask id="pb-m" maskUnits="userSpaceOnUse" x="-60" y="-80" width="120" height="90">
+    <rect x="-60" y="-80" width="120" height="90" fill="#fff"/>
+    <use href="#pb-body" transform="translate(-7 -6)" fill="#000"/>
+  </mask>
+</defs>
+<clipPath id="card"><rect width="1280" height="440" rx="28"/></clipPath>
+<g clip-path="url(#card)">
+<rect class="card" width="1280" height="440"/>
+<path class="track" d="M150 196H1150A78 78 0 0 1 1150 352H156"/>
+<path class="testS" stroke-dasharray="2 11" d="M638 163.0C668 78 884 78 914 163.0"/>
+<text class="test" x="776.0" y="92" text-anchor="middle" font-size="19" font-weight="600">test lane skips decide</text>
+<path class="humanS" stroke-dasharray="2 11" d="M440 231.0V266"/>
+<g transform="translate(438 328) scale(0.62)"><rect class="person" x="-30" y="-92" width="60" height="92" rx="30"/><circle class="head" cx="0" cy="-112" r="27"/><ellipse class="eye" cx="-9" cy="-114" rx="3.3" ry="4"/><ellipse class="eye" cx="9" cy="-114" rx="3.3" ry="4"/><path class="line" d="M4.2 -104.5A5.5 5.5 0 0 1 -4.2 -104.5"/></g>
+<text class="human" x="474" y="292" font-size="19" font-weight="600">human lane</text>
+<text class="mute" x="474" y="316" font-size="18">stops for a person</text>
+<path class="proofS" d="M1090 159.0C1082 122 1142 122 1134 159.0"/>
+<path class="proofS" d="M1125 154.0L1134 160.0L1139 150.0"/>
+<text class="proof" x="1112" y="118" text-anchor="middle" font-size="19" font-weight="600">fix agent</text>
+<rect class="pill" x="199.0" y="169.0" width="146" height="54" rx="27.0"/>
+<text class="num" x="215.0" y="202" font-size="15" font-weight="600">1</text>
+<text class="pillT" x="282" y="203" text-anchor="middle" font-size="20" font-weight="600">intake</text>
+<rect class="pill" x="367.0" y="169.0" width="146" height="54" rx="27.0"/>
+<text class="num" x="383.0" y="202" font-size="15" font-weight="600">2</text>
+<text class="pillT" x="450" y="203" text-anchor="middle" font-size="20" font-weight="600">route</text>
+<rect class="pill" x="535.0" y="169.0" width="146" height="54" rx="27.0"/>
+<text class="num" x="551.0" y="202" font-size="15" font-weight="600">3</text>
+<text class="pillT" x="618" y="203" text-anchor="middle" font-size="20" font-weight="600">plan</text>
+<rect class="proofPill" x="703.0" y="169.0" width="146" height="54" rx="27.0"/>
+<text class="onPill" x="719.0" y="202" font-size="15" font-weight="600">4</text>
+<text class="onPill" x="786" y="203" text-anchor="middle" font-size="20" font-weight="600">decide</text>
+<rect class="pill" x="871.0" y="169.0" width="146" height="54" rx="27.0"/>
+<text class="num" x="887.0" y="202" font-size="15" font-weight="600">5</text>
+<text class="pillT" x="954" y="203" text-anchor="middle" font-size="20" font-weight="600">implement</text>
+<rect class="pill" x="1039.0" y="169.0" width="146" height="54" rx="27.0"/>
+<text class="num" x="1055.0" y="202" font-size="15" font-weight="600">6</text>
+<text class="pillT" x="1122" y="203" text-anchor="middle" font-size="20" font-weight="600">verify</text>
+<rect class="pill" x="1039.0" y="325.0" width="146" height="54" rx="27.0"/>
+<text class="num" x="1055.0" y="358" font-size="15" font-weight="600">7</text>
+<text class="pillT" x="1122" y="359" text-anchor="middle" font-size="20" font-weight="600">pr</text>
+<rect class="pill" x="871.0" y="325.0" width="146" height="54" rx="27.0"/>
+<text class="num" x="887.0" y="358" font-size="15" font-weight="600">8</text>
+<text class="pillT" x="954" y="359" text-anchor="middle" font-size="20" font-weight="600">ci</text>
+<rect class="pill" x="703.0" y="325.0" width="146" height="54" rx="27.0"/>
+<text class="num" x="719.0" y="358" font-size="15" font-weight="600">9</text>
+<text class="pillT" x="786" y="359" text-anchor="middle" font-size="20" font-weight="600">approve</text>
+<rect class="pill" x="535.0" y="325.0" width="146" height="54" rx="27.0"/>
+<text class="num" x="551.0" y="358" font-size="15" font-weight="600">10</text>
+<text class="pillT" x="618" y="359" text-anchor="middle" font-size="20" font-weight="600">merge</text>
+<rect class="pill" x="367.0" y="325.0" width="146" height="54" rx="27.0"/>
+<text class="num" x="383.0" y="358" font-size="15" font-weight="600">11</text>
+<text class="pillT" x="450" y="359" text-anchor="middle" font-size="20" font-weight="600">deploy</text>
+<rect class="pill" x="199.0" y="325.0" width="146" height="54" rx="27.0"/>
+<text class="num" x="215.0" y="358" font-size="15" font-weight="600">12</text>
+<text class="pillT" x="282" y="359" text-anchor="middle" font-size="20" font-weight="600">smoke</text>
+<text class="proof" x="776" y="253.0" text-anchor="middle" font-size="18" font-weight="600">proof lane only</text>
+<path class="trackD" style="stroke-dasharray:none" d="M352.0 189L360.0 196L352.0 203"/>
+<path class="trackD" style="stroke-dasharray:none" d="M360.0 345L352.0 352L360.0 359"/>
+<path class="trackD" style="stroke-dasharray:none" d="M520.0 189L528.0 196L520.0 203"/>
+<path class="trackD" style="stroke-dasharray:none" d="M528.0 345L520.0 352L528.0 359"/>
+<path class="trackD" style="stroke-dasharray:none" d="M688.0 189L696.0 196L688.0 203"/>
+<path class="trackD" style="stroke-dasharray:none" d="M696.0 345L688.0 352L696.0 359"/>
+<path class="trackD" style="stroke-dasharray:none" d="M856.0 189L864.0 196L856.0 203"/>
+<path class="trackD" style="stroke-dasharray:none" d="M864.0 345L856.0 352L864.0 359"/>
+<path class="trackD" style="stroke-dasharray:none" d="M1024.0 189L1032.0 196L1024.0 203"/>
+<path class="trackD" style="stroke-dasharray:none" d="M1032.0 345L1024.0 352L1032.0 359"/>
+<ellipse class="shadow" cx="118" cy="227.3" rx="39.8" ry="6.8"/>
+<g transform="translate(118 224.2) rotate(3) scale(0.9)">
+<path class="stalk" d="M9.5 -69Q10 -79 12 -87.5"/>
+<circle class="tip" cx="12" cy="-87.5" r="4.6"/>
+<circle class="tipL" cx="10.5" cy="-89" r="1.3"/>
+<use href="#pb-body" class="body"/>
+<use href="#pb-body" class="shade" mask="url(#pb-m)"/>
+<path class="shine" d="M-37 -45Q-35 -58 -24 -64"/>
+<ellipse class="eye" cx="-4.8" cy="-44" rx="3.6" ry="4.4"/>
+<ellipse class="eye" cx="17.2" cy="-44" rx="3.6" ry="4.4"/>
+<path class="line" d="M10.7 -34.3A5.8 5.8 0 0 1 1.8 -34.3"/>
+<ellipse class="hand" cx="-51.1" cy="-29.3" rx="7.4" ry="6.2" transform="rotate(-11.5 -51.1 -29.3)"/>
+<g transform="translate(49.8 -47.7)"><g transform="rotate(-6) translate(-6 -32)"><rect class="paper" width="56" height="40" rx="8"/><rect class="tag" x="9" y="9" width="18" height="8" rx="4"/><rect class="paperL" x="9" y="22" width="36" height="5" rx="2.5"/><rect class="paperL" x="9" y="32" width="26" height="5" rx="2.5"/></g></g>
+<ellipse class="hand" cx="49.8" cy="-47.7" rx="7.4" ry="6.2" transform="rotate(-27.2 49.8 -47.7)"/>
+</g>
+<text class="mute" x="150" y="138" font-size="18" font-weight="600">issue</text>
+<rect class="done" x="97" y="325" width="54" height="54" rx="16.2"/><path class="doneL" d="M112.1 352.5L121.3 361.7L137 343.4"/>
+<text class="mute" x="124" y="404" text-anchor="middle" font-size="18" font-weight="600">shipped</text>
+</g>
+</svg>

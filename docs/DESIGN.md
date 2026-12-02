@@ -1,6 +1,6 @@
 # ontofactory design
 
-This document describes how ontofactory works inside, at lane policy rule version 8. The README covers usage and configuration. [EVIDENCE.md](EVIDENCE.md) holds the measurements behind the choices below, and [HISTORY.md](HISTORY.md) holds the designs they replaced.
+This document describes how ontofactory works inside, at lane policy rule version 8. [Getting started](getting-started.md), [Configuration](configuration.md) and [Commands](commands.md) cover usage. [EVIDENCE.md](EVIDENCE.md) holds the measurements behind the choices below, and [HISTORY.md](HISTORY.md) holds the designs they replaced.
 
 Scope: a software factory that combines an AST code graph, a lifecycle ontology and a decision-model router, with Proof-Driven Development (PDD) gates taken from GitHub Next's PDD Kit. Test bed: the fictitious Larkspur Field Supply Co. on ERPNext v16.61.0 (repository `larkspur-erp`).
 

@@ -1,0 +1,154 @@
+# How it works
+
+This page follows a GitHub issue through ontofactory: the stages, how route picks a lane, what each lane and verify do, and the factory log. [DESIGN.md](DESIGN.md) covers the internals, and [EVIDENCE.md](EVIDENCE.md) the measurements behind them.
+
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/pipeline-dark.svg">
+    <img src="assets/pipeline-light.svg" alt="The twelve stages in order: intake, route, plan, decide, implement, verify, pr, ci, approve, merge, deploy and smoke. The human lane stops after route. The test lane skips decide. Verify sends failures to a fix agent, up to three times by default." width="100%">
+  </picture>
+</p>
+
+## Stages
+
+| Stage | What happens | Lanes |
+| --- | --- | --- |
+| intake | Reads the GitHub issue. | all |
+| route | Picks the lane and the work type, then posts `lane:` and `type:` labels and a comment on the issue. | all |
+| plan | Agents write `specs/<item-id>/`: requirements, a build plan and, in the proof lane, decision cards, an executable spec and frozen checks. | test, proof |
+| decide | Waits until a person answers every decision card, then freezes the spec. | proof |
+| implement | An agent writes the code on branch `factory/<item-id>`. | test, proof |
+| verify | Runs the tests, the proof and the checks. A fix agent works on the failures until verify passes or `[pdd] max_fix_attempts` runs out. A weakened test suite or frozen check stops for a person. | test, proof |
+| pr | Opens a pull request whose body carries the receipt. | test, proof |
+| ci | Waits for the GitHub Actions checks on the pushed head. | test, proof |
+| approve | Records the configured approver, or waits for a person. | test, proof |
+| merge | Squash-merges the pull request at the verified head. | test, proof |
+| deploy | Runs `[deploy] command` on the default branch. | test, proof |
+| smoke | Runs `[smoke] command`. | test, proof |
+
+A human-lane item stops after route. An incident starts with an extra stage, observe, before intake. A stage that waits for a person, or fails, stops the run, and the next `ontofactory run` starts again at that stage.
+
+## Routing
+
+Route runs once per item, at the commit where `factory/<item-id>` starts. It uses the `[router]` settings and `[rules]` modes of that commit and the issue text. It reads no code graph and no ontology. It asks three questions:
+
+| Question | Answers |
+| --- | --- |
+| `work_type` | feature, bug, incident, question, chore |
+| `lane` | proof (money, approvals, pricing or permissions logic), test (an ordinary change), human (a person must decide first) |
+| `touches_money_or_access` | yes or no |
+
+With backend `md1`, or `auto` while `ONTOFACTORY_DECISION_ENDPOINT` is set, Microsoft Decision-1.1 answers the questions. It reads a JSON state that `router/state.py` builds from the issue alone: its id, title, body and labels. The state is at most 8,000 characters. When it is longer, the end of the body goes, and the state counts the characters that went under `trimmed`.
+
+Decision-1.1 reads the issue text alone. Two preregistered evaluations compared its lanes with and without code-graph and ontology facts in its state:
+
+- On 208 written Larkspur items, it acted on the agreed lane for 97.1% of them with the facts and for 97.1% with the text alone (p = 1.0).
+- On 201 real frappe/erpnext issues, labelled from the changes that fixed them, the facts scored 83.1% against 78.1% for the text alone. Another issue's facts also scored 83.1%, so the gain cannot be credited to what the facts say. Through the lane policy below, with every router rule in block mode (larkspur-erp 388125e's `[rules]`), the three arms scored 84.6% (facts), 85.1% (text) and 85.6% (another issue's facts). Over all 300 sampled issues, the facts cost 2.3 times the input tokens.
+
+Both tests have limits. The first used model-written items, and the second used model-made labels with moderate agreement. Each ran on one Decision-1.1 deployment on one day. Neither test sent labels, and the second removed screenshot markup from each body. The factory sends the issue's labels and its raw body, so for an issue with labels or screenshots it sends a request that neither test measured. [EVIDENCE.md](EVIDENCE.md#decision-11) gives the limits in full.
+
+`router/policy.py` turns the answers into a lane:
+
+1. A choice is decided when its top probability reaches `act_threshold` (0.70). A yes or no is decided at `noul_yes` (0.80) or above, or at `noul_no` (0.20) or below.
+2. An undecided lane whose top answer is human abstains to the human lane. Any other undecided lane, or an undecided money-or-access answer, abstains to the proof lane. When that abstention sets the live lane, plan adds decision card D0: "Does this change alter money or access logic?" A person's no on D0 moves the item to the test lane.
+3. A yes on money or access raises a test lane to proof.
+4. The keyword rule is the floor: human for a title phrased as a question, proof when its money or access words match, test otherwise. The live lane is the stricter of the keyword lane and the router's lane, in the order test, proof, human.
+5. `[rules]` modes decide when the router's lane acts. With the defaults, the router can raise the lane above the keyword lane but cannot lower it. A router lane below the keyword lane is a router downgrade. It is logged in shadow, and it acts only when `router-downgrade` is `block`.
+
+The route line records which part set the lane, as `lane_source`: keyword, router or abstention. It also records the rule version, 8. Rule version 8 took the code-graph and ontology facts out of Decision-1.1's state, and rule version 7 retired the typed-fact rule, which raised a lane to proof on role and money concept hits. [HISTORY.md](HISTORY.md) says why.
+
+A failed call stops the route. When the reply names an error, or answers no question usably, route fails and no other model sets the lane. When Decision-1.1 leaves one question unusable, the local model answers that question, and a reason line says so. Backend `md1` without an endpoint is a configuration error.
+
+Two backends need no service. Backend `local` is a multinomial logistic regression over word n-grams of the issue text, trained on `router/data/routing_train.jsonl`. Backend `rule` is the keyword rule alone, with no model. It is the lean factory's router.
+
+The router ignores `lane:` and `type:` labels on the issue, because route posts its own answers there.
+
+The code graph and the ontology are not part of routing. They feed the ontology brief and the impact list that agents get, and the `ontofactory check` rules that end verify.
+
+## Proof lane and test lane
+
+The proof lane follows Proof-Driven Development (PDD) as GitHub Next and Microsoft Research describe it for PDD Kit:
+
+1. Plan writes `intent.md` (requirements R1 to Rn and an intent map), `decision-cards.md`, `contracts.py` (the executable spec) and `build-plan.md`. A separate agent call writes the trusted-boundary tests and smoke scenarios that the spec names. `checks.json` freezes their digests.
+2. Decide waits until every card has an answer and an approver, then writes the spec hash to `approved.sha256`.
+3. Implement writes the code. Verify proves the spec, runs the mutation check, the trusted-boundary tests and the repository tests.
+
+The test lane is for ordinary changes. Plan writes `intent.md` and `build-plan.md` only. Decide is skipped. Verify runs the repository tests, and the receipt says that no proof was attempted.
+
+A test-lane agent can move an item to the proof lane. When the plan_test or implement_test agent replies `RESULT: needs proof lane`, plan starts again in the proof lane.
+
+| PDD Kit | ontofactory |
+| --- | --- |
+| Plain-language requirements | The GitHub issue, then R1 to Rn in `specs/<item-id>/intent.md` |
+| Decision cards | `specs/<item-id>/decision-cards.md`; decide waits until every card has an answer and an approver |
+| Intent artifact | `intent.md`, with a map from each requirement to clause (C) and trusted (T) ids |
+| Formal spec | `specs/<item-id>/contracts.py`: `Spec`, `requires`, `ensures` and `trusted` over finite domains |
+| Trusted boundary | `spec.trusted(...)`, which names the framework call, the assumption and the test that checks it |
+| Verus check | An exhaustive check of every declared input (proved), or a CrossHair search (checked). Verus reports unavailable, because every target is a Python function. |
+| Mutation check per `ensures` clause | AST mutants of the target; a clause that kills none is vacuous |
+| Spec landscape | `ontofactory plan` prints it; `ontofactory receipt` fills it with evidence |
+| PR as receipt | The `## Receipt` section of the pull request body |
+
+## Verification
+
+Verify runs these checks in both lanes:
+
+- Test integrity. Verify refuses a branch that deletes test files, removes `test_` functions or adds skip or expected-failure markers (`lifecycle/integrity.py`). Removing an obsolete test is a decision for a person.
+- A test that fails on the base. Verify runs each test that the branch adds or changes, one at a time. It runs each test at the head, then at the base with the branch's test files laid over it. The receipt names the first test that fails at the base. Without one, the fix agent is told to write one.
+- Frozen checks, in the proof lane. A frozen check that loses a function or an assertion, or gains a skip marker, is refused. Any other change goes to a reviewer agent that can change nothing. Only `RESULT: same strength` accepts it.
+- `ontofactory check`. Seven rules run over the code graph, the ontology and the diff (see [check](commands.md#check)). In `shadow` mode, the default, a rule only logs. In `block` mode a rule that fires fails verify and hands its findings to the fix agent. R-MONEY or R-ACCESS acting in the test lane moves the item to the proof lane instead.
+
+The receipt also lists each requirement that an answered decision card may have rewritten, for the issue author to accept.
+
+## Evidence labels
+
+| Label | Meaning |
+| --- | --- |
+| proved | Every input in the declared finite domain was checked, and the target answered the same way twice for each. The proof covers only that domain, only inputs that pass `requires()`, and only a deterministic, pure target. |
+| checked | Hypothesis, random sampling or a CrossHair search found no counterexample. This is not a proof, even when CrossHair explored every path. |
+| trusted | An assumed contract at a boundary the factory does not verify, such as `frappe.get_roles`, paired with a named test that passed. |
+| uncovered | No evidence. A clause whose tool is missing (`unavailable`) lands here. |
+| refuted | A counterexample, a clause that raised, or a failing trusted test. |
+
+A requirement takes the weakest label of the clauses and trusted entries its intent map names: refuted, then uncovered, trusted, checked, proved. A green receipt on a wrong spec is worse than no receipt. That is why decide comes before implement.
+
+## The factory log
+
+`factory-runs/attempts.jsonl` gets one JSON line for each stage attempt, route decision, agent call, human action, push, CI round and end of an item. The runner only appends to it. Each line holds the sha256 of the line before it and the ontofactory commit the runner started from. Before the next stage starts, the runner posts each line's sha256 as an `ontofactory/log/<item-id>` commit status.
+
+`factory-runs/lifecycle.json` keeps only the latest record of each stage. Count rework from the log, not from lifecycle.json. The log, `lifecycle.json` and the raw agent events under `factory-runs/events/` stay out of commits. [DESIGN.md](DESIGN.md#the-factory-log) lists what each kind of line records.
+
+## The engine
+
+The agents run headless in Claude Code 2.1.295, the build whose sha256 `engine/claude.py` pins. They run on the Microsoft Foundry deployment that `[engine] model` names, such as `claude-opus-5`. Claude Code signs in through the operator's `az login`, with no API key.
+
+Each call is fenced:
+
+- Claude Code runs with `--restricted`, `--safe-mode`, `--strict-mcp-config` and manual permission mode with prompts off.
+- The call gets only the tools its stage needs. Reviewers get no shell. Planners may run `python -P -m py_compile`. Implement and fix may run pytest, `python -m py_compile` and `python -m ruff`.
+- `git`, `gh`, `docker`, `curl` and `wget` are always denied.
+- The child environment is an allowlist with no credential variable.
+- A call may spend 10 USD and an item 60 USD, by Claude Code's own estimates.
+
+The engine refuses to start when:
+
+- an API key, token or gateway variable is set;
+- the binary is not the pinned build;
+- managed settings would apply;
+- az's default account is in another tenant than `ONTOFACTORY_ENGINE_TENANT`.
+
+Three events stop the run: a call without an accounting record, a call whose events hold a credential shape, and a change to `.git/config` or `.git/hooks/`. Nothing such a call changed is committed.
+
+The runner fences paths too. The planning agents may change only `specs/<item-id>/`. Implement and fix may change nothing under `specs/` (except to append a card to their own item's `decision-cards.md`), `.ontofactory/`, `.claude/`, `.github/`, `.gitattributes`, `.gitmodules`, `factory-runs/` or `[project] protected_paths`. A stage that changes anything else fails, and the runner restores those paths. Only a person answers a card: the runner empties any answer or approver an agent writes on a new card. The runner's own git never runs repository hooks. `gh` makes every GitHub API call: issues, labels, comments, pull requests, checks, merges and commit statuses. git pushes and pulls.
+
+## Limits
+
+- Python verification is exhaustive or checked. A requirement is proved only when its domains are finite and their product is at most 2,000,000 inputs. Anything larger is checked at best. Verus proves Rust crates only, so no Python spec gets a Verus proof.
+- The verifier imports the target into its own process, so every label assumes that the code under test does not tamper with the verifier. The proof runs in a separate `python -I` process whose working folder is outside the repository.
+- A trusted-boundary test counts as trusted only when its run reports at least one test, every test passed, and the command exited 0. A skip, an xfail or an empty collection is not a pass. A custom command whose output has no pytest or unittest summary is judged by its exit code alone.
+- Agents run as the operator's user. Issue text reaches them only as quoted data. A test is still code, so an implement or fix agent that follows an injected instruction can run code on the host. Running those stages in a container, or as a separate user without `gh` or `az` credentials, is not built.
+- The path guard sees what git sees, so it does not check gitignored files.
+- `[rules]` has a soft block mode only: a block rule stops the push. A hard mode, where merge also waits for a person, is not built.
+- Approvals in the Larkspur sandbox are simulated. The approve stage records `sandbox-operator (simulated Larkspur approver)` and comments on the pull request that the approval is simulated, not a review by a real person. The receipt says that approvals in the sandbox are simulated.
+- An item routed before the factory log began has no route line. Restart it from intake (`--restart-from intake`) before it can resume.
+- The control experiment for the brief, against random concepts at the same token budget, has not run. `metrics` reports it as not run.

@@ -1,0 +1,176 @@
+# Getting started
+
+This guide installs ontofactory, tries it with no service, and then runs it on the Larkspur sandbox. [Configuration](configuration.md) and [Commands](commands.md) have the details behind each step.
+
+## Install
+
+ontofactory needs Python 3.11 or later and [uv](https://docs.astral.sh/uv/). The runtime uses only the standard library.
+
+1. Clone the repository.
+
+   ```bash
+   git clone https://github.com/shyamsridhar123/ontofactory.git
+   cd ontofactory
+   ```
+
+2. Install ontofactory and its test tools.
+
+   ```bash
+   uv sync
+   ```
+
+3. Check that the command runs. It lists the eleven commands.
+
+   ```bash
+   uv run ontofactory --help
+   ```
+
+## Try it with no service
+
+With `--backend local` or `--backend rule`, `route` needs no configuration file and no network. Backend `local` is a small model that reads the issue text. Backend `rule` is the keyword rule alone.
+
+1. Route an issue text with the local model.
+
+   ```bash
+   uv run ontofactory route --backend local "Approval before big discounts go out on Sales Orders" --body "Above 10% needs a Sales Manager"
+   ```
+
+   The first line gives the lane and the part of the lane policy that set it: `lane proof (set by keyword)`.
+
+2. Route a text with the keyword rule alone.
+
+   ```bash
+   uv run ontofactory route --backend rule "Fix the typo on the delivery note print format"
+   ```
+
+   The text has no money or access words, so the lane is test.
+
+3. Run the tests.
+
+   ```bash
+   uv run pytest -q
+   ```
+
+   In CI on Linux the suite takes about a minute. On the Windows machine used to write this guide, it took 31 minutes.
+
+## Optional tools
+
+The factory finds optional tools through `[tools]` in the config, then this checkout's `.tools/` folder, then PATH. A missing tool is reported as unavailable. The `verify` extra adds hypothesis.
+
+| Tool | Used for | Default location |
+| --- | --- | --- |
+| graphify 0.9.91 or later | The code graph (`index`, `ontology build`); Python's `ast` module when graphify is missing | `.tools/graphify/Scripts/graphify.exe` (`bin/graphify` off Windows) |
+| CrossHair | `prove --method symbolic` | `.tools/verify/Scripts/crosshair.exe` (`bin/crosshair` off Windows) |
+| hypothesis | Property checks on domains too large to enumerate | the `verify` extra |
+| Claude Code 2.1.295 | The agents. The engine runs only the build whose sha256 `engine/claude.py` pins. | `[engine] command` |
+| `az`, `gh` | Sign-in for the engine and Decision-1.1; issues, pull requests and commit statuses | PATH, signed in |
+
+graphify reads a temporary copy of the sources and writes only under `.ontofactory/cache/`. It runs with `GRAPHIFY_NO_AUTO_REFRESH=1`, so it never rewrites your global graphify skill files.
+
+## Build the two maps on the Larkspur sandbox
+
+[larkspur-erp](https://github.com/shyamsridhar123/larkspur-erp) is an ERPNext v16.61.0 sandbox for Larkspur Field Supply Co., a fictitious firm. Its `.ontofactory/config.toml` holds the factory's settings. These steps need Docker and Bash (Git Bash on Windows).
+
+1. Clone the sandbox next to ontofactory, from the folder that holds `ontofactory/`.
+
+   ```bash
+   git clone https://github.com/shyamsridhar123/larkspur-erp.git
+   ```
+
+2. Copy ERPNext's and Frappe's DocType metadata from the pinned image into `larkspur-erp/.ontofactory/upstream/`. The ontology reads it there, and git ignores the folder. `MSYS_NO_PATHCONV=1` stops Git Bash from rewriting the image paths.
+
+   ```bash
+   cd larkspur-erp
+   mkdir -p .ontofactory/upstream
+   docker create --name erpnext-src frappe/erpnext:v16.61.0
+   MSYS_NO_PATHCONV=1 docker cp erpnext-src:/home/frappe/frappe-bench/apps/erpnext/erpnext .ontofactory/upstream/erpnext
+   MSYS_NO_PATHCONV=1 docker cp erpnext-src:/home/frappe/frappe-bench/apps/frappe/frappe/core .ontofactory/upstream/frappe-core
+   docker rm erpnext-src
+   cd ../ontofactory
+   ```
+
+   Route lines record the snapshot's digest. Do not change the snapshot after items have run.
+
+3. Build the code graph of the `larkspur` app.
+
+   ```bash
+   uv run ontofactory index --repo ../larkspur-erp
+   ```
+
+   Without graphify, `index` uses Python's `ast` module and prints a note that says so.
+
+4. Build the ontology.
+
+   ```bash
+   uv run ontofactory ontology build --repo ../larkspur-erp
+   ```
+
+   It prints a JSON report with node counts by class and edge counts by relation. It saves `.ontofactory/ontology.json` in the sandbox.
+
+5. Print the brief that an agent gets for an issue text.
+
+   ```bash
+   uv run ontofactory brief --repo ../larkspur-erp "Sales orders with big discounts need a manager to approve them"
+   ```
+
+   Its sections name DocTypes, fields, roles, handlers, contracts, tests and requirements. It stays within 400 tokens.
+
+6. Route a text with the sandbox's settings. Larkspur selects Decision-1.1, so without its endpoint, add `--backend local`.
+
+   ```bash
+   uv run ontofactory route --repo ../larkspur-erp --backend local "Approval before big discounts go out on Sales Orders" --body "Above 10% needs a Sales Manager"
+   ```
+
+## Check a proof-lane spec
+
+LFS-1, a discount approval rule, went through the proof lane. Its spec is `specs/LFS-1/contracts.py` in the sandbox. This step is optional and slow.
+
+1. Prove LFS-1's spec against the code. `--no-trusted-run` lists the trusted-boundary tests without running them, because they need the sandbox site.
+
+   ```bash
+   uv run ontofactory prove LFS-1 --repo ../larkspur-erp --no-trusted-run
+   ```
+
+   On the Windows machine used to write this guide, it took 23 minutes. At larkspur-erp ad5c817 it ended with this line:
+
+   ```text
+   LFS-1: clauses 20 proved, 0 checked, 9 trusted, 0 uncovered; requirements 0 proved, 0 checked, 13 trusted, 0 uncovered, 0 refuted; mutation score 1.00
+   ```
+
+   A requirement takes the weakest label among the clauses and trusted entries it names. Each of LFS-1's 13 requirements names a trusted entry, so none is proved. [How it works](how-it-works.md#evidence-labels) explains the labels.
+
+## Run the whole factory
+
+A full run needs the sandbox site, the pinned Claude Code build, a Decision-1.1 deployment, and sign-in to Azure and GitHub. The agents run on Microsoft Foundry.
+
+1. Start the sandbox. The first run builds the image, creates the site and sets up the firm.
+
+   ```bash
+   cd ../larkspur-erp
+   bash sandbox/up.sh
+   cd ../ontofactory
+   ```
+
+2. Put the pinned Claude Code build at `ontofactory/.tools/claude/2.1.295/claude.exe`. The engine runs no other build.
+3. Run the factory from `ontofactory/`, as the commands below do. `uv run` uses the project of the folder it runs in, and larkspur-erp has a project of its own. From `ontofactory/`, Larkspur's engine path `../ontofactory/.tools/claude/2.1.295/claude.exe` finds the build from step 2.
+4. Sign in with `az login` and `gh auth login`.
+5. Set the environment variables for the engine and for Decision-1.1. [Configuration](configuration.md#environment-variables) lists them.
+
+   | Variable | Value |
+   | --- | --- |
+   | `ANTHROPIC_FOUNDRY_RESOURCE` | The bare name of the Foundry resource |
+   | `ONTOFACTORY_ENGINE_TENANT` | The tenant that az's default account must be in |
+   | `ONTOFACTORY_DECISION_ENDPOINT` | The https endpoint of the Decision-1.1 deployment |
+   | `ONTOFACTORY_DECISION_DEPLOYMENT` | The name of that deployment |
+
+6. Open an issue in `shyamsridhar123/larkspur-erp`.
+7. Run the factory on it. The run stops when a stage waits for a person, and its `next:` line says why.
+
+   ```bash
+   uv run ontofactory run <item-id> --issue <issue-number> --repo ../larkspur-erp
+   ```
+
+8. In the proof lane, answer the decision cards. On branch `factory/<item-id>` in the sandbox, fill in each `Answer:` and `Approved by:` line in `specs/<item-id>/decision-cards.md`. In Larkspur, an `Approved by:` line must start with `sandbox-operator`.
+9. Run the same command again. Decide commits the answered cards and freezes the spec.
+
+Approvals in the sandbox are simulated. The approve stage records `sandbox-operator (simulated Larkspur approver)`. It also comments on the pull request that the approval is simulated, not a review by a real person.

@@ -1,6 +1,6 @@
 # History
 
-This page lists designs that ontofactory used before, what replaced them and why, newest first. The README and DESIGN.md describe only the current design. Commit ids are in this repository. Paths such as `gates/MISSION.md` are in the workspace folder around it, `code-ontology/`.
+This page lists designs that ontofactory used before, what replaced them and why, newest first. The README, the guides in this folder and DESIGN.md describe only the current design. Commit ids are in this repository. Paths such as `gates/MISSION.md` are in the workspace folder around it, `code-ontology/`.
 
 | Date | Commit | Change |
 | --- | --- | --- |

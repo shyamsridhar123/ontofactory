@@ -1,0 +1,102 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 440" width="1280" height="440" role="img" aria-labelledby="title desc">
+<title id="title">ontofactory</title>
+<desc id="desc">A small yellow robot carries a GitHub issue along a track toward a check mark.</desc>
+<style>
+  text { font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif; }
+  .body { fill:#F3C237 }
+  .shade { fill:#E5A42C }
+  .shine { fill:none;stroke:#FBE7A6;stroke-width:4.2;stroke-linecap:round }
+  .hand { fill:#EDB131 }
+  .eye { fill:#1D2847 }
+  .line { fill:none;stroke:#1D2847;stroke-width:2.5;stroke-linecap:round }
+  .tipL { fill:#FBF3E3 }
+  .card { fill:#1D2847 }
+  .soft { fill:#232F57 }
+  .soft2 { fill:#293766 }
+  .sand { fill:#33437A }
+  .ink { fill:#FBF3E3 }
+  .mute { fill:#B3BAD3 }
+  .track { fill:none;stroke:#34457C;stroke-width:6;stroke-linecap:round }
+  .trackD { fill:none;stroke:#4A5C96;stroke-width:3;stroke-linecap:round;stroke-dasharray:1 11 }
+  .stop { fill:#4A5C96 }
+  .stalk { fill:none;stroke:#F8DE8A;stroke-width:2.6;stroke-linecap:round }
+  .tip { fill:#6C98EA }
+  .shadow { fill:#0B1020;opacity:.35 }
+  .paper { fill:#FBF3E3 }
+  .paperL { fill:#DCCFB3 }
+  .tag { fill:#2E5DAA }
+  .done { fill:#6C98EA }
+  .doneL { fill:none;stroke:#1D2847;stroke-width:6;stroke-linecap:round;stroke-linejoin:round }
+  .spark { fill:#F3C237 }
+  .spark2 { fill:#8F7A4A }
+  .motion { fill:none;stroke:#3A4B82;stroke-width:5;stroke-linecap:round }
+  .pill { fill:#2A3868 }
+  .pillT { fill:#FBF3E3 }
+  .num { fill:#7F8BB4 }
+  .test { fill:#8DB2F2 }
+  .testS { fill:none;stroke:#8DB2F2;stroke-width:4;stroke-linecap:round;stroke-linejoin:round }
+  .testBg { fill:#243A6E }
+  .testPill { fill:#6C98EA }
+  .proof { fill:#F2957F }
+  .proofS { fill:none;stroke:#F2957F;stroke-width:4;stroke-linecap:round;stroke-linejoin:round }
+  .proofBg { fill:#43304F }
+  .proofPill { fill:#E07A63 }
+  .proofT { fill:#F2957F }
+  .human { fill:#D8D2F2 }
+  .humanS { fill:none;stroke:#D8D2F2;stroke-width:4;stroke-linecap:round;stroke-linejoin:round }
+  .humanBg { fill:#2F3463 }
+  .person { fill:#9C93D6 }
+  .head { fill:#E9C9A5 }
+  .glow { fill:#F8DE8A;opacity:.35 }
+  .onPill { fill:#1D2847 }
+  .sealL { fill:none;stroke:#1D2847;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round }
+</style>
+<defs>
+  <path id="pb-body" d="M48 -36C47.8 -32.1 47.2 -25 46.6 -21.5C46.1 -18 45.5 -16.8 44.7 -14.9C43.9 -13 42.9 -11.5 41.8 -10C40.6 -8.6 39.3 -7.4 37.8 -6.3C36.3 -5.2 34.6 -4.3 32.7 -3.5C30.7 -2.7 28.7 -2.1 26.1 -1.5C23.5 -1 21.9 -0.6 17.2 -0.4C12.5 -0.1 4.2 0 -2.2 0C-8.5 0 -16.2 -0.1 -20.7 -0.4C-25.2 -0.6 -26.6 -1 -29 -1.5C-31.5 -2.1 -33.4 -2.7 -35.1 -3.5C-36.9 -4.3 -38.4 -5.2 -39.7 -6.3C-41 -7.4 -42.1 -8.6 -43.1 -10C-44 -11.5 -44.7 -13 -45.3 -14.9C-45.8 -16.8 -46.3 -18 -46.4 -21.5C-46.5 -25 -46.3 -32.1 -46 -36C-45.7 -39.9 -45.4 -42.1 -44.7 -44.7C-44 -47.3 -43.1 -49.5 -42 -51.6C-40.9 -53.8 -39.5 -55.8 -37.9 -57.6C-36.3 -59.4 -34.5 -61.1 -32.4 -62.6C-30.4 -64.1 -28.2 -65.5 -25.8 -66.7C-23.3 -67.8 -20.7 -68.8 -17.9 -69.6C-15.1 -70.4 -12.3 -71 -9 -71.4C-5.6 -71.8 -1.6 -72 2.2 -72C5.9 -72 10.3 -71.8 13.7 -71.4C17.2 -71 20 -70.4 22.8 -69.6C25.7 -68.8 28.3 -67.8 30.6 -66.7C33 -65.5 35.2 -64.1 37.1 -62.6C39 -61.1 40.7 -59.4 42.2 -57.6C43.6 -55.8 44.8 -53.8 45.7 -51.6C46.7 -49.5 47.3 -47.3 47.7 -44.7C48.1 -42.1 48.2 -39.9 48 -36Z"/>
+  <mask id="pb-m" maskUnits="userSpaceOnUse" x="-60" y="-80" width="120" height="90">
+    <rect x="-60" y="-80" width="120" height="90" fill="#fff"/>
+    <use href="#pb-body" transform="translate(-7 -6)" fill="#000"/>
+  </mask>
+</defs>
+<clipPath id="card"><rect width="1280" height="440" rx="28"/></clipPath>
+<g clip-path="url(#card)">
+<rect class="card" width="1280" height="440"/>
+<rect class="soft" x="104" y="84" width="150" height="38" rx="19"/>
+<rect class="soft" x="146" y="62" width="78" height="40" rx="20"/>
+<rect class="soft" x="986" y="116" width="132" height="34" rx="17"/>
+<rect class="soft" x="1024" y="98" width="62" height="34" rx="17"/>
+<path class="soft" d="M0 305.7L40 301.9L80 298.1L120 294.3L160 290.5L200 286.9L240 283.4L280 280.1L320 277L360 274.2L400 271.7L440 269.5L480 267.6L520 266.1L560 265L600 264.3L640 264L680 264.1L720 264.6L760 265.5L800 266.8L840 268.5L880 270.5L920 272.9L960 275.6L1000 278.5L1040 281.7L1080 285.1L1120 288.7L1160 292.4L1200 296.2L1240 300L1280 303.8V440H0Z"/>
+<path class="soft2" d="M0 388.3L40 386.5L80 385L120 383.7L160 382.8L200 382.2L240 382L280 382.2L320 382.8L360 383.7L400 385L440 386.5L480 388.3L520 390.4L560 392.6L600 394.8L640 397.2L680 399.4L720 401.6L760 403.7L800 405.5L840 407L880 408.3L920 409.2L960 409.8L1000 410L1040 409.8L1080 409.2L1120 408.3L1160 407L1200 405.5L1240 403.7L1280 401.6V440H0Z"/>
+<path class="track" d="M80 332.1L100 330.2L120 328.3L140 326.4L160 324.5L180 322.7L200 320.9L220 319.1L240 317.4L260 315.7L280 314.1L300 312.5L320 311L340 309.6L360 308.2L380 306.9L400 305.7L420 304.5L440 303.5L460 302.5L480 301.6L500 300.8L520 300.1L540 299.5L560 299L580 298.6L600 298.3L620 298.1L640 298L660 298L680 298.1L700 298.3L720 298.6L740 299L760 299.5L780 300.1L800 300.8L820 301.6L840 302.5L860 303.5L880 304.5L900 305.7L920 306.9L940 308.2L960 309.6L980 311L1000 312.5L1020 314.1L1040 315.7L1060 317.4L1080 319.1L1100 320.9L1120 322.7"/>
+<circle class="stop" cx="140" cy="326.4" r="7"/>
+<circle class="stop" cx="232" cy="318.1" r="7"/>
+<circle class="stop" cx="324" cy="310.7" r="7"/>
+<circle class="stop" cx="416" cy="304.8" r="7"/>
+<circle class="stop" cx="508" cy="300.5" r="7"/>
+<circle class="stop" cx="692" cy="298.2" r="7"/>
+<circle class="stop" cx="784" cy="300.3" r="7"/>
+<circle class="stop" cx="876" cy="304.3" r="7"/>
+<circle class="stop" cx="968" cy="310.1" r="7"/>
+<circle class="stop" cx="1060" cy="317.4" r="7"/>
+<rect class="done" x="1118" y="257.5" width="64" height="64" rx="19.2"/><path class="doneL" d="M1135.9 290.1L1146.8 301L1165.4 279.2"/>
+<path class="spark" d="M772 98Q776.5 107.5 786 112Q776.5 116.5 772 126Q767.5 116.5 758 112Q767.5 107.5 772 98Z"/>
+<path class="spark2" d="M842 163Q844.2 167.8 849 170Q844.2 172.2 842 177Q839.8 172.2 835 170Q839.8 167.8 842 163Z"/>
+<path class="spark2" d="M352 120Q354.6 125.4 360 128Q354.6 130.6 352 136Q349.4 130.6 344 128Q349.4 125.4 352 120Z"/>
+<path class="trackD" d="M420 290.8Q456 180.3 504 232.3"/>
+<ellipse class="shadow" cx="600" cy="301" rx="81.6" ry="13.9"/>
+<g transform="translate(600 292.6) rotate(4) scale(1.9)">
+<path class="stalk" d="M9.5 -69Q9.2 -79 9.2 -87.7"/>
+<circle class="tip" cx="9.2" cy="-87.7" r="4.6"/>
+<circle class="tipL" cx="7.7" cy="-89.2" r="1.3"/>
+<use href="#pb-body" class="body"/>
+<use href="#pb-body" class="shade" mask="url(#pb-m)"/>
+<path class="shine" d="M-37 -45Q-35 -58 -24 -64"/>
+<ellipse class="eye" cx="-5.1" cy="-44" rx="3.6" ry="4.4"/>
+<ellipse class="eye" cx="16.9" cy="-44" rx="3.6" ry="4.4"/>
+<path class="line" d="M10.3 -34.3A5.8 5.8 0 0 1 1.4 -34.3"/>
+<ellipse class="hand" cx="-50.2" cy="-27.7" rx="7.4" ry="6.2" transform="rotate(-15.8 -50.2 -27.7)"/>
+<g transform="translate(48.6 -48.9)"><g transform="rotate(-8) translate(-6 -38)"><rect class="paper" width="64" height="46" rx="8"/><rect class="tag" x="9" y="9" width="18" height="8" rx="4"/><rect class="paperL" x="9" y="22" width="44" height="5" rx="2.5"/><rect class="paperL" x="9" y="32" width="34" height="5" rx="2.5"/></g></g>
+<ellipse class="hand" cx="48.6" cy="-48.9" rx="7.4" ry="6.2" transform="rotate(-30.1 48.6 -48.9)"/>
+</g>
+</g>
+</svg>
