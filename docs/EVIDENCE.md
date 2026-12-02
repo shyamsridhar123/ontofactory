@@ -49,7 +49,7 @@ What the routing state holds on the 64 texts:
 
 One live call on LFS-1, at larkspur-erp 7d9cb27 on 2026-12-01, named the model microsoft-decision-1.1. It answered lane proof at 0.993, touches money or access at 0.967 and work type feature at 0.973. That call showed that the integration works.
 
-Two preregistered evaluations then tested whether code-graph and ontology facts improve the lanes Decision-1.1 picks. Both ran on 2026-12-02 UTC with ontofactory 0618645's state builder, and each compared three requests per item: the item with its own facts, the item with another item's facts, and the item text alone (`routing_state(item, None)`). Neither found a gain that can be credited to the facts. So rule version 8 sends Decision-1.1 the text-only request, byte for byte, and the code graph and the ontology serve the agents' briefs, the impact lists and the check rules.
+Two preregistered evaluations then tested whether code-graph and ontology facts improve the lanes Decision-1.1 picks. Both ran on 2026-12-02 UTC with ontofactory 0618645's state builder, and each compared three requests per item: the item with its own facts, the item with another item's facts, and the item text alone (`routing_state(item, None)`). Neither found a gain that can be credited to the facts. So rule version 8 drops the facts: for the same id, title, body and labels, Decision-1.1's state is byte for byte the text-only state both evaluations built. The code graph and the ontology serve the agents' briefs, the impact lists and the check rules. The factory's inputs are not always the ones the evaluations sent: see the second study's limits.
 
 ### Written Larkspur items
 
@@ -74,7 +74,7 @@ Source: `experiments/decision-eval/real/RESULTS.md`, with the ERPNext and Frappe
 - With the facts Decision-1.1 acted on the right lane for 167 issues (83.1%), against 157 (78.1%) with the issue text alone. That is 15 issues right only with facts and 5 only without: +5.0 points (95% interval +0.6 to +9.3), exact McNemar p = 0.041.
 - Another issue's facts scored the same 83.1% (7 to 7, p = 1.0). Under the preregistered rule, a gain over text that shuffled facts match cannot be credited to what the facts say.
 - The facts changed Decision-1.1's confidence, not its judgment. With the text alone it abstained (top lane below 0.70) on 18.4% of the issues, against 11.4% with facts, and 14 of the 15 issues only the facts got right were abstentions with text. Taking the top lane with no threshold, the text scored 90.0% and the facts 87.6% (p = 0.30).
-- The factory's lane policy sends an abstention to proof, or to human when that is the top lane. Through it, with larkspur-erp 388125e's `[rules]`, the three arms put 84.6% (facts), 85.1% (text) and 85.6% (another issue's facts) of the issues in the right lane: p = 1.0 for facts against text, 0.79 against shuffled facts.
+- The factory's lane policy sends an abstention to proof, or to human when that is the top lane. Through it, with larkspur-erp 388125e's `[rules]`, which put every router rule in block mode, the three arms put 84.6% (facts), 85.1% (text) and 85.6% (another issue's facts) of the issues in the right lane: p = 1.0 for facts against text, 0.79 against shuffled facts.
 - Decision-1.1 stays ahead of the factory's other routers on these issues. From the text alone it scored 78.1%, against 65.2% for the keyword rule and 58.2% for the local router acting at 0.70.
 
 Limits of that study:
@@ -84,6 +84,7 @@ Limits of that study:
 - Only proof and test are scored. The labels have no human lane, and work_type is not scored.
 - These public issues and their fixes may be in the models' training data.
 - It covers one deployment, one day, and 2026 issues against a v16.61.0 ontology.
+- The study removed image tags, markdown images and GitHub attachment links from each body before it built the states (`clean()` in `experiments/decision-eval/real/real.py`), and neither study sent labels. The factory sends the raw body and the issue's labels, less `lane:` and `type:`. So for an issue with screenshots (130 of the 300 sampled issues, and 87 of the 201 primary issues) or with labels, the factory's request is one that neither study measured.
 
 ### Cost of the facts
 
@@ -91,7 +92,9 @@ Over all 300 issues of the second study, the requests with facts used 787,777 in
 
 ### Links in issue text
 
-The second study routed each issue with its image tags and GitHub attachment links removed. In the raw text, screenshot URLs (`github.com/user-attachments/assets/...`) gave User facts to 200 of the 300 issues and Asset facts to 137, because the concept matcher read "user" and "assets" in them (`experiments/decision-eval/real/RESULTS.md`, "What was run"). The matcher now strips links before it matches: an http or https URL, and the target of a markdown link or image. So the agents' briefs and impact lists no longer name a concept from a link either.
+The second study routed each issue with its image tags, markdown images and GitHub attachment links removed. Its raw-text states held User facts for 200 of the 300 issues and Asset facts for 137 (`scratch/decision-eval/real/states-raw-text.jsonl`). With that markup removed, 113 and 12 remain (`experiments/decision-eval/real/states.jsonl`). So the markup added User to 87 issues and Asset to 125, because the concept matcher read "user" and "assets" in the attachment URLs (`github.com/user-attachments/assets/...`). The study's RESULTS.md ("What was run") credits all 200 and 137 to the URLs.
+
+The matcher now strips links and image tags before it matches: an http or https URL up to a space, quote or angle bracket, the target of a markdown link or image, and a whole HTML `<img>` tag. At e74d614 the matcher stripped links but kept the rest of an `<img>` tag. For 15 of the 300 issues, the words of a tag (width, alt, image) then put a concept among the 12 matches the brief reads that the text without the markup does not give, such as Field:Report Column.width. With whole tags removed, the 12 matches the brief reads and the 3 the impact list reads are those of the text without the markup, on all 300 issues. Source: `concepts_for_text` over the v16.61.0 ontology in `scratch/decision-eval/real/build/`. So the agents' briefs and impact lists no longer name a concept from a link or a screenshot either.
 
 ## The typed-fact rule
 

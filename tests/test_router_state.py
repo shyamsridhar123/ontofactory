@@ -1,6 +1,6 @@
-"""routing_state (router/state.py): Decision-1.1's state, the issue text alone. It is the request that both
-preregistered evaluations sent as their text-only arm (experiments/decision-eval: routing_state(item, None) at
-ontofactory 0618645), byte for byte."""
+"""routing_state (router/state.py): Decision-1.1's state, the issue text alone. For the same item it is, byte for
+byte, the state both preregistered evaluations built for their text-only arm (experiments/decision-eval:
+routing_state(item, None) at ontofactory 0618645)."""
 
 import hashlib
 import json
@@ -53,9 +53,10 @@ def test_the_state_is_the_evaluated_text_only_request_byte_for_byte(item, digest
 
 
 def test_the_live_route_path_records_no_concepts():
-    """The runner's router, which route_at and replay route with, takes the work item alone: no ontology, no routing
-    hits. Decision-1.1 gets routing_state of the item, and no route records concepts, under backend local or md1. So a
-    route line cannot name a Frappe role for "all three teams" or "an employee"."""
+    """The runner's router, which route_at and replay route with, reads the work item alone: it takes the runner's
+    router_fn(work_item, ontology) call, with ontology None, and reads no routing hits. Decision-1.1 gets routing_state
+    of the item, and no route records concepts, under backend local or md1. So a route line cannot name a Frappe role
+    for "all three teams" or "an employee"."""
     from ontofactory.config import Config
     from ontofactory.lifecycle.model import WorkItem
     from ontofactory.lifecycle.runner import _default_router
@@ -72,7 +73,7 @@ def test_the_live_route_path_records_no_concepts():
                   "An employee in Facilities asked that the desk and all three teams get a note when a delivery slips.")
     for backend in ("local", "md1"):
         config = replace(Config(), router=replace(Config().router, backend=backend))
-        decision = _default_router(config, Decision())(wi)
+        decision = _default_router(config, Decision())(wi, None)
         assert decision.provenance["answered_by"]["lane"] == backend
         assert not decision.provenance.get("concepts")
     assert asked == [routing_state(wi.to_dict())]

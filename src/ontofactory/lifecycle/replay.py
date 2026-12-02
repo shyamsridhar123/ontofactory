@@ -304,7 +304,7 @@ def route_at(inputs: Inputs, base: str, item_id: str, issue_text: str, labels, b
     if backend is not None:
         config = replace(config, router=replace(config.router, backend=backend))
     title, _, body = issue_text.partition("\n\n")
-    return _default_router(config, client)(WorkItem(item_id, title, body, list(labels))), None
+    return _default_router(config, client)(WorkItem(item_id, title, body, list(labels)), None), None
 
 
 def lean_verdict(rec: dict) -> str:

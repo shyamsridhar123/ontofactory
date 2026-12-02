@@ -15,9 +15,10 @@ STOPWORDS = frozenset("""
     on or per should than that the then this to was we were when which will with without
 """.split())
 _WORD = re.compile(r"[a-z0-9]+")
-# an http or https URL, or a markdown link or image target up to its ")" or a space: GitHub attachment links
-# (github.com/user-attachments/assets/...) named DocType:User and DocType:Asset
-_LINK = re.compile(r"\]\([^)\s]*|https?://\S+")
+# a whole HTML image tag, a markdown link or image target up to its ")" or a space, or an http or https URL up to a
+# space, quote or angle bracket: GitHub attachment links (github.com/user-attachments/assets/...) named DocType:User
+# and DocType:Asset, and an <img> tag's width and alt words named width and image fields
+_LINK = re.compile(r"<img\b[^>]*>|\]\([^)\s]*|https?://[^\s\"'<>]+")
 
 
 def fold(word: str) -> str:
@@ -34,8 +35,9 @@ def fold(word: str) -> str:
 
 
 def terms(text: str) -> set[str]:
-    """Lowercased words of a label, fieldname or sentence (snake_case splits), stopwords out, plurals folded. A link
-    has no words: an issue's links name no concept, so no match, brief or impact list follows them."""
+    """Lowercased words of a label, fieldname or sentence (snake_case splits), stopwords out, plurals folded. A link or
+    an HTML image tag has no words: an issue's links and screenshots name no concept, so no match, brief or impact
+    list follows them."""
     return {fold(w) for w in _WORD.findall(_LINK.sub(" ", text.lower())) if w not in STOPWORDS}
 
 

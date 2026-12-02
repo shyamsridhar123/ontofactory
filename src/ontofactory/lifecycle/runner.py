@@ -82,7 +82,8 @@ Dependencies are injected; None wires the default named on the right:
   github: issue_view, issue_comment, issue_add_labels, issue_create, pr_create, pr_edit,
       pr_checks_wait, pr_comment, pr_merge, status; a `calls` list, when present, is
       appended to factory-runs/<item>.gh.jsonl after every stage             engine.GitHub
-  router_fn(work_item) -> RoutingDecision                                   replay.route_at at the base
+  router_fn(work_item, ontology) -> RoutingDecision; the runner passes
+      ontology None, since routing reads none                               replay.route_at at the base
   ontology_fn(work_item) -> (ontology, brief, impact text); an optional
       ontology_fn.refresh() drops a cached build                            ontology build/brief/impact
   prover.validate_cards(spec_dir) -> [blocking problems]
@@ -423,7 +424,7 @@ class Runner:
             with tempfile.TemporaryDirectory(prefix="ontofactory-route-", ignore_cleanup_errors=True) as tmp:
                 decision, _ = route_at(Inputs(self.repo, tmp), base, item.id, text, wi.labels)
         else:
-            decision = self.router_fn(wi)
+            decision = self.router_fn(wi, None)
         if decision.lane == "human" and self._planned(item.id):
             raise StageError(f"the router now sends {item.id} to the human lane, but it already reached plan, and the "
                              "factory log can never show a person's lane before that plan: run the work under a new "
@@ -1834,9 +1835,10 @@ def _default_github(config: Config):
 
 def _default_router(config: Config, client=None):
     """The router with config's [router] thresholds and backend, its [rules] modes for the lane policy, and the
-    model trained in this process (policy.fresh_model): the router route lines are decided and replayed with. It
-    reads the work item alone: with backend md1 (or auto with an endpoint) Decision-1.1 decides from the issue text
-    (state.routing_state), and no backend reads an ontology. client stands in for Md1Client: replay passes one that
+    model trained in this process (policy.fresh_model): the router route lines are decided and replayed with. It is
+    called as the runner calls an injected router, router_fn(work_item, ontology), and reads the work item alone:
+    with backend md1 (or auto with an endpoint) Decision-1.1 decides from the issue text (state.routing_state), and
+    ontology goes unread (the runner and route_at pass None). client stands in for Md1Client: replay passes one that
     hands back a route line's recorded reply. Backend rule trains no model."""
     from ontofactory.router.contract import Thresholds
     from ontofactory.router.policy import ROUTE_MODES, fresh_model, route
@@ -1844,7 +1846,7 @@ def _default_router(config: Config, client=None):
     thresholds = Thresholds(config.router.act_threshold, config.router.noul_yes, config.router.noul_no)
     modes = {rule: config.mode(rule) for rule in ROUTE_MODES}
 
-    def router_fn(work_item: WorkItem) -> object:
+    def router_fn(work_item: WorkItem, ontology) -> object:
         model = None if config.router.backend == "rule" else fresh_model()
         return route(work_item.to_dict(), backend=config.router.backend, thresholds=thresholds, model=model,
                      modes=modes, client=client)

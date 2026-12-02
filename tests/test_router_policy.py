@@ -70,7 +70,7 @@ def answering(backend, p):
 
 def test_decision_routes_on_the_issue_text_alone():
     """Microsoft Decision-1.1 decides from the issue text alone. route takes no routing hits and no ontology: the
-    client gets routing_state(work_item), the request both preregistered evaluations measured as their text-only arm,
+    client gets routing_state(work_item), the state both preregistered evaluations built for their text-only arm,
     and the decision records no concepts. Under backend local the local model reads the work item alone too. In those
     evaluations the code-graph and ontology facts gained nothing that could be credited to them (docs/EVIDENCE.md,
     "Decision-1.1"). The route's own lane: label is no input."""

@@ -447,7 +447,7 @@ def factory(tmp_path, monkeypatch):
     monkeypatch.setattr(runner_mod, "_default_engine", lambda config: engine)
     monkeypatch.setattr(runner_mod, "_default_github", lambda config: github)
     monkeypatch.setattr(runner_mod, "_default_router",
-                        lambda config, client=None: lambda wi: decision(state["lane"]))
+                        lambda config, client=None: lambda wi, onto: decision(state["lane"]))
     monkeypatch.setattr(runner_mod, "_default_ontology",
                         lambda repo, config: lambda wi: (None, "Ontology brief: DocType Sales Order", "- impact"))
     return repo, engine, github, state

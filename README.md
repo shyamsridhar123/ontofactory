@@ -47,9 +47,9 @@ With backend `md1`, or `auto` while `ONTOFACTORY_DECISION_ENDPOINT` is set, Micr
 Decision-1.1 reads the issue text alone. Two preregistered evaluations compared its lanes with and without code-graph and ontology facts in its state:
 
 - On 208 written Larkspur items, it acted on the agreed lane for 97.1% of them with the facts and for 97.1% with the text alone (p = 1.0).
-- On 201 real frappe/erpnext issues, labelled from the changes that fixed them, the facts scored 83.1% against 78.1% for the text alone. Another issue's facts also scored 83.1%, so the gain cannot be credited to what the facts say. Through the lane policy below, the three arms scored 84.6% (facts), 85.1% (text) and 85.6% (another issue's facts). The facts cost 2.3 times the input tokens.
+- On 201 real frappe/erpnext issues, labelled from the changes that fixed them, the facts scored 83.1% against 78.1% for the text alone. Another issue's facts also scored 83.1%, so the gain cannot be credited to what the facts say. Through the lane policy below, with every router rule in block mode (larkspur-erp 388125e's `[rules]`), the three arms scored 84.6% (facts), 85.1% (text) and 85.6% (another issue's facts). Over all 300 sampled issues, the facts cost 2.3 times the input tokens.
 
-Both tests have limits. The first used model-written items, and the second used model-made labels with moderate agreement. Each ran on one Decision-1.1 deployment on one day. [docs/EVIDENCE.md](docs/EVIDENCE.md#decision-11) gives the limits in full.
+Both tests have limits. The first used model-written items, and the second used model-made labels with moderate agreement. Each ran on one Decision-1.1 deployment on one day. Neither test sent labels, and the second removed screenshot markup from each body. The factory sends the issue's labels and its raw body, so for an issue with labels or screenshots it sends a request that neither test measured. [docs/EVIDENCE.md](docs/EVIDENCE.md#decision-11) gives the limits in full.
 
 `router/policy.py` turns the answers into a lane:
 
@@ -295,7 +295,7 @@ ontofactory ontology build --repo ../larkspur-erp
 
 ### brief
 
-`brief` prints the ontology brief an agent prompt gets for a text, at most `--max-tokens` (default 400, estimated as characters / 4). A link in the text names no concept: an http or https URL, or the target of a markdown link or image.
+`brief` prints the ontology brief an agent prompt gets for a text, at most `--max-tokens` (default 400, estimated as characters / 4). A link or an image tag in the text names no concept: an http or https URL, the target of a markdown link or image, or a whole HTML `<img>` tag.
 
 ```bash
 ontofactory brief --repo ../larkspur-erp "Sales orders with big discounts need a manager to approve them"

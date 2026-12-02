@@ -230,7 +230,7 @@ class Factory:
             "approval": {"approver": APPROVER},
         })
 
-    def router(self, work_item):
+    def router(self, work_item, ontology):
         self.routed.append(work_item)
         lanes = {"proof": 0.04, "test": 0.04, "human": 0.04, self.route["lane"]: 0.92}
         answers = {"lane": SimpleNamespace(probabilities=lanes, backend="local"),
@@ -2090,6 +2090,25 @@ def test_the_route_stage_builds_no_ontology_and_the_route_line_records_no_concep
     assert f.github.named("issue_add_labels")[0][2][0] == "lane:test"
 
 
+def test_an_injected_router_gets_the_work_item_and_no_ontology(f):
+    """The runner calls an injected router as router_fn(work_item, ontology). The pilot-1 driver's lean_route and
+    proof_route take those two arguments (experiments/pilot-1/driver.py, pinned by its sha256), so the call keeps
+    them. It passes ontology None, since routing reads none."""
+    from ontofactory.router import policy
+
+    got = []
+
+    def lean_route(work_item, ontology):  # as the pilot-1 driver's LEAN arm routes
+        got.append(ontology)
+        return policy.keyword_route(work_item.to_dict())
+
+    f.router = lean_route
+    item = f.runner().run("LFS-1", issue=1, stop_after="route")
+    assert statuses(item) == [("intake", "passed"), ("route", "passed")] and got == [None] and f.views == 0
+    (route,) = [r for r, _ in log_lines(f) if r["kind"] == "decision" and r["rule"] == "route"]
+    assert route["backend"] == "rule"
+
+
 class Unsure:
     """The local model with its lane answer below the 0.70 threshold, so the router abstains to proof."""
 
@@ -2113,7 +2132,7 @@ def test_card_d0_comes_whenever_the_router_abstains_to_proof(f, backend):
     from ontofactory.router import policy
 
     f.github.issues[ISSUE] = AUDITOR
-    f.router = lambda wi: policy.route(wi.to_dict(), backend=backend, model=Unsure(), client=UnsureDecision())
+    f.router = lambda wi, onto: policy.route(wi.to_dict(), backend=backend, model=Unsure(), client=UnsureDecision())
     f.runner().run("LFS-1", issue=1)
     (route,) = [r for r, _ in log_lines(f) if r["kind"] == "decision" and r["rule"] == "route"]
     assert (route["verdict"], route["lane_source"], route["keyword_lane"]) == ("proof", "abstention", "test")

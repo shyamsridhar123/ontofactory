@@ -1,15 +1,16 @@
 """Microsoft Decision-1.1's state (routing_state): the work item's id, title, body and labels, and no code-graph or
 ontology fact.
 
-Two preregistered evaluations measured this request against one that added the facts of the DocTypes the issue names
-(docs/EVIDENCE.md, "Decision-1.1"). On 208 written Larkspur items Decision-1.1 acted on the agreed lane for 97.1% with
-the facts and 97.1% with the text alone (p = 1.0). On 201 real frappe/erpnext issues the facts scored 83.1% against
-78.1%, but another issue's facts also scored 83.1%, and through the lane policy the three arms scored 84.6%, 85.1% and
-85.6%. There the facts cost 2.3 times the input tokens. So the factory routes on the text alone.
+Two preregistered evaluations measured this state against one that added the facts of the DocTypes the issue names,
+and found no gain that can be credited to the facts (docs/EVIDENCE.md, "Decision-1.1"). So the factory routes on the
+text alone.
 
-The state is the text-only request both evaluations sent, byte for byte: routing_state(item, None) at ontofactory
-0618645. "facts" stays, empty, for that reason. The state is at most STATE_MAX_CHARS of canonical JSON: past that the
-end of the body goes, and "trimmed" counts the characters that went.
+For the same id, title, body and labels, the state is byte for byte the text-only state both evaluations built:
+routing_state(item, None) at ontofactory 0618645. "facts" stays, empty, for that reason. The inputs can differ: the
+second evaluation removed image tags, markdown images and GitHub attachment links from each body, and neither sent
+labels. The factory sends the raw body and the issue's labels, so for an issue with screenshots or labels its request
+is one that neither evaluation measured. The state is at most STATE_MAX_CHARS of canonical JSON: past that the end of
+the body goes, and "trimmed" counts the characters that went.
 """
 from __future__ import annotations
 

@@ -71,16 +71,19 @@ def test_concepts_for_empty_or_stopword_text(onto):
 
 
 def test_links_in_issue_text_match_no_concept():
-    """A link names no concept: an http or https URL, and the target of a markdown link or image. GitHub attachment
-    links (github.com/user-attachments/assets/...) named DocType:User and DocType:Asset, which gave User facts to 200
-    and Asset facts to 137 of 300 real ERPNext issues (experiments/decision-eval/real). The brief and the runner's
-    impact list read these matches, so they name no linked concept either. The words of a link's text still count."""
+    """A link names no concept: an http or https URL, up to a space, quote or angle bracket, the target of a markdown
+    link or image, and a whole HTML image tag. In 300 real ERPNext issues (experiments/decision-eval/real) the
+    screenshot markup, mostly GitHub attachment links (github.com/user-attachments/assets/...), added DocType:User
+    to the facts of 87 issues and DocType:Asset to 125. The brief and the runner's impact list read these matches,
+    so they name no linked concept either. The words of a link's text still count."""
     onto = Ontology()
-    for doctype in ("Payment Entry", "User", "Asset"):
+    for doctype in ("Payment Entry", "User", "Asset", "Sales Invoice", "Purchase Invoice"):
         onto.add_node(f"DocType:{doctype}")
     onto.add_node("Field:Payment Entry.user_remark", label="User Remark",
                   props={"doctype": "Payment Entry", "fieldname": "user_remark", "fieldtype": "Small Text"})
     onto.add_edge("DocType:Payment Entry", "hasField", "Field:Payment Entry.user_remark")
+    onto.add_node("Field:Report Column.width", label="Width",
+                  props={"doctype": "Report Column", "fieldname": "width", "fieldtype": "Int"})
     onto.add_node("Role:Asset User")
     text = ("Payment Entry shows the wrong exchange rate\n\n"
             "![image](https://github.com/user-attachments/assets/0b6c5f1e-2f7b-4c1e-9d3a-6a7e5f1b2c3d)\n"
@@ -91,6 +94,11 @@ def test_links_in_issue_text_match_no_concept():
     assert "payment entry" in shown and "user" not in shown and "asset" not in shown
     linked = "[the asset list](https://example.test/x) for each user"
     assert {"DocType:Asset", "DocType:User"} <= {nid for nid, _ in concepts_for_text(onto, linked)}
+    shot = ('Payment Entry rounds the rate\n\n<img width="1440" alt="Image" '
+            'src="https://github.com/user-attachments/assets/0b6c5f1e-2f7b-4c1e-9d3a-6a7e5f1b2c3d" />')
+    assert [nid for nid, _ in concepts_for_text(onto, shot, limit=50)] == ["DocType:Payment Entry"]
+    anchor = 'Open <a href="https://erp.example.test/app/x">Sales Invoice</a> and look at the total.'
+    assert "sale" in terms(anchor) and concepts_for_text(onto, anchor, limit=1)[0][0] == "DocType:Sales Invoice"
 
 
 def test_impact_of_the_policy_function_reaches_callers_doctypes_and_specs(onto):
