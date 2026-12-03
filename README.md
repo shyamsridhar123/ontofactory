@@ -55,7 +55,7 @@ Microsoft Decision-1.1 answers three questions about each issue: its work type, 
 
 ### Two maps brief the agents and feed the checks
 
-ontofactory builds an AST code graph of the app with graphify, or with Python's `ast` module. It also builds an ontology of the app: its entities, fields and roles, its lifecycle events, and the requirements and contracts in its specs. The ontology names no framework. An adapter reads one framework's declarations into it. The Frappe adapter reads DocTypes, custom fields and `hooks.py`. The Django adapter reads models, signals, transitions, URL names and role maps with Python's `ast` module, without Django installed. Each field gets a semantic type, such as money, and personal data gets a category from NVIDIA Auto Ontology's PII rules. Every agent gets a brief from the ontology. The agents that plan, implement and fix, and the over-promise reviewer, also get an impact list from both maps. The seven `ontofactory check` rules read the maps and the diff at the end of verify. By default they only log what they find.
+ontofactory builds an AST code graph of the app with graphify, or with Python's `ast` module. It also builds an ontology of the app: its entities, fields and roles, its lifecycle events, and the requirements and contracts in its specs. The ontology names no framework. An adapter reads one framework's declarations into it. The Frappe adapter reads DocTypes, custom fields and `hooks.py`. The Django adapter reads models, signals, transitions, URL names and role maps with Python's `ast` module, without Django installed. Each field gets a semantic type, such as money, and personal data gets a category from NVIDIA Auto Ontology's PII rules. `ontology export` writes the ontology as N-Triples, the schema as OWL and the SHACL shapes, with the standard library. The optional `semantica` extra adds Turtle, JSON-LD and `ontology shacl`, which checks the ontology with Semantica and pySHACL. Every agent gets a brief from the ontology. The agents that plan, implement and fix, and the over-promise reviewer, also get an impact list from both maps. The seven `ontofactory check` rules read the maps and the diff at the end of verify. By default they only log what they find.
 
 ### Proof-Driven Development for risky changes
 
@@ -99,7 +99,7 @@ Every command takes `--repo`, the target repository (default: the current folder
 Command | What it does
 --- | ---
 `index` | Builds the code graph of `[ontology] graph_paths`
-`ontology build` | Builds the ontology; `ontology stats` and `ontology validate` read the saved file; `ontology migrate` writes a saved version 1 ontology as version 2
+`ontology build` | Builds the ontology; `ontology stats` and `ontology validate` read the saved file; `ontology migrate` writes a saved version 1 ontology as version 2; `ontology export` writes it as RDF; `ontology shacl` checks it with SHACL
 `brief` | Prints the ontology brief that an agent prompt gets for a text
 `route` | Routes an issue text as the factory would, from the text alone
 `plan` | Runs intake, route and plan for an item, then prints its spec landscape and decision cards

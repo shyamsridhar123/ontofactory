@@ -53,6 +53,8 @@ src/ontofactory/
     autoontology/     NVIDIA Auto Ontology's PII rules (models.py, rules.py), vendored with its Apache-2.0 LICENSE
     query.py          concepts_for_text, impact(symbol), trace(requirement), neighbors
     brief.py          a brief of at most N tokens for an agent prompt; the impact text
+    rdf.py            canonical N-Triples out and back in, the schema as OWL, SHACL shapes (stdlib)
+    rdf_extra.py      Turtle, JSON-LD, SHACL validation and the OWL closure check, with the semantica extra
   adapters/
     __init__.py       Adapter, discovery, enabling, owned config keys, words, idioms, migration
     frappe/           Frappe DocType JSON, custom fields, hooks.py and controllers; check helpers; words
@@ -89,9 +91,10 @@ src/ontofactory/
     integrity.py      test integrity, the tests a branch adds or changes, and the checks frozen with a spec
     metrics.py        per-item and per-run metrics, escaped defects
 tests/                pytest; no network; engine and gh mocked
+tests_extras/         pytest for the semantica extra; every socket connection refused
 ```
 
-The optional extra `verify` adds hypothesis. CrossHair and graphify (0.9.91 or later, checked at run time) are found through `[tools]` in the config, then this checkout's gitignored `.tools/` folder, then PATH. The user's global tool installs are never touched.
+The optional extra `verify` adds hypothesis. The optional extra `semantica` adds Semantica 0.7.0, pySHACL 0.40.2, rdflib 7.6.0 and owlrl 7.6.2 for `ontology shacl` and the Turtle and JSON-LD exports. Only `ontology/rdf_extra.py` imports them, and only inside its functions. CI runs `tests_extras/` in its own job, `semantica-extras`, on Ubuntu and Windows, and the main test job installs no extra. CrossHair and graphify (0.9.91 or later, checked at run time) are found through `[tools]` in the config, then this checkout's gitignored `.tools/` folder, then PATH. The user's global tool installs are never touched.
 
 ## Ontology
 
@@ -174,6 +177,32 @@ Display words. Ids and props are neutral. The text that agents and people read t
 `brief.py`: `brief(onto, work_item_text, max_tokens=400, words=None) -> str`, with tokens estimated as characters / 4. Sections in priority order: entities (DocTypes with the Frappe words), Fields, Roles, Handlers, Contracts, Tests, Requirements. Lines are taken round-robin, so a tight budget still shows a little of each section. `impact_text(onto, text, max_tokens=400, words=None)` gives the impact of the three best matches, one line each.
 
 Every agent prompt gets the brief. A prompt with no slot for it, such as `fix.md` and `review_check.md`, gets it appended as a section of its own. The impact text lists the code-graph and ontology neighbours of the matched concepts, ordered by hop count and cut to 400 tokens. It goes to the plan, plan_test, plan_checks, implement, implement_test, over-promise review and fix prompts. The intent reviewer and the check reviewer do not get it. `[rules] brief-impact` in `shadow` or `off` gives agents neither.
+
+### RDF export
+
+The RDF export is optional. The build never calls it, and no stage or check rule reads it. `gates/MISSION.md` lists OWL and SHACL layers under the work not to do, because nothing in the factory would read them. The later request to use Semantica overrides that line, and the layers stay an export for tools outside the factory.
+
+`ontology/rdf.py` uses the standard library only.
+
+- `to_ntriples(onto)` writes canonical N-Triples. The lines are sorted and there are no blank nodes, so one graph always gives the same bytes.
+- A node's IRI is `urn:ontofactory:node:` plus its percent-encoded id. Classes, relations and the record fields (`status`, `confidence` and `prov_<key>`) are in `urn:ontofactory:schema#`.
+- Props are in a namespace of their own, `urn:ontofactory:prop#`. In the research's trial, one shared namespace gave 29 false violations: a prop named `status` or `guards` met the record field or the relation.
+- Labels are `rdfs:label`. Strings are plain literals, and bool, int and float are `xsd:boolean`, `xsd:integer` and `xsd:double`. Other values, such as None and lists, are JSON text with the datatype `urn:ontofactory:schema#json`.
+- Each edge gives its plain triple and a statement node, `urn:ontofactory:edge:<sha1 of src|rel|dst>`, of type `rdf:Statement`. The statement node holds the edge's subject, predicate, object and record.
+- Each record gets `prov:wasDerivedFrom` with its source and ref. A certified record also gets `prov:wasAttributedTo` with its approver.
+- `from_ntriples(text)` reads the export back to the same nodes and edges. `report` and `meta` are not part of the RDF.
+- `owl()` writes the schema as OWL: an `owl:Class` per class and an `owl:ObjectProperty` per relation. A relation with one domain or range gets that class, and a relation with several gets an `owl:unionOf`.
+- `shapes(onto)` writes SHACL Core shapes that check what `validate()` checks. Each class gets a closed shape with a property shape per allowed relation. The shapes also check the required props, status, confidence, semtype, one `hasField` owner per Field and an approver for each certified record.
+
+`ontology/rdf_extra.py` needs the `semantica` extra, and it imports the extra's packages inside its functions.
+
+- `serialize(nt, fmt)` writes Turtle or JSON-LD with rdflib.
+- `shacl(nt, shapes)` validates with Semantica's `run_shacl_validation`, which runs pySHACL with no inference.
+- `owl_wrong_types(nt, owl)` counts the `rdf:type` triples that the RDFS closure of the data and the OWL adds with a wrong class. owlrl computes the closure. The count is 0 when every edge is an allowed triple.
+
+Gate check C10 runs `ontology shacl` on Larkspur at ad5c817 and on the InvenTree 1.7.5 base, and the shapes find no violation in either. On a graph with four planted faults, the shapes and `validate()` name the same four nodes.
+
+The extra uses no other part of Semantica 0.7.0, because the research measured faults in those parts. Its OWL and SHACL generators keep only the first range of a relation and write no `owl:unionOf`, and its OWL under RDFS gave 6,648 wrong types on Larkspur. Its `OntologyValidator` returned valid for a contradiction and for a missing file. Its provenance checksum collides when a field boundary shifts.
 
 ## Router
 

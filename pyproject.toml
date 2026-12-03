@@ -9,6 +9,8 @@ dependencies = []
 
 [project.optional-dependencies]
 verify = ["hypothesis>=6.100"]
+# ontology shacl and the Turtle and JSON-LD exports (ontology/rdf_extra.py); no core module imports them
+semantica = ["semantica==0.7.0", "pyshacl==0.40.2", "rdflib==7.6.0", "owlrl==7.6.2"]
 
 [project.scripts]
 ontofactory = "ontofactory.cli:main"

@@ -26,10 +26,22 @@ role_maps = ["users.ruleset:get_ruleset_models"]
 
 `ontology migrate --in FILE --out FILE` writes a saved ontology of an older version as the current version 2. `Ontology.load` runs the same migration on each file it reads.
 
+`ontology export` writes the saved ontology, or the file `--in` names, as RDF. It writes to `--out`, or to standard output. `--format` chooses the output:
+
+- `nt`, the default: the graph as N-Triples. The lines are sorted and there are no blank nodes, so one graph always gives the same bytes. `--check` reads the N-Triples back and compares the nodes and edges with the source. It exits 1 when a record differs.
+- `owl`: the schema as OWL, in Turtle. This format reads no ontology.
+- `shacl`: the SHACL shapes for the ontology, in Turtle.
+- `ttl` and `jsonld`: the graph as Turtle or JSON-LD. These formats need the `semantica` extra.
+
+`ontology shacl` checks the ontology against its SHACL shapes with Semantica and pySHACL. It prints each violation and exits 1 when there is one. It needs the `semantica` extra. To install the extra, run `uv sync --extra semantica`. Without the extra, `ontology shacl` and the `ttl` and `jsonld` formats exit 2 and give the install command.
+
 ```bash
 ontofactory ontology build --repo ../larkspur-erp
 ontofactory ontology build --repo ../inventree
 ontofactory ontology migrate --in old/ontology.json --out ontology.v2.json
+ontofactory ontology export --repo ../larkspur-erp --out larkspur.nt --check
+ontofactory ontology export --format owl --out ontofactory.owl.ttl
+ontofactory ontology shacl --repo ../larkspur-erp
 ```
 
 ## brief

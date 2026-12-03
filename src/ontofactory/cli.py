@@ -16,6 +16,7 @@ import sys
 import time
 from collections import Counter
 from pathlib import Path
+from urllib.parse import unquote
 
 from . import __version__
 from .config import ConfigError, load_config
@@ -72,12 +73,18 @@ def parser() -> argparse.ArgumentParser:
     p = command("index", cmd_index, "build the code graph of [ontology] graph_paths (graphify, else pyast)")
     p.add_argument("--backend", choices=("auto", "graphify", "pyast"), default="auto")
 
-    p = command("ontology", cmd_ontology, "build .ontofactory/ontology.json, print its stats or problems, or migrate "
-                                            "a saved ontology to this version")
-    p.add_argument("action", choices=("build", "stats", "validate", "migrate"))
+    p = command("ontology", cmd_ontology, "build .ontofactory/ontology.json, print its stats or problems, migrate "
+                                            "a saved ontology to this version, export it as RDF, or check it with "
+                                            "SHACL")
+    p.add_argument("action", choices=("build", "stats", "validate", "migrate", "export", "shacl"))
     p.add_argument("--in", dest="source", metavar="FILE", help="a saved ontology to read in place of "
                                                                 ".ontofactory/ontology.json (migrate: required)")
-    p.add_argument("--out", metavar="FILE", help="migrate: where to write the migrated ontology")
+    p.add_argument("--out", metavar="FILE", help="migrate and export: where to write (export prints without it)")
+    p.add_argument("--format", choices=("nt", "owl", "shacl", "ttl", "jsonld"), default="nt",
+                   help="export: nt for N-Triples (default), owl for the schema and shacl for the shapes, both in "
+                        "Turtle; ttl (Turtle) and jsonld (JSON-LD) need the semantica extra")
+    p.add_argument("--check", action="store_true", help="export: read the N-Triples back and compare the nodes "
+                                                        "and edges with the source")
 
     p = command("route", cmd_route, "route a work item: the lane the factory would take, and the work type")
     p.add_argument("title", nargs="+", help="the issue title, or its whole text")
@@ -186,15 +193,79 @@ def cmd_ontology(args, repo: Path, config) -> int:
         print(f"wrote {Path(args.out).as_posix()}: version {SCHEMA_VERSION}, {len(onto.nodes)} nodes, "
               f"{len(onto.edges)} edges, {len(onto.validate())} problem(s)")
         return 0
+    if args.action == "export":
+        return _export(args, repo)
     onto = _saved_ontology(repo, args.source)
     if args.action == "stats":
         print(json.dumps(summary(onto), indent=2))
         return 0
+    if args.action == "shacl":
+        from .ontology import rdf, rdf_extra
+
+        conforms, results = _with_extra(rdf_extra.shacl, rdf.to_ntriples(onto), rdf.shapes(onto))
+        for focus, path, message in results:
+            print(f"{_short(focus)} {_short(path) or '-'}: {message}")
+        print(f"{'conforms' if conforms else f'{len(results)} result(s)'}: SHACL over {len(onto.nodes)} nodes and "
+              f"{len(onto.edges)} edges")
+        return 0 if conforms else 1
     problems = onto.validate()
     for problem in problems:
         print(problem)
     print(f"{len(problems)} problem(s) in {len(onto.nodes)} nodes and {len(onto.edges)} edges")
     return 1 if problems else 0
+
+
+def _export(args, repo: Path) -> int:
+    """`ontology export`: N-Triples, OWL or SHACL shapes in the core; Turtle and JSON-LD through the semantica
+    extra. --check reads the N-Triples back and compares the nodes and edges with the source."""
+    from .ontology import rdf
+
+    onto = _saved_ontology(repo, args.source) if args.format != "owl" or args.check else None
+    nt = rdf.to_ntriples(onto) if onto is not None else ""
+    if args.format == "owl":
+        text = rdf.owl()
+    elif args.format == "shacl":
+        text = rdf.shapes(onto)
+    elif args.format == "nt":
+        text = nt
+    else:
+        from .ontology import rdf_extra
+
+        text = _with_extra(rdf_extra.serialize, nt, args.format)
+    if args.out:
+        Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.out).write_text(text, encoding="utf-8", newline="\n")
+    else:
+        sys.stdout.write(text)
+    if not args.check:
+        return 0
+    back = rdf.from_ntriples(nt)
+    bad = [f"{part} {key!r}" for part, got, want in (("node", back.nodes, onto.nodes), ("edge", back.edges, onto.edges))
+           for key in sorted(want.keys() | got.keys(), key=repr) if got.get(key) != want.get(key)]
+    if bad:
+        print(f"check: {len(bad)} record(s) differ when the N-Triples are read back, first {bad[0]}", file=sys.stderr)
+        return 1
+    print(f"check: the N-Triples read back to the same {len(onto.nodes)} nodes and {len(onto.edges)} edges",
+          file=sys.stderr)
+    return 0
+
+
+def _with_extra(fn, *args):
+    """fn from ontology.rdf_extra; a missing extra is a usage error that names the install command."""
+    try:
+        return fn(*args)
+    except ImportError as exc:
+        raise CliError(str(exc)) from None
+
+
+def _short(iri: str) -> str:
+    """A node id for a node IRI, the local name for a schema or prop IRI, else the IRI."""
+    from .ontology.rdf import NODE, PROP, SCHEMA
+
+    for namespace in (NODE, SCHEMA, PROP):
+        if iri.startswith(namespace):
+            return unquote(iri[len(namespace):])
+    return iri
 
 
 def _saved_ontology(repo: Path, source: str | None = None):

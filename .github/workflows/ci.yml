@@ -39,3 +39,25 @@ jobs:
       - run: uv run pytest -q
 
       - run: uv run ontofactory --help
+
+  # The optional extra for `ontology shacl` and the Turtle and JSON-LD exports. The test job above installs no
+  # extra, so the core's tests run without the extra's packages.
+  semantica-extras:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - id: python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - uses: astral-sh/setup-uv@v6
+
+      - run: uv sync --extra semantica --python "${{ steps.python.outputs.python-path }}"
+
+      - run: uv run pytest -q tests_extras
