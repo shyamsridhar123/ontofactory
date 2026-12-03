@@ -559,9 +559,15 @@ class Code:
         self.roots = sorted(dict.fromkeys(roots), key=lambda r: -len(r[0]))  # longest package first
         self.idioms = idioms
         self._parsed: dict[tuple[Path, str], pyast.ModuleFacts | str] = {}
+        self._found: dict[str, tuple[pyast.ModuleFacts | None, str, str]] = {}
 
     def facts(self, module: str) -> tuple[pyast.ModuleFacts | None, str, str]:
-        """(facts, file ref, "") or (None, "", reason)."""
+        """(facts, file ref, "") or (None, "", reason), looked up once per module."""
+        if module not in self._found:
+            self._found[module] = self._lookup(module)
+        return self._found[module]
+
+    def _lookup(self, module: str) -> tuple[pyast.ModuleFacts | None, str, str]:
         for package, root in self.roots:
             if package and module != package and not module.startswith(package + "."):
                 continue
@@ -574,12 +580,11 @@ class Code:
         return None, "", f"no source for module {module!r} under the code paths"
 
     def function(self, dotted: str) -> pyast.FunctionFacts | None:
-        """The function or method pkg.mod.func / pkg.mod.Class.method, self-calls resolved."""
+        """The function or method pkg.mod.func / pkg.mod.Class.method, self-calls resolved (parse_file links them)."""
         parts = dotted.split(".")
         for i in range(len(parts) - 1, 0, -1):
             facts = self.facts(".".join(parts[:i]))[0]
             if facts is not None:
-                pyast.link([facts])
                 return pyast.resolve_dotted([facts], dotted)
         return None
 
