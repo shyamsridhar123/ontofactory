@@ -35,9 +35,13 @@ PROV = "http://www.w3.org/ns/prov#"
 JSON_TYPE = SCHEMA + "json"
 PREFIXES = {"rdf": RDF, "rdfs": RDFS, "xsd": XSD, "prov": PROV, "owl": "http://www.w3.org/2002/07/owl#",
             "sh": "http://www.w3.org/ns/shacl#", "s": SCHEMA, "shape": SHAPE}
+# What _literal writes for None and the other false values but "": validate() counts such an approver as none
+FALSE_VALUES = ('"null"^^s:json "[]"^^s:json "{}"^^s:json "0"^^xsd:integer "0.0"^^xsd:double "-0.0"^^xsd:double '
+                '"false"^^xsd:boolean')
 
-# String escapes: ECHAR for these seven, \uXXXX for the other control characters
-_ESCAPE = {i: f"\\u{i:04X}" for i in (*range(0x20), 0x7F)} | {ord(c): e for c, e in (
+# String escapes: ECHAR for these seven, \uXXXX for the other control characters and for U+0085, U+2028 and U+2029,
+# where str.splitlines() also breaks a line: each statement stays on one line for any line splitter
+_ESCAPE = {i: f"\\u{i:04X}" for i in (*range(0x20), 0x7F, 0x85, 0x2028, 0x2029)} | {ord(c): e for c, e in (
     ("\\", "\\\\"), ('"', '\\"'), ("\n", "\\n"), ("\r", "\\r"), ("\t", "\\t"), ("\b", "\\b"), ("\f", "\\f"))}
 _ECHAR = {"t": "\t", "b": "\b", "n": "\n", "r": "\r", "f": "\f", '"': '"', "'": "'", "\\": "\\"}
 _UNESCAPE = re.compile(r"\\(?:u([0-9A-Fa-f]{4})|U([0-9A-Fa-f]{8})|(.))")
@@ -117,14 +121,16 @@ def owl() -> str:
 
 
 def shapes(onto: Ontology) -> str:
-    """SHACL Core shapes as Turtle, for the data of onto:
+    """SHACL Core shapes as Turtle, for the data of onto. They check what validate() checks:
 
     - per class, a closed shape with one property shape per allowed relation, sh:or over several ranges;
     - the closed shapes ignore rdf:type, rdfs:label, the record fields, PROV-O and every prop key in onto;
-    - required props with sh:minCount 1; status in STATUSES, confidence from 0 to 1, semtype in SEMTYPES;
+    - required props, present and neither "" nor None; status in STATUSES, confidence from 0 to 1, semtype in SEMTYPES;
     - exactly one hasField owner per Field, of any class, as validate() counts them;
-    - a certified record needs prov_approver;
-    - one shape for edge statement nodes."""
+    - one class of CLASSES per record, and a node id of the form Class:key;
+    - one shape for edge statement nodes, whose subject and object must be nodes of the graph;
+    - a certified record needs prov_approver, and a false value (None, 0, False, an empty string, list or dict)
+      is none."""
     props = sorted({key for node in onto.nodes.values() for key in node["props"]})
     provs = sorted({"source", "ref", "approver"}
                    | {key for rec in (*onto.nodes.values(), *onto.edges.values()) for key in rec["prov"]})
@@ -147,7 +153,8 @@ def shapes(onto: Ontology) -> str:
             either = " ".join(f"[ sh:class s:{dst} ]" for dst in dsts)
             own.append(f"[ sh:path s:{rel} ; sh:class s:{dsts[0]} ]" if len(dsts) == 1 else
                        f"[ sh:path s:{rel} ; sh:or ( {either} ) ]")
-        own += [f"[ sh:path {_iri(PROP, key)} ; sh:minCount 1 ; sh:minLength 1 ]" for key in REQUIRED_PROPS[cls]]
+        own += [f'[ sh:path {_iri(PROP, key)} ; sh:minCount 1 ; sh:minLength 1 ; sh:not [ sh:in ( "null"^^s:json ) ] ; '
+                'sh:message "a required prop is missing" ]' for key in REQUIRED_PROPS[cls]]
         if cls == "Field":
             semtypes = " ".join(f'"{semtype}"' for semtype in SEMTYPES)
             own += [f'[ sh:path {_iri(PROP, "semtype")} ; sh:in ( {semtypes} ) ; '
@@ -157,11 +164,22 @@ def shapes(onto: Ontology) -> str:
                                                              *(_iri(PROP, key) for key in props)], own + checks))
     parts = [f"[ sh:path rdf:{part} ; sh:minCount 1 ; sh:maxCount 1 ; sh:nodeKind sh:IRI ]"
              for part in ("subject", "predicate", "object")]
+    parts += [f'[ sh:path ( rdf:{part} rdf:type ) ; sh:minCount 1 ; sh:message "an edge needs both its nodes" ]'
+              for part in ("subject", "object")]  # a node of the graph has its class
     out.append(_shape("Statement", "sh:targetClass rdf:Statement", ["rdf:type", *record], parts + checks))
+    classes = " ".join(f"s:{cls}" for cls in CLASSES)
+    out.append("shape:Typed a sh:NodeShape ;\n    sh:targetSubjectsOf s:status ;\n    sh:property [ sh:path rdf:type ; "
+               f'sh:minCount 1 ; sh:maxCount 1 ; sh:in ( {classes} rdf:Statement ) ; sh:message "a record needs one '
+               'class of CLASSES" ] .\n')
+    # a node IRI percent-encodes the id, so the ":" after the class is "%3A", and a key follows it
+    out.append('shape:Id a sh:NodeShape ;\n    sh:targetSubjectsOf s:status ;\n'
+               '    sh:message "a node id needs the form Class:key" ;\n'
+               '    sh:or ( [ sh:class rdf:Statement ] [ sh:pattern "%3A." ] ) .\n')
     out.append('shape:Certified a sh:NodeShape ;\n    sh:targetSubjectsOf s:status ;\n'
                '    sh:message "a certified record needs prov_approver" ;\n'
                '    sh:or ( [ sh:not [ sh:path s:status ; sh:hasValue "certified" ] ] '
-               f'[ sh:path {_iri(SCHEMA, "prov_approver")} ; sh:minCount 1 ; sh:minLength 1 ] ) .\n')
+               f'[ sh:path {_iri(SCHEMA, "prov_approver")} ; sh:minCount 1 ; sh:minLength 1 ; '
+               f'sh:not [ sh:in ( {FALSE_VALUES} ) ] ] ) .\n')
     return "\n".join(out)
 
 

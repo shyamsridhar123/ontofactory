@@ -2,6 +2,7 @@
 JSON-LD through rdflib, and the RDFS check of the OWL through owlrl. CI runs these with `uv sync --extra semantica`
 and `uv run pytest -q tests_extras`. conftest.py refuses every socket connection."""
 
+import hashlib
 import importlib.util
 import json
 import subprocess
@@ -92,6 +93,27 @@ def test_shacl_conforms_on_the_fixture_apps():
     for name, onto in fixture_apps().items():
         assert onto.validate() == [], name
         assert shacl(onto) == (True, []), name
+
+
+def test_shacl_rejects_what_validate_rejects_beyond_the_planted_faults():
+    """One fault per graph on the clean planted graph: a class outside CLASSES, an id with no key, an edge from a node
+    that does not exist, a required prop that is None, and a certified record whose approver is None or another
+    false value. validate() and SHACL each name one node; for the edge, SHACL names its statement node."""
+    prov = {"source": "test.planted", "ref": "tests_extras/test_semantica.py"}
+    ghost = "urn:ontofactory:edge:" + hashlib.sha1(b"Symbol:ghost|implements|Entity:Alpha").hexdigest()
+    faults = [(lambda o: o.add_node("Widget:w1", prov=prov), {"Widget:w1"}, {"Widget:w1"}),
+              (lambda o: o.add_node("Role:", prov=prov), {"Role:"}, {"Role:"}),
+              (lambda o: o.add_edge("Symbol:ghost", "implements", "Entity:Alpha", prov=prov), {"Symbol:ghost"},
+               {ghost}),
+              (lambda o: o.add_node("Field:Gamma.note", props={"fieldtype": None}), {"Field:Gamma.note"},
+               {"Field:Gamma.note"})]
+    faults += [(lambda o, a=approver: o.add_node("Role:Auditor", status="certified", prov=prov | {"approver": a}),
+                {"Role:Auditor"}, {"Role:Auditor"}) for approver in (None, "", 0, 0.0, False, [], {})]
+    for n, (plant, validated, focus) in enumerate(faults):
+        onto = planted(False)
+        plant(onto)
+        conforms, results = shacl(onto)
+        assert (named(onto.validate()), conforms, nodes(results)) == (validated, False, focus), n
 
 
 def test_the_shacl_command_exits_1_on_a_violation(tmp_path, capsys):

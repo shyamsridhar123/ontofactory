@@ -24,7 +24,8 @@ _IRI = r'<(?:[^\x00-\x20<>"{}|^`\\]|\\u[0-9A-Fa-f]{4}|\\U[0-9A-Fa-f]{8})*>'
 _LITERAL = (r'"(?:[^"\\\n\r]|\\[tbnrf"\'\\]|\\u[0-9A-Fa-f]{4}|\\U[0-9A-Fa-f]{8})*"'
             rf'(?:\^\^{_IRI}|@[A-Za-z]+(?:-[A-Za-z0-9]+)*)?')
 NT_LINE = re.compile(rf"{_IRI} {_IRI} (?:{_IRI}|{_LITERAL}) \.")
-TRICKY = 'a "quoted" \\ back\nslash\ttab \x01 _: café'
+# str.splitlines() also breaks a line at U+0085, U+2028 and U+2029, so the export escapes them too
+TRICKY = 'a "quoted" \\ back\nslash\ttab \x01 _: café\u2028line\x85next\u2029end'
 APPROVER = "Pat Lee (simulated)"
 
 
@@ -108,7 +109,7 @@ def test_each_node_has_its_class_label_props_and_record_fields():
         f'{TOTAL} <urn:ontofactory:prop#default> "null"^^<urn:ontofactory:schema#json> .',
         f'{TOTAL} <urn:ontofactory:prop#options> "[\\"a\\", 1]"^^<urn:ontofactory:schema#json> .',
         f'{TOTAL} <urn:ontofactory:prop#description> '
-        f'"a \\"quoted\\" \\\\ back\\nslash\\ttab \\u0001 _\\u003A café" .',
+        f'"a \\"quoted\\" \\\\ back\\nslash\\ttab \\u0001 _\\u003A café\\u2028line\\u0085next\\u2029end" .',
         f'{TOTAL} <urn:ontofactory:schema#prov_line> "7"^^<{XSD}integer> .',
     } <= lines
     role = "<urn:ontofactory:node:Role%3ASales%20Manager>"
@@ -176,7 +177,8 @@ def test_shapes_close_each_class_and_check_what_validate_checks():
             "prov:wasAttributedTo", "<urn:ontofactory:prop#ratio>", "<urn:ontofactory:prop#kind>"} <= set(ignored)
     assert "sh:property [ sh:path s:hasField ; sh:class s:Field ]" in text
     assert "sh:property [ sh:path s:verifies ; sh:or ( [ sh:class s:Contract ] [ sh:class s:Trusted ] ) ]" in text
-    assert "sh:property [ sh:path <urn:ontofactory:prop#fieldtype> ; sh:minCount 1 ; sh:minLength 1 ]" in text
+    assert ('sh:property [ sh:path <urn:ontofactory:prop#fieldtype> ; sh:minCount 1 ; sh:minLength 1 ; '
+            'sh:not [ sh:in ( "null"^^s:json ) ] ; sh:message "a required prop is missing" ]') in text  # None too
     assert "sh:property [ sh:path <urn:ontofactory:prop#semtype> ; sh:in ( " + " ".join(f'"{s}"' for s in SEMTYPES) \
         + ' ) ; sh:message "semtype is not one of SEMTYPES" ]' in text
     assert "sh:property [ sh:path [ sh:inversePath s:hasField ] ; sh:minCount 1 ; sh:maxCount 1 ]" in text
@@ -185,6 +187,35 @@ def test_shapes_close_each_class_and_check_what_validate_checks():
     assert "sh:minInclusive 0.0e0 ; sh:maxInclusive 1.0e0" in text
     assert "shape:Statement a sh:NodeShape ;\n    sh:targetClass rdf:Statement ;" in text
     assert "shape:Certified a sh:NodeShape ;\n    sh:targetSubjectsOf s:status ;" in text
+    # what validate() also rejects: a class outside CLASSES, an id with no key, an edge to or from no node, and a
+    # certified record whose approver is None or another false value
+    classes = " ".join(f"s:{cls}" for cls in CLASSES)
+    assert ("shape:Typed a sh:NodeShape ;\n    sh:targetSubjectsOf s:status ;\n    sh:property [ sh:path rdf:type ; "
+            f'sh:minCount 1 ; sh:maxCount 1 ; sh:in ( {classes} rdf:Statement ) ; sh:message "a record needs one '
+            'class of CLASSES" ] .\n') in text
+    assert ("shape:Id a sh:NodeShape ;\n    sh:targetSubjectsOf s:status ;\n    sh:message \"a node id needs the form "
+            "Class:key\" ;\n    sh:or ( [ sh:class rdf:Statement ] [ sh:pattern \"%3A.\" ] ) .\n") in text
+    for part in ("subject", "object"):
+        assert f'sh:property [ sh:path ( rdf:{part} rdf:type ) ; sh:minCount 1 ; sh:message "an edge needs both ' \
+               'its nodes" ]' in text
+    assert ('sh:not [ sh:in ( "null"^^s:json "[]"^^s:json "{}"^^s:json "0"^^xsd:integer "0.0"^^xsd:double '
+            '"-0.0"^^xsd:double "false"^^xsd:boolean ) ]') in text
+
+
+def test_export_to_standard_output_writes_the_bytes_out_writes(tmp_path):
+    """A pipe or console with another code page, here cp1252 as on Windows, gets the UTF-8 bytes with LF line ends
+    that --out writes, so what --check read back is what was printed."""
+    onto = sample()
+    onto.add_node("Entity:Café", label="Café → Ünïcode", props={"module": "Test"}, prov={"source": "test"})
+    path = tmp_path / "onto.json"
+    onto.save(path)
+    env = {key: value for key, value in os.environ.items() if key != "PYTHONUTF8"}
+    env |= {"PYTHONPATH": str(SRC), "PYTHONIOENCODING": "cp1252"}
+    proc = subprocess.run([sys.executable, "-c", "import sys; from ontofactory.cli import main; sys.exit(main())",
+                           "ontology", "export", "--in", str(path), "--check"], capture_output=True, env=env,
+                          cwd=tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == rdf.to_ntriples(onto).encode("utf-8")
 
 
 # ---------------------------------------------------------------- the export command

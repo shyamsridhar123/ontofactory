@@ -192,7 +192,7 @@ The RDF export is optional. The build never calls it, and no stage or check rule
 - Each record gets `prov:wasDerivedFrom` with its source and ref. A certified record also gets `prov:wasAttributedTo` with its approver.
 - `from_ntriples(text)` reads the export back to the same nodes and edges. `report` and `meta` are not part of the RDF.
 - `owl()` writes the schema as OWL: an `owl:Class` per class and an `owl:ObjectProperty` per relation. A relation with one domain or range gets that class, and a relation with several gets an `owl:unionOf`.
-- `shapes(onto)` writes SHACL Core shapes that check what `validate()` checks. Each class gets a closed shape with a property shape per allowed relation. The shapes also check the required props, status, confidence, semtype, one `hasField` owner per Field and an approver for each certified record.
+- `shapes(onto)` writes SHACL Core shapes that check what `validate()` checks. Each class gets a closed shape with a property shape per allowed relation. The shapes also check the class of each record, the `Class:key` form of each node id, the two nodes of each edge, the required props, status, confidence, semtype and one `hasField` owner per Field. A required prop must not be empty or None. A certified record needs an approver, and None, 0, False or an empty string, list or dict is no approver, as in `validate()`.
 
 `ontology/rdf_extra.py` needs the `semantica` extra, and it imports the extra's packages inside its functions.
 

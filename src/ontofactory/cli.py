@@ -235,7 +235,11 @@ def _export(args, repo: Path) -> int:
     if args.out:
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out).write_text(text, encoding="utf-8", newline="\n")
-    else:
+    elif hasattr(sys.stdout, "buffer"):  # the bytes --out writes, UTF-8 with LF, whatever the console's code page
+        sys.stdout.flush()
+        sys.stdout.buffer.write(text.encode("utf-8"))
+        sys.stdout.buffer.flush()
+    else:  # a text stream with no bytes under it, such as io.StringIO
         sys.stdout.write(text)
     if not args.check:
         return 0
