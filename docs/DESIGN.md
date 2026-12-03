@@ -1,12 +1,12 @@
 # ontofactory design
 
-This document describes how ontofactory works inside, at lane policy rule version 8. [Getting started](getting-started.md), [Configuration](configuration.md) and [Commands](commands.md) cover usage. [EVIDENCE.md](EVIDENCE.md) holds the measurements behind the choices below, and [HISTORY.md](HISTORY.md) holds the designs they replaced.
+This document describes how ontofactory works inside, at lane policy rule version 8. [Getting started](getting-started.md), [Configuration](configuration.md) and [Commands](commands.md) cover usage.
 
 Scope: a software factory that combines an AST code graph, a lifecycle ontology and a decision-model router, with Proof-Driven Development (PDD) gates taken from GitHub Next's PDD Kit. Test bed: the fictitious Larkspur Field Supply Co. on ERPNext v16.61.0 (repository `larkspur-erp`).
 
 ## Design rules
 
-Each rule comes from a measurement or a failure. [EVIDENCE.md](EVIDENCE.md#design-constraints) gives the source of each.
+Each rule comes from a measurement or a failure.
 
 1. Route once per work item, at a stage boundary, and store the decision. Per-turn routing made changes nobody needed.
 2. The ontology must reach the prompts and impact analysis, and each use must be measured against a control without it. A green test suite does not show that it did. Routing was measured that way and dropped the ontology, which gave Decision-1.1 no gain that could be credited to it.
@@ -174,7 +174,7 @@ The router ignores `lane:` and `type:` labels on the issue. Route posts its own 
 
 ### Routing state
 
-`state.routing_state(work_item)` is `{"item": {id, title, body, labels}, "facts": []}`: the issue text alone, with no code-graph or ontology fact. For the same id, title, body and labels, it is byte for byte the text-only state that both Decision-1.1 evaluations built, `routing_state(item, None)` at 0618645, so `facts` stays as an empty list. The inputs can differ. The second evaluation removed image tags, markdown images and GitHub attachment links from each body before it built the state, and neither evaluation sent labels. The factory sends the raw body and the issue's labels, less `lane:` and `type:`. So for an issue with screenshots (87 of the second evaluation's 201 primary issues) or with labels, the factory's request is one that neither evaluation measured. In those evaluations the facts gained nothing that could be credited to them, and over the 300 real issues they cost 2.3 times the input tokens. [EVIDENCE.md](EVIDENCE.md#decision-11) has the figures and their limits, and [HISTORY.md](HISTORY.md#facts-in-decision-11s-state) the facts the state held from rule version 5 to 7.
+`state.routing_state(work_item)` is `{"item": {id, title, body, labels}, "facts": []}`: the issue text alone, with no code-graph or ontology fact. For the same id, title, body and labels, it is byte for byte the text-only state that both Decision-1.1 evaluations built, `routing_state(item, None)` at 0618645, so `facts` stays as an empty list. The inputs can differ. The second evaluation removed image tags, markdown images and GitHub attachment links from each body before it built the state, and neither evaluation sent labels. The factory sends the raw body and the issue's labels, less `lane:` and `type:`. So for an issue with screenshots (87 of the second evaluation's 201 primary issues) or with labels, the factory's request is one that neither evaluation measured. In those evaluations the facts gained nothing that could be credited to them, and over the 300 real issues they cost 2.3 times the input tokens.
 
 The state is deterministic, JSON-serializable and at most 8,000 characters of canonical JSON (`sort_keys`, separators `,` and `:`, `ensure_ascii` false). When it is longer, the end of the body goes, and `trimmed` counts the characters that went. A cut counted in characters can shorten the JSON by more, since an escaped character takes two or more, and the `trimmed` key lengthens it. So the cut repeats until the state fits or the body is empty.
 

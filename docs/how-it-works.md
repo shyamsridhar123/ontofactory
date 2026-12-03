@@ -1,6 +1,6 @@
 # How it works
 
-This page follows a GitHub issue through ontofactory: the stages, how route picks a lane, what each lane and verify do, and the factory log. [DESIGN.md](DESIGN.md) covers the internals, and [EVIDENCE.md](EVIDENCE.md) the measurements behind them.
+This page follows a GitHub issue through ontofactory: the stages, how route picks a lane, what each lane and verify do, and the factory log. [DESIGN.md](DESIGN.md) covers the internals.
 
 <p>
   <picture>
@@ -40,13 +40,6 @@ Route runs once per item, at the commit where `factory/<item-id>` starts. It use
 
 With backend `md1`, or `auto` while `ONTOFACTORY_DECISION_ENDPOINT` is set, Microsoft Decision-1.1 answers the questions. It reads a JSON state that `router/state.py` builds from the issue alone: its id, title, body and labels. The state is at most 8,000 characters. When it is longer, the end of the body goes, and the state counts the characters that went under `trimmed`.
 
-Decision-1.1 reads the issue text alone. Two preregistered evaluations compared its lanes with and without code-graph and ontology facts in its state:
-
-- On 208 written Larkspur items, it acted on the agreed lane for 97.1% of them with the facts and for 97.1% with the text alone (p = 1.0).
-- On 201 real frappe/erpnext issues, labelled from the changes that fixed them, the facts scored 83.1% against 78.1% for the text alone. Another issue's facts also scored 83.1%, so the gain cannot be credited to what the facts say. Through the lane policy below, with every router rule in block mode (larkspur-erp 388125e's `[rules]`), the three arms scored 84.6% (facts), 85.1% (text) and 85.6% (another issue's facts). Over all 300 sampled issues, the facts cost 2.3 times the input tokens.
-
-Both tests have limits. The first used model-written items, and the second used model-made labels with moderate agreement. Each ran on one Decision-1.1 deployment on one day. Neither test sent labels, and the second removed screenshot markup from each body. The factory sends the issue's labels and its raw body, so for an issue with labels or screenshots it sends a request that neither test measured. [EVIDENCE.md](EVIDENCE.md#decision-11) gives the limits in full.
-
 `router/policy.py` turns the answers into a lane:
 
 1. A choice is decided when its top probability reaches `act_threshold` (0.70). A yes or no is decided at `noul_yes` (0.80) or above, or at `noul_no` (0.20) or below.
@@ -55,7 +48,7 @@ Both tests have limits. The first used model-written items, and the second used 
 4. The keyword rule is the floor: human for a title phrased as a question, proof when its money or access words match, test otherwise. The live lane is the stricter of the keyword lane and the router's lane, in the order test, proof, human.
 5. `[rules]` modes decide when the router's lane acts. With the defaults, the router can raise the lane above the keyword lane but cannot lower it. A router lane below the keyword lane is a router downgrade. It is logged in shadow, and it acts only when `router-downgrade` is `block`.
 
-The route line records which part set the lane, as `lane_source`: keyword, router or abstention. It also records the rule version, 8. Rule version 8 took the code-graph and ontology facts out of Decision-1.1's state, and rule version 7 retired the typed-fact rule, which raised a lane to proof on role and money concept hits. [HISTORY.md](HISTORY.md) says why.
+The route line records which part set the lane, as `lane_source`: keyword, router or abstention. It also records the rule version, 8.
 
 A failed call stops the route. When the reply names an error, or answers no question usably, route fails and no other model sets the lane. When Decision-1.1 leaves one question unusable, the local model answers that question, and a reason line says so. Backend `md1` without an endpoint is a configuration error.
 

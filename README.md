@@ -12,8 +12,7 @@
 <p align="center">
   <a href="docs/getting-started.md">Getting started</a> &middot;
   <a href="docs/how-it-works.md">How it works</a> &middot;
-  <a href="docs/commands.md">Commands</a> &middot;
-  <a href="docs/EVIDENCE.md">Evidence</a>
+  <a href="docs/commands.md">Commands</a>
 </p>
 
 ontofactory takes a GitHub issue through twelve stages, from intake to a merged, deployed and smoke-tested change. Claude Code agents on Microsoft Foundry write the plan, the code and the fixes. Each issue gets a lane, and the lane sets how much proof its change needs: tests, a formal spec, or a person's decision.
@@ -52,7 +51,7 @@ A test-lane item can still move to the proof lane. A test-lane agent can send it
 
 ### Routing reads the issue text
 
-Microsoft Decision-1.1 answers three questions about each issue: its work type, its lane, and whether it touches money or access. It reads the issue's title, body and labels, and no code. A keyword rule sets the floor, so by default the router can raise a lane but not lower it. Two preregistered evaluations found no lane gain that could be credited to code-graph and ontology facts, so the router does not read them.
+Microsoft Decision-1.1 answers three questions about each issue: its work type, its lane, and whether it touches money or access. It reads the issue's title, body and labels, and no code. A keyword rule sets the floor, so by default the router can raise a lane but not lower it.
 
 ### Two maps brief the agents and feed the checks
 
@@ -113,14 +112,7 @@ Command | What it does
 
 ## Status
 
-ontofactory is at version 0.2.0. Its test bed is [larkspur-erp](https://github.com/shyamsridhar123/larkspur-erp), an ERPNext v16.61.0 sandbox for Larkspur Field Supply Co., a fictitious firm. Approvals there are simulated.
-
-- On 2026-11-26 and 27, three sandbox items went from issue to smoke test: LFS-3 in the test lane, LFS-1 in the proof lane, and the incident INC-9. That build ran its agents in the GitHub Copilot CLI and had no factory log yet.
-- The current build has run no item yet. It has the Claude Code engine, the factory log, and lanes that Decision-1.1 picks from the issue text. Its test suite passes in CI.
-- From the issue text alone, Decision-1.1 acted on the agreed lane for 97.1% of 208 written Larkspur items and 78.1% of 201 real ERPNext issues. The keyword rule scored 45.2% and 65.2% on the same items. Models wrote the labels in both studies.
-- The pilot that compares the full factory with a lean one has not run.
-
-[docs/EVIDENCE.md](docs/EVIDENCE.md) gives each figure with its source and limits.
+ontofactory is at version 0.2.0. Its test bed is [larkspur-erp](https://github.com/shyamsridhar123/larkspur-erp), an ERPNext v16.61.0 sandbox for Larkspur Field Supply Co., a fictitious firm. Approvals there are simulated. The current build has run no item yet, and its test suite passes in CI.
 
 ## Docs
 
@@ -131,5 +123,3 @@ ontofactory is at version 0.2.0. Its test bed is [larkspur-erp](https://github.c
 | [Configuration](docs/configuration.md) | Set up `.ontofactory/config.toml`, the rule modes and the environment variables |
 | [Commands](docs/commands.md) | Look up each command's options, with an example |
 | [Design](docs/DESIGN.md) | Change ontofactory itself: package layout, ontology schema, router, PDD engine, factory log and replay |
-| [Evidence](docs/EVIDENCE.md) | Check the measurements behind the design, with their sources and limits |
-| [History](docs/HISTORY.md) | See the designs ontofactory used before and why they changed |
