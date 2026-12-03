@@ -72,8 +72,12 @@ def parser() -> argparse.ArgumentParser:
     p = command("index", cmd_index, "build the code graph of [ontology] graph_paths (graphify, else pyast)")
     p.add_argument("--backend", choices=("auto", "graphify", "pyast"), default="auto")
 
-    p = command("ontology", cmd_ontology, "build .ontofactory/ontology.json, or print its stats or problems")
-    p.add_argument("action", choices=("build", "stats", "validate"))
+    p = command("ontology", cmd_ontology, "build .ontofactory/ontology.json, print its stats or problems, or migrate "
+                                            "a saved ontology to this version")
+    p.add_argument("action", choices=("build", "stats", "validate", "migrate"))
+    p.add_argument("--in", dest="source", metavar="FILE", help="a saved ontology to read in place of "
+                                                                ".ontofactory/ontology.json (migrate: required)")
+    p.add_argument("--out", metavar="FILE", help="migrate: where to write the migrated ontology")
 
     p = command("route", cmd_route, "route a work item: the lane the factory would take, and the work type")
     p.add_argument("title", nargs="+", help="the issue title, or its whole text")
@@ -172,7 +176,17 @@ def cmd_ontology(args, repo: Path, config) -> int:
                                   "saved": (repo / ONTOLOGY_FILE).as_posix()}
         print(json.dumps(report, indent=2))
         return 0
-    onto = _saved_ontology(repo)
+    if args.action == "migrate":
+        if not (args.source and args.out):
+            raise CliError("migrate needs --in FILE and --out FILE")
+        from .ontology import SCHEMA_VERSION, Ontology
+
+        onto = Ontology.load(args.source)
+        onto.save(args.out)
+        print(f"wrote {Path(args.out).as_posix()}: version {SCHEMA_VERSION}, {len(onto.nodes)} nodes, "
+              f"{len(onto.edges)} edges, {len(onto.validate())} problem(s)")
+        return 0
+    onto = _saved_ontology(repo, args.source)
     if args.action == "stats":
         print(json.dumps(summary(onto), indent=2))
         return 0
@@ -183,10 +197,10 @@ def cmd_ontology(args, repo: Path, config) -> int:
     return 1 if problems else 0
 
 
-def _saved_ontology(repo: Path):
+def _saved_ontology(repo: Path, source: str | None = None):
     from .ontology import Ontology
 
-    path = repo / ONTOLOGY_FILE
+    path = Path(source) if source else repo / ONTOLOGY_FILE
     if not path.is_file():
         raise CliError(f"no {path.as_posix()}: run `ontofactory ontology build` first")
     return Ontology.load(path)
@@ -204,9 +218,10 @@ def _ontology(repo: Path, config):
 
 
 def cmd_brief(args, repo: Path, config) -> int:
+    from .adapters import words
     from .ontology import brief, estimate_tokens
 
-    text = brief(_ontology(repo, config), " ".join(args.text), args.max_tokens)
+    text = brief(_ontology(repo, config), " ".join(args.text), args.max_tokens, words(config))
     if not text:
         print("no ontology concept matched this text", file=sys.stderr)
         return 0

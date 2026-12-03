@@ -1,70 +1,107 @@
-"""A short ontology brief for an agent prompt: matched DocTypes, key fields, handlers, contracts, tests."""
+"""A short ontology brief for an agent prompt: matched entities, key fields, handlers, contracts, tests; and the impact
+text, the reach of the concepts a text names. Both print in the words of the first enabled adapter."""
 
 from __future__ import annotations
 
 import math
 
-from .query import concepts_for_text, fields_for_text, roles_for_text
+from .query import concepts_for_text, fields_for_text, impact, roles_for_text
 from .store import Ontology
+from .words import NEUTRAL_WORDS, show_id
 
 CHARS_PER_TOKEN = 4
 TITLE = "Ontology brief (statuses other than confirmed are marked):"
 MAX_LINE = 160
 PER_SECTION = 8
+NO_MATCH = "No ontology concept matched this item."
 
 
 def estimate_tokens(text: str) -> int:
     return math.ceil(len(text) / CHARS_PER_TOKEN)
 
 
-def brief(onto: Ontology, work_item_text: str, max_tokens: int = 400) -> str:
+def brief(onto: Ontology, work_item_text: str, max_tokens: int = 400, words: dict[str, str] | None = None) -> str:
     """At most max_tokens (estimated as chars / 4) of context for a work item, or "" if nothing matched.
 
-    Sections in priority order: DocTypes, Fields, Handlers, Contracts, Tests, Requirements. Lines are
-    taken round-robin (the first line of every section, then the second, ...) so a tight budget still
-    shows a little of each; a line that does not fit is skipped and shorter later lines may still fit.
+    Sections in priority order: entities, Fields, Roles, Handlers, Contracts, Tests, Requirements. Lines are taken
+    round-robin (the first line of every section, then the second, ...) so a tight budget still shows a little of
+    each; a line that does not fit is skipped and shorter later lines may still fit. words: the adapter's words
+    (adapters.words), NEUTRAL_WORDS when None.
     """
     scored = concepts_for_text(onto, work_item_text, limit=12)
-    return _fit(_sections(onto, scored, work_item_text), max(0, max_tokens) * CHARS_PER_TOKEN)
+    return _fit(_sections(onto, scored, work_item_text, words or NEUTRAL_WORDS), max(0, max_tokens) * CHARS_PER_TOKEN)
 
 
-def _sections(onto: Ontology, scored: list[tuple[str, float]], text: str = "") -> list[tuple[str, list[str]]]:
+def impact_text(onto: Ontology, text: str, max_tokens: int = 400, words: dict[str, str] | None = None) -> str:
+    """The reach (impact) of the three concepts that best match text, one line each, cut to max_tokens."""
+    reports = [impact(onto, nid) for nid, _ in concepts_for_text(onto, text, limit=3)]
+    return impact_lines(reports, max_tokens, words or NEUTRAL_WORDS)
+
+
+def impact_lines(reports: list[dict], max_tokens: int, words: dict[str, str]) -> str:
+    """One line per concept. Each list is in hop order (impact), and the text keeps the first n ids of every list
+    for the largest n that fits max_tokens (characters / 4); a cut list says how many it left out. Entity and Event
+    ids, and the entities list, are named in words."""
+    if not reports:
+        return NO_MATCH
+
+    def text(n: int) -> str:
+        lines = []
+        for report in reports:
+            parts = [f"{words['entities_key'] if key == 'entities' else key} "
+                     + ", ".join([show_id(v, words) for v in values[:n]]
+                                 + ([f"{len(values) - n} more"] if len(values) > n else []))
+                     for key, values in report.items() if key != "node" and values]
+            lines.append(f"- {show_id(report['node'], words)}: " + ("; ".join(parts) or "nothing else reachable"))
+        return "\n".join(lines)
+
+    budget, best = max_tokens * CHARS_PER_TOKEN, text(0)
+    # ponytail: renders once per n, fine for three concepts; bisect n if reports grow long
+    for n in range(1, max((len(v) for r in reports for k, v in r.items() if k != "node"), default=0) + 1):
+        if len(candidate := text(n)) > budget:
+            break
+        best = candidate
+    return best if len(best) <= budget else best[:budget - 3] + "..."
+
+
+def _sections(onto: Ontology, scored: list[tuple[str, float]], text: str,
+              words: dict[str, str]) -> list[tuple[str, list[str]]]:
     hits = [nid for nid, _ in scored]
-    doctypes: list[str] = []
+    entities: list[str] = []
     fields: list[str] = []
     reqs: list[str] = []
     for nid in hits:
         node = onto.nodes[nid]
-        if node["cls"] == "DocType":
-            _add(doctypes, nid)
+        if node["cls"] == "Entity":
+            _add(entities, nid)
         elif node["cls"] == "Field":
             _add(fields, nid)
-            owner = f"DocType:{node['props'].get('doctype')}"
+            owner = f"Entity:{node['props'].get('entity')}"
             if owner in onto.nodes:
-                _add(doctypes, owner)
+                _add(entities, owner)
         elif node["cls"] in ("Requirement", "DecisionCard"):
             _add(reqs, nid)
 
-    # Two-step retrieval: the best-matching DocTypes first, then their own fields ranked by the text's terms.
-    best = max((s for nid, s in scored if nid.startswith("DocType:")), default=0.0)
-    primary = [nid for nid, s in scored if nid.startswith("DocType:") and best and s >= 0.85 * best]
+    # Two-step retrieval: the best-matching entities first, then their own fields ranked by the text's terms.
+    best = max((s for nid, s in scored if nid.startswith("Entity:")), default=0.0)
+    primary = [nid for nid, s in scored if nid.startswith("Entity:") and best and s >= 0.85 * best]
     scoped = [f for f, _ in fields_for_text(onto, primary, text)] if text else []
     fields = scoped + [f for f in fields if f not in scoped]
-    roles = roles_for_text(onto, text) if text else []
-    # Focus DocTypes (the primary matches and the owners of the ranked fields) come first and are the only
-    # ones whose handlers and controllers are listed; weaker matches follow in the DocTypes section.
+    roles = roles_for_text(onto, text, words["pseudo_roles"].splitlines()) if text else []
+    # Focus entities (the primary matches and the owners of the ranked fields) come first and are the only ones
+    # whose handlers and implementations are listed; weaker matches follow in the entities section.
     focus: list[str] = []
-    for dt in primary + [f"DocType:{onto.nodes[f]['props'].get('doctype')}" for f in scoped]:
-        if dt in onto.nodes:
-            _add(focus, dt)
-    doctypes = focus + [d for d in doctypes if d not in focus] if focus else doctypes
+    for eid in primary + [f"Entity:{onto.nodes[f]['props'].get('entity')}" for f in scoped]:
+        if eid in onto.nodes:
+            _add(focus, eid)
+    entities = focus + [e for e in entities if e not in focus] if focus else entities
 
-    handlers: list[tuple[str, str, str]] = []  # (symbol, DocEvent, edge status)
-    controllers: list[tuple[str, str]] = []
-    for dt in (focus or doctypes):
-        for on in onto.inn(dt, "on"):
+    handlers: list[tuple[str, str, str]] = []  # (symbol, event, edge status)
+    implementations: list[tuple[str, str]] = []
+    for eid in (focus or entities):
+        for on in onto.inn(eid, "on"):
             handlers += [(h["src"], on["src"], h["status"]) for h in onto.inn(on["src"], "handles")]
-        controllers += [(c["src"], dt) for c in onto.inn(dt, "implements")]
+        implementations += [(c["src"], eid) for c in onto.inn(eid, "implements")]
     symbols = {s for s, _, _ in handlers}
     for sym in sorted(symbols):
         for e in onto.out(sym):
@@ -91,11 +128,12 @@ def _sections(onto: Ontology, scored: list[tuple[str, float]], text: str = "") -
             _add(tests, t["src"])
 
     return [
-        ("DocTypes", [_doctype_line(onto.nodes[d]) for d in doctypes]),
+        (words["Entities"], [_entity_line(onto.nodes[e], words) for e in entities]),
         ("Fields", [_field_line(onto.nodes[f]) for f in fields]),
         ("Roles", [f"- {r.split(':', 1)[1]}" for r in roles]),
         ("Handlers", [f"- {s.split(':', 1)[1]} on {ev.split(':', 1)[1]}{_mark(st)}" for s, ev, st in handlers]
-         + [f"- {s.split(':', 1)[1]} (controller of {dt.split(':', 1)[1]})" for s, dt in controllers]),
+         + [f"- {s.split(':', 1)[1]} ({words['implements_note']} {e.split(':', 1)[1]})"
+            for s, e in implementations]),
         ("Contracts", [_contract_line(onto.nodes[c]) for c in contracts if c in onto.nodes]),
         ("Tests", [f"- {t.split(':', 1)[1]}{_mark(onto.nodes[t]['status'])}" for t in tests if t in onto.nodes]),
         ("Requirements", [_requirement_line(onto.nodes[r]) for r in reqs if r in onto.nodes]),
@@ -111,19 +149,19 @@ def _mark(status: str) -> str:
     return "" if status == "confirmed" else f" [{status}]"
 
 
-def _doctype_line(node: dict) -> str:
+def _entity_line(node: dict, words: dict[str, str]) -> str:
     props = node["props"]
     notes = [f"module {props['module']}"] if props.get("module") else []
-    notes += ["submittable"] * bool(props.get("is_submittable")) + ["child table"] * bool(props.get("istable"))
+    notes += [words["lockable"]] * bool(props.get("lockable")) + [words["child"]] * bool(props.get("child"))
     notes += ["metadata not loaded"] * bool(props.get("stub"))
     return f"- {node['label']}" + (f" ({', '.join(notes)})" if notes else "")
 
 
 def _field_line(node: dict) -> str:
     props = node["props"]
-    line = f"- {props.get('doctype')}.{props.get('fieldname')}: {props.get('fieldtype')}"
-    if props.get("fieldtype") in ("Link", "Table", "Table MultiSelect") and props.get("options"):
-        line += f" -> {props['options']}"
+    line = f"- {props.get('entity')}.{props.get('fieldname')}: {props.get('fieldtype')}"
+    if props.get("target"):
+        line += f" -> {props['target']}"
     return line + (" (custom)" if props.get("custom") else "")
 
 

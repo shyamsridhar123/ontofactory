@@ -53,11 +53,14 @@ crosshair = "../ontofactory/.tools/verify/Scripts/crosshair.exe"
 | | `app_package` | empty | The app under change, such as `larkspur` |
 | | `default_branch` | `main` | The branch items start from and merge into |
 | | `protected_paths` | empty | Paths implement and fix may not change; a trailing `/` names a folder |
-| `[ontology]` | `doctype_sources` | empty | Folders with `*/doctype/<name>/<name>.json` |
-| | `modules` | empty (all) | Frappe modules to keep |
+| `[ontology]` | `adapters` | empty | The adapters to use, in order. When it is empty, each adapter whose own keys are set is used |
 | | `code_paths` | empty | Source folders the ontology build reads for handlers, controllers, custom fields and spec targets |
 | | `graph_paths` | empty | Source folders for the code graph |
-| | `money_fields` | empty | `"DocType.fieldname"` of fields R-MONEY treats as money besides Currency and Percent fields |
+| | `money_fields` | empty | `"Entity.fieldname"` of fields R-MONEY treats as money besides fields of semtype money or percent |
+| | `framework_packages` | empty | Top-level packages that B1 and R-ACCESS count as the framework, besides the adapters' own |
+| | `access_calls` | empty | Dotted functions that check access; R-ACCESS flags a changed function that calls one |
+| | `doctype_sources` | empty | Frappe adapter: folders with `*/doctype/<name>/<name>.json`, or single DocType files |
+| | `modules` | empty (all) | Frappe adapter: the Frappe modules to keep |
 | `[router]` | `backend` | `auto` | `auto`, `md1`, `local` or `rule` |
 | | `act_threshold` | 0.70 | A choice question is decided at this top probability |
 | | `noul_yes`, `noul_no` | 0.80, 0.20 | A yes or no question is decided at or beyond these |
@@ -76,6 +79,16 @@ crosshair = "../ontofactory/.tools/verify/Scripts/crosshair.exe"
 | `[tools]` | `graphify`, `crosshair` | empty | Tool paths; a relative path is relative to the repository root, a bare name is looked up on PATH |
 
 With `trusted_command` set, verify refuses a run at the base until `reset_command` is set too. Otherwise the base would reuse the test site that the head's run migrated.
+
+## Adapters
+
+The ontology names no framework. An adapter reads one framework's declarations into it: entities, fields, roles, events and entry points. Each adapter owns some `[ontology]` keys, and setting one of them turns that adapter on. The Larkspur config sets `doctype_sources`, so it uses the Frappe adapter with no `adapters` key.
+
+The adapter also gives the words that agents read. With the Frappe adapter, the brief says DocTypes, the impact text names `DocType:` ids, and a check finding says submittable, `no_copy` and `allow_on_submit`. With no adapter, the text uses neutral words such as Entities and lockable.
+
+| Adapter | Keys it owns | Reads |
+| --- | --- | --- |
+| `frappe` | `doctype_sources`, `modules` | DocType JSON, `fixtures/custom_field.json`, literal `create_custom_fields` calls under `code_paths`, `hooks.py` doc_events and controllers |
 
 ## Rules
 

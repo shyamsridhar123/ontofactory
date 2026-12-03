@@ -579,16 +579,21 @@ def test_render_prompt_fills_known_keys_and_keeps_unknown_ones(tmp_path, monkeyp
     assert out == "Item LFS-1: Body has {braces} and {item_id}\nLeft alone: {not_given}\n"
 
 
+WORDS = {"entities_word"}  # the adapter's words fill these (SPEC section 5.5)
 TEMPLATE_FIELDS = {
-    "plan": {"item_id", "issue_title", "issue_body", "ontology_brief", "impact", "repo_conventions"},
-    "plan_test": {"item_id", "issue_title", "issue_body", "ontology_brief", "impact", "repo_conventions"},
+    "plan": {"item_id", "issue_title", "issue_body", "ontology_brief", "impact", "repo_conventions", *WORDS,
+             "entity_word", "metadata_files", "framework_imports", "framework", "framework_names", "guard_forms",
+             "worked_example"},
+    "plan_test": {"item_id", "issue_title", "issue_body", "ontology_brief", "impact", "repo_conventions", *WORDS,
+                  "entity_word"},
     "review_intent": {"item_id", "issue_title", "issue_body", "ontology_brief"},
-    "review_overpromise": {"item_id", "issue_title", "ontology_brief", "impact"},
-    "implement": {"item_id", "issue_title", "ontology_brief", "impact", "repo_conventions"},
-    "implement_test": {"item_id", "issue_title", "ontology_brief", "impact", "repo_conventions"},
+    "review_overpromise": {"item_id", "issue_title", "ontology_brief", "impact", *WORDS},
+    "implement": {"item_id", "issue_title", "ontology_brief", "impact", "repo_conventions", *WORDS,
+                  "framework_imports", "framework", "test_site"},
+    "implement_test": {"item_id", "issue_title", "ontology_brief", "impact", "repo_conventions", *WORDS},
     "fix": {"item_id", "counterexamples", "surviving_mutants", "failing_tests", "fail_to_pass", "check_findings",
-            "repo_conventions", "impact"},
-    "plan_checks": {"item_id", "issue_title", "checks", "ontology_brief", "impact", "repo_conventions"},
+            "repo_conventions", "impact", *WORDS, "copy_rule", "test_site"},
+    "plan_checks": {"item_id", "issue_title", "checks", "ontology_brief", "impact", "repo_conventions", *WORDS},
     "review_check": {"item_id", "path", "frozen", "changed"},
 }
 
@@ -617,14 +622,20 @@ GUARD_ID = re.compile(r"[a-z_]\w*(?:[.:][A-Za-z_]\w*)+|[A-Z][\w ]*\w(?:\.[a-z_]\
 
 def test_plan_teaches_guards_values_r_guard_can_resolve():
     """R-GUARD fires on a guards value that names no Symbol, DocEvent, DocType or Field id, and LFS-1's planner copied
-    plan.md's prose example into all nine of its guards. Every guards value the template shows is one such id, and
-    the rule names the accepted forms and sends prose to assumes."""
-    text = (claude.PROMPTS / "plan.md").read_text(encoding="utf-8")
-    guards = re.findall(r'guards="([^"]*)"', text)
-    assert len(guards) >= 2 and all(GUARD_ID.fullmatch(g) for g in guards), guards
-    assert "Stock Entry.before_submit" in guards and 'assumes="hooks.py doc_events runs ' in text
-    rule = next(line for line in text.splitlines() if "`guards`" in line)
-    assert all(form in rule for form in ("DocType.event", "DocType.fieldname", "`assumes`"))
+    plan.md's prose example into all nine of its guards. Every guards value the template shows, in the Frappe words and
+    in the neutral words, is one such id, and the rule names the accepted forms and sends prose to assumes."""
+    from ontofactory.adapters.frappe import ADAPTER
+    from ontofactory.ontology import NEUTRAL_WORDS
+
+    for words, forms in ((ADAPTER.words, ("DocType.event", "DocType.fieldname")),
+                         (NEUTRAL_WORDS, ("Entity.event", "Entity.fieldname"))):
+        text = render_prompt("plan", **words)
+        guards = re.findall(r'guards="([^"]*)"', text)
+        assert len(guards) >= 2 and all(GUARD_ID.fullmatch(g) for g in guards), guards
+        assert "Stock Entry.before_submit" in guards
+        rule = next(line for line in text.splitlines() if "`guards`" in line)
+        assert all(form in rule for form in (*forms, "`assumes`"))
+    assert 'assumes="hooks.py doc_events runs ' in render_prompt("plan", **ADAPTER.words)
 
 
 def test_the_fix_agent_never_gets_a_finding_only_the_proof_lane_can_clear():

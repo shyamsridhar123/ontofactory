@@ -5,12 +5,14 @@ from pathlib import Path
 
 import pytest
 
-from ontofactory.pyast import field_access, index_package, parse_file, resolve_dotted
+from ontofactory.pyast import Idioms, field_access, index_package, parse_file, resolve_dotted
 
 FIXTURE = Path(__file__).parent / "fixtures" / "pycode"
 LFS = FIXTURE / "lfs"
 SO_CLASS = "lfs.overrides.sales_order.LarkspurSalesOrder"
 ERP_SO_CLASS = "erpnext.selling.doctype.sales_order.sales_order.SalesOrder"
+# the Frappe adapter's accessors: doc.get("f") reads f; doc.set, db_set and append write it
+DOC = Idioms(read_calls=frozenset({"get"}), write_calls=frozenset({"set", "db_set", "append"}))
 
 
 @pytest.fixture(scope="module")
@@ -60,7 +62,7 @@ def test_calls_resolve_through_module_names_and_imports():
 
 
 def test_field_access_on_a_doc_event_handler():
-    validate = parse_file(LFS / "policy" / "approval.py", "lfs.policy.approval").functions[0]
+    validate = parse_file(LFS / "policy" / "approval.py", "lfs.policy.approval", DOC).functions[0]
     reads, writes = field_access(validate, "doc")
     assert reads == {"additional_discount_percentage", "discount_checks", "po_no", "name"}
     assert writes == {"approval_level", "approval_status", "discount_checks", "po_no"}
@@ -85,7 +87,7 @@ def test_field_access_edge_cases(tmp_path):
             row.qty = doc.qty
         """,
     )
-    handler = parse_file(tmp_path / "h.py", "h").functions[0]
+    handler = parse_file(tmp_path / "h.py", "h", DOC).functions[0]
     assert handler.params == ["doc", "args", "row", "kw"]
     assert field_access(handler, "doc") == ({"items", "qty"}, {"a", "b", "c", "d", "taxes"})
     assert field_access(handler, "row") == (set(), {"qty"})
@@ -117,7 +119,7 @@ def test_child_row_loops_bind_their_variable_to_the_table_they_iterate(tmp_path)
             row = None
         """,
     )
-    handler = parse_file(tmp_path / "h.py", "h").functions[0]
+    handler = parse_file(tmp_path / "h.py", "h", DOC).functions[0]
     assert handler.rows == {"line": ("doc", "items"), "split": ("tax", "splits"), "tax": ("doc", "taxes")}
     assert field_access(handler, "line") == ({"amount"}, set())
     assert field_access(handler, "tax") == ({"rate", "splits"}, set())
@@ -142,7 +144,7 @@ def test_calls_record_the_parameter_or_row_each_argument_passes(tmp_path):
             pass
         """,
     )
-    handler, helper = parse_file(tmp_path / "h.py", "h").functions
+    handler, helper = parse_file(tmp_path / "h.py", "h", DOC).functions
     assert {c.expr: c.passes for c in handler.calls} == {
         "helper": {0: "doc"}, "price": {0: "doc", "line": "row"}, "audit": {}, "other": {0: "method"}}
     assert (helper.params, helper.positional) == (["order", "extra", "rest", "row", "options"], 2)
@@ -290,3 +292,37 @@ def test_unparseable_files_are_recorded_and_skipped_dirs_ignored(tmp_path):
     assert [f.qualname for f in facts["good"].functions] == ["good.ok"]
     with pytest.raises(SyntaxError):
         parse_file(tmp_path / "bad.py", "bad")
+
+
+def test_idioms_decide_which_calls_are_field_access(tmp_path):
+    """The default idioms read plain attribute access and `for r in obj.rel` loops only (SPEC section 5.3). An adapter
+    adds accessor calls, row calls that end a chain (obj.rel.all(), obj.rel.filter(...).order_by(...)), and
+    getattr and setattr with a literal name."""
+    write(
+        tmp_path,
+        "h.py",
+        """
+        def handler(order, method=None):
+            order.get("a")
+            order.set("b", 1)
+            getattr(order, "c")
+            setattr(order, "d", 2)
+            for line in order.lines.all():
+                line.qty
+            for row in order.items.filter(x=1).order_by("idx"):
+                row.rate = 1
+            for tax in order.taxes:
+                tax.amount
+        """,
+    )
+    plain = parse_file(tmp_path / "h.py", "h").functions[0]
+    assert field_access(plain, "order") == ({"lines", "items", "taxes"}, set())
+    assert plain.rows == {"tax": ("order", "taxes")}
+    django = Idioms(row_calls=frozenset({"all", "filter", "order_by"}), builtin_access=True)
+    typed = parse_file(tmp_path / "h.py", "h", django).functions[0]
+    assert typed.rows == {"line": ("order", "lines"), "row": ("order", "items"), "tax": ("order", "taxes")}
+    assert field_access(typed, "order") == ({"c", "lines", "items", "taxes"}, {"d"})
+    assert field_access(typed, "row") == (set(), {"rate"})
+    frappe = parse_file(tmp_path / "h.py", "h", DOC).functions[0]
+    assert field_access(frappe, "order") == ({"a", "lines", "items", "taxes"}, {"b"})
+    assert index_package(tmp_path, "", django)[0].functions[0].rows == typed.rows

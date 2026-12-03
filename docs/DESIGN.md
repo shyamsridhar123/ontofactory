@@ -46,12 +46,16 @@ src/ontofactory/
   pyast.py            stdlib ast facts for Python files
   ast_index.py        code graph: graphify adapter (subprocess, optional) with a pyast fallback
   ontology/
-    schema.py         classes, relations, allowed (class, relation, class) triples, required props
-    store.py          Ontology graph: nodes and edges, provenance, status, validate(), load and save JSON
-    frappe.py         Frappe DocType JSON and hooks.py to domain concepts and mappings
-    build.py          metadata + code graph + specs to ontology; the confirm-or-drop rule
+    schema.py         classes, relations, allowed (class, relation, class) triples, required props, semtypes
+    store.py          Ontology graph: nodes and edges, provenance, status, validate(), load, migrate and save JSON
+    build.py          code graph + adapters + specs to ontology; Emit, the confirm-or-drop rule, pii
+    words.py          the neutral display words and prompt passages
+    autoontology/     NVIDIA Auto Ontology's PII rules (models.py, rules.py), vendored with its Apache-2.0 LICENSE
     query.py          concepts_for_text, impact(symbol), trace(requirement), neighbors
-    brief.py          a brief of at most N tokens for an agent prompt
+    brief.py          a brief of at most N tokens for an agent prompt; the impact text
+  adapters/
+    __init__.py       Adapter, discovery, enabling, owned config keys, words, idioms, migration
+    frappe/           Frappe DocType JSON, custom fields, hooks.py and controllers; check helpers; words
   router/
     contract.py       typed questions (choice, noul), answers with probabilities, thresholds, abstention
     features.py       text features and the keyword rule's word lists
@@ -95,18 +99,20 @@ Node: `{"id": str, "cls": str, "label": str, "props": dict, "prov": {"source": s
 
 Edge: `{"src": str, "rel": str, "dst": str, "prov": {...}, "status": ..., "confidence": float}`
 
-Classes: `DocType, Field, Role, Module, Symbol, DocEvent, WorkItem, Requirement, DecisionCard, Contract, Trusted, Test, Verification, Mutant, Receipt, RoutingDecision, PullRequest, Deployment, Incident`.
+Classes: `Entity, Field, Role, Module, Symbol, Event, EntryPoint, WorkItem, Requirement, DecisionCard, Contract, Trusted, Test, Verification, Mutant, Receipt, RoutingDecision, PullRequest, Deployment, Incident`.
+
+The classes name no framework. An Entity is a type of business record; in a Frappe app it is a DocType. An Event is a point in an entity's lifecycle, such as a doc_events entry. An EntryPoint is a named way in from outside, such as a URL name. The Frappe adapter reads no EntryPoint.
 
 Allowed triples. Anything else fails `validate()`.
 
 ```
-DocType hasField Field          Field linksTo DocType          DocType hasChild DocType
-Role canRead DocType            Role canWrite DocType          Role canSubmit DocType
+Entity hasField Field           Field linksTo Entity           Entity hasChild Entity
+Role canRead Entity             Role canWrite Entity           Role canSubmit Entity
 Module defines Symbol           Symbol calls Symbol            Module imports Module
-Symbol implements DocType       Symbol handles DocEvent        DocEvent on DocType
-Symbol readsField Field         Symbol writesField Field
+Symbol implements Entity        Symbol handles Event           Event on Entity
+Symbol readsField Field         Symbol writesField Field       Symbol serves EntryPoint
 WorkItem states Requirement     DecisionCard resolves Requirement
-Requirement refinedBy Contract  Contract constrains Symbol     Requirement concerns DocType
+Requirement refinedBy Contract  Contract constrains Symbol     Requirement concerns Entity
 Requirement concerns Field      Trusted guards Symbol          Test verifies Contract
 Test verifies Trusted           Verification evidences Contract Mutant mutates Symbol
 Mutant killedBy Contract        Receipt covers Requirement     RoutingDecision routes WorkItem
@@ -114,17 +120,43 @@ PullRequest implements WorkItem Deployment includes PullRequest Incident observe
 Incident opens WorkItem         Incident suspects PullRequest
 ```
 
-Ids are `cls:key`, for example `DocType:Sales Order`, `Field:Sales Order.additional_discount_percentage`, `Symbol:larkspur.policy.discount.required_approval`, `Requirement:LFS-1.R2` and `Contract:LFS-1.C3`. Frappe core extracted to `.ontofactory/upstream/frappe-core` gets symbol ids under `frappe-core.`, because a config path cannot name its package.
+Ids are `cls:key`, for example `Entity:Sales Order`, `Field:Sales Order.additional_discount_percentage`, `Event:Sales Order.before_submit`, `Symbol:larkspur.policy.discount.required_approval`, `Requirement:LFS-1.R2` and `Contract:LFS-1.C3`. The adapter chooses the entity key; for Frappe it is the DocType name. Frappe core extracted to `.ontofactory/upstream/frappe-core` gets symbol ids under `frappe-core.`, because a config path cannot name its package.
 
-Field props: `doctype`, `fieldname`, `fieldtype`, `options` when set, `custom` for a custom field, and each of `no_copy`, `allow_on_submit`, `reqd`, `read_only`, `permlevel`, `set_only_once`, `fetch_from`, `default` and `unique` that the definition states. An explicit 0 is kept, so a rule can tell a stated 0 from a default. Custom fields come from `fixtures/custom_field.json` and from literal `create_custom_fields` calls under `code_paths`; a call whose fields are computed in code is skipped with a warning. `readsField` and `writesField` come from attribute access (and `get`, `set`, `db_set` and `append` with a literal name) on a hook handler's doc, on the child rows it loops over, and in the module functions either is passed to. An access is kept only when the DocType has the field.
+Entity props: `module`, `child`, `lockable` (the record can be locked, as a submitted DocType is), `stub` for an entity that was only named, and `table`.
 
-Status rule. An edge that an LLM or a name match proposes starts as `proposed`. `build.py` promotes it to `confirmed` only when a deterministic check passes: the field exists in DocType metadata, the handler resolves to a symbol in the AST, or the test exists and ran. It drops proposed edges that fail. `certified` needs a recorded human approver. graphify labels map EXTRACTED to confirmed, INFERRED to proposed and AMBIGUOUS to ambiguous. Impact analysis follows confirmed calls only. `ontology build` also reads each spec's `receipt.json` and confirms the contracts and trusted entries it shows proved, checked or passed, while the spec still has the hash the receipt was written for.
+Field props: `entity`, `fieldname`, `fieldtype` (the native type, such as `Currency`), `semtype`, `options` when set, `target` for a reference or children field, `column`, `custom` for a custom field, `pii` and `pii_from`, and each of `copy_off`, `edit_after_lock`, `required`, `read_only`, `access_level`, `set_once`, `derived_from`, `default` and `unique` that the definition states. An explicit 0 is kept, so a rule can tell a stated 0 from a default.
 
-`Ontology` API: `add_node(...)`, `add_edge(...)`, `get(id)`, `out(id, rel=None)`, `inn(id, rel=None)`, `validate() -> list[str]`, `save(path)`, `load(path)`, `stats() -> dict`, `merge(other)`.
+`semtype` is one of `schema.SEMTYPES`: money, percent, number, currency, reference, children, status, enum, identifier, temporal, boolean, text and other. `validate()` rejects any other value, and it reports a Field that does not have exactly one `hasField` owner. R-MONEY reads money and percent.
 
-`query.py`: `concepts_for_text(onto, text, limit=10) -> list[(node_id, score)]` matches labels, field names and synonyms, with case and plural folding. A link or an image tag in the text matches nothing: an http or https URL up to a space, quote or angle bracket, the target of a markdown link or image, or a whole HTML `<img>` tag. GitHub attachment links (`github.com/user-attachments/assets/...`) used to name User and Asset on most issues with a screenshot, and the width and alt words of an `<img>` tag named width and image fields. `impact(onto, symbol_id, depth=3) -> dict` gives callers, DocTypes, requirements, contracts and tests. `trace(onto, requirement_id) -> dict`.
+`pii` is one of the 14 categories of NVIDIA Auto Ontology's PII rules. An adapter declares it first: for Frappe, a Data field with options Email, Phone or IBAN, and a Password field. The build then runs Auto Ontology's own rules, vendored in `ontology/autoontology/`, on each other field that holds a value, and tags the field when they decide PII at confidence 0.9 or more. The rules read the column or field name and the entity's label, never a value. No check rule reads `pii`. `ontology stats` counts it.
 
-`brief.py`: `brief(onto, work_item_text, max_tokens=400) -> str`, with tokens estimated as characters / 4. Sections in priority order: DocTypes, Fields, Roles, Handlers, Contracts, Tests, Requirements. Lines are taken round-robin, so a tight budget still shows a little of each section.
+`readsField` and `writesField` come from attribute access on a seeded name, such as a hook handler's document, on the child rows it loops over, and in the module functions either is passed to. The adapter's idioms add accessor calls: `get`, `set`, `db_set` and `append` with a literal name for Frappe. An access is kept only when the entity has the field.
+
+Status rule. An edge that an LLM or a name match proposes starts as `proposed`. `build.py` promotes it to `confirmed` only when a deterministic check passes: the field exists in the declarations, the handler resolves to a symbol in the AST, or the test exists and ran. It drops proposed edges that fail. `certified` needs a recorded human approver. graphify labels map EXTRACTED to confirmed, INFERRED to proposed and AMBIGUOUS to ambiguous. Impact analysis follows confirmed calls only. `ontology build` also reads each spec's `receipt.json` and confirms the contracts and trusted entries it shows proved, checked or passed, while the spec still has the hash the receipt was written for.
+
+A saved ontology is version 2: `{"version": 2, "meta": {"adapters": {name: VERSION}}, "report": ..., "nodes": [...], "edges": [...]}`. `Ontology.load` migrates a version 1 file through the Frappe adapter, which wrote it: it renames classes, ids and props, then computes `semtype`, `target`, `table` and `pii` with the functions the build uses. `ontofactory ontology migrate --in v1.json --out v2.json` runs the same migration.
+
+`Ontology` API: `add_node(...)`, `add_edge(...)`, `get(id)`, `out(id, rel=None)`, `inn(id, rel=None)`, `validate() -> list[str]`, `save(path)`, `load(path)`, `stats() -> dict`, `merge(other)`, and `meta`.
+
+### Adapters
+
+`adapters/__init__.py` finds each adapter module under `ontofactory.adapters`, so no core file names a framework. An adapter owns `[ontology]` keys; setting one enables it, and `[ontology] adapters` lists the adapters in order when you want to name them. The build runs in this order:
+
+1. Merge the code graph, and confirm or drop the edges it only inferred.
+2. Run each enabled adapter's `read()`, in config order. An adapter writes through `build.Emit`, the build's one writer.
+3. Follow field flow from the seeds the adapters planted.
+4. Fill `pii` from Auto Ontology's rules.
+5. Read specs and their evidence, then run `promote_evidenced`.
+
+An adapter reads files only. It never imports or runs target code, and it opens no socket, database or subprocess.
+
+The Frappe adapter (`adapters/frappe/`) reads `<module>/doctype/<name>/<name>.json`, `fixtures/custom_field.json`, literal `create_custom_fields` calls under `code_paths`, `hooks.py` doc_events and the controller naming convention. It owns `doctype_sources` and `modules`. For the check rules it gives the DocPerm rows, the `has_permission` and `permission_query_conditions` hooks, and what the test site runs by itself: `after_install` and each `patches.txt` module.
+
+Display words. Ids and props are neutral. The text that agents and people read takes its words from the first enabled adapter (`adapters.words`, over `ontology.words.NEUTRAL_WORDS`). With the Frappe words, an entity is a DocType and an event a DocEvent in the brief, the impact text, the check findings and the prompts. The prompts hold placeholders, such as `{entities_word}` and `{worked_example}`, that the words fill.
+
+`query.py`: `concepts_for_text(onto, text, limit=10) -> list[(node_id, score)]` matches labels, field names and synonyms, with case and plural folding. A link or an image tag in the text matches nothing: an http or https URL up to a space, quote or angle bracket, the target of a markdown link or image, or a whole HTML `<img>` tag. GitHub attachment links (`github.com/user-attachments/assets/...`) used to name User and Asset on most issues with a screenshot, and the width and alt words of an `<img>` tag named width and image fields. `impact(onto, symbol_id, depth=3) -> dict` gives callers, entities, requirements, contracts and tests. `trace(onto, requirement_id) -> dict`.
+
+`brief.py`: `brief(onto, work_item_text, max_tokens=400, words=None) -> str`, with tokens estimated as characters / 4. Sections in priority order: entities (DocTypes with the Frappe words), Fields, Roles, Handlers, Contracts, Tests, Requirements. Lines are taken round-robin, so a tight budget still shows a little of each section. `impact_text(onto, text, max_tokens=400, words=None)` gives the impact of the three best matches, one line each.
 
 Every agent prompt gets the brief. A prompt with no slot for it, such as `fix.md` and `review_check.md`, gets it appended as a section of its own. The impact text lists the code-graph and ontology neighbours of the matched concepts, ordered by hop count and cut to 400 tokens. It goes to the plan, plan_test, plan_checks, implement, implement_test, over-promise review and fix prompts. The intent reviewer and the check reviewer do not get it. `[rules] brief-impact` in `shadow` or `off` gives agents neither.
 

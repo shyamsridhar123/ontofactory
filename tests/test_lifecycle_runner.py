@@ -707,20 +707,6 @@ def test_brief_impact_not_in_block_mode_gives_no_agent_a_brief_or_impact(f, mode
     assert (item.metrics["brief_tokens"], item.metrics["impact_tokens"]) == (0, 0)
 
 
-def test_impact_text_keeps_the_nearest_ids_of_every_list_within_its_token_cap():
-    """Each list is ordered by hop count (ontology.impact); the text keeps the first ids of every list, as many as
-    the cap allows, and says how many it left out."""
-    from ontofactory.lifecycle.runner import IMPACT_MAX_TOKENS, _impact_text
-
-    near = [f"Symbol:app.near_{n:03}" for n in range(300)]
-    report = {"node": "DocType:Sales Order", "callers": near, "symbols": near, "fields": ["Field:Sales Order.a"]}
-    text = _impact_text([report])
-    assert len(text) <= IMPACT_MAX_TOKENS * 4 and text.startswith("- DocType:Sales Order: callers Symbol:app.near_000, ")
-    assert "Field:Sales Order.a" in text and " more" in text and "near_299" not in text
-    assert _impact_text([{"node": "Field:X.y", "callers": ["Symbol:a"]}]) == "- Field:X.y: callers Symbol:a"
-    assert _impact_text([]) == "No ontology concept matched this item."
-
-
 def test_planning_agents_may_change_only_the_items_spec_dir(f):
     def plan_writes_code(root, spec):
         (root / "app").mkdir(exist_ok=True)
@@ -2833,3 +2819,34 @@ def test_agent_lines_name_the_processes_the_engine_killed_after_the_call(f):
     f.runner().run("LFS-1", issue=1, stop_after="plan")
     (call,) = agent_calls(f)
     assert call["survivors"] == left
+
+
+def test_render_template_fills_a_template_and_appends_what_it_has_no_slot_for(tmp_path):
+    """render_template is Runner._render without a Runner (SPEC section 5.5): placeholders it has no value for stay as
+    written, a required value with no placeholder is appended, and given is the brief and impact text it carries."""
+    from ontofactory.lifecycle.runner import render_template
+
+    (tmp_path / "x.md").write_text("Item {item_id} in {entities_word}: {unknown}\n\n{impact}\n", encoding="utf-8")
+    values = {"item_id": "A-1", "entities_word": "DocTypes", "ontology_brief": "B", "impact": "I"}
+    prompt, given = render_template("x", values, prompts_dir=tmp_path)
+    assert prompt == "Item A-1 in DocTypes: {unknown}\n\nI\n\n# Ontology brief\n\nB\n"
+    assert given == "B\n\nI"
+    assert render_template("x", {**values, "ontology_brief": ""}, prompts_dir=tmp_path)[1] == "I"
+
+
+def test_every_word_placeholder_in_the_prompts_has_a_neutral_and_a_frappe_text():
+    """The prompts name no framework: each framework passage is a placeholder that the words fill (SPEC section 5.5),
+    and the neutral words and every adapter's words fill each one."""
+    from ontofactory import adapters
+    from ontofactory.lifecycle.runner import render_template
+    from ontofactory.ontology import NEUTRAL_WORDS
+
+    used = {m for p in PROMPTS_DIR.glob("*.md") for m in re.findall(r"\{(\w+)\}", p.read_text(encoding="utf-8"))}
+    words = used & set(NEUTRAL_WORDS)
+    assert {"entities_word", "entity_word", "metadata_files", "framework_imports", "framework", "framework_names",
+            "guard_forms", "test_site", "copy_rule", "worked_example"} == words
+    for adapter in adapters.available().values():
+        assert words <= set(adapter.words), adapter.name
+    for name in sorted(p.stem for p in PROMPTS_DIR.glob("*.md")):
+        prompt, _ = render_template(name, dict(NEUTRAL_WORDS))
+        assert not any("{" + w + "}" in prompt for w in words), name

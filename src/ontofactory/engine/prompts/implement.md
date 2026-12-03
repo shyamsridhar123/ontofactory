@@ -14,7 +14,7 @@ Ontology brief:
 
 {ontology_brief}
 
-Impact analysis (callers, DocTypes, requirements, contracts and tests reachable from the code you will touch):
+Impact analysis (callers, {entities_word}, requirements, contracts and tests reachable from the code you will touch):
 
 {impact}
 
@@ -30,13 +30,13 @@ Repository conventions:
    - lives at the module path and has the name given by `target` in contracts.py ("<module>:<function>"), importable from the repository root;
    - has parameters named exactly like the keys of `spec.domain(...)`, because the factory calls it with those keyword arguments, and accepts the values the domains produce (role sets arrive as tuples of strings);
    - returns the values the ensures clauses compare against;
-   - imports only the standard library: no frappe or erpnext import anywhere in its module, not even inside a function, and no database, network, clock, randomness or global state. The factory imports it without Frappe installed.
+   - imports only the standard library: no {framework_imports} import anywhere in its module, not even inside a function, and no database, network, clock, randomness or global state. The factory imports it without {framework} installed.
 4. Keep the glue thin. It reads the document and the session, converts values to the pure function's inputs (for example a percentage to whole basis points, with the rounding the decision cards settled), calls the pure function by importing it, and acts on the result. It makes no business decision of its own and never copies the pure function's logic. Register hooks exactly as the plan names them.
 5. Trusted-boundary tests and smoke scenarios: a separate agent wrote the ones the plan names before the spec was approved, and specs/{item_id}/checks.json freezes them with it. Do not change them: make the code pass them. If one cannot pass because the test itself is wrong, or because the framework does not behave as the contract assumes, treat it as a contract problem (see the end). A separate reviewer compares any change to a frozen check with the frozen version, and the factory refuses a change that weakens an assertion.
 6. Verify needs at least one test that fails on the base branch and passes on this branch. A new trusted-boundary test usually is one; if none is, add a repository test for the change that fails without it and passes with it, where the repository's test conventions put tests.
 7. Never weaken anything to get a pass: no skipped tests, no xfail, no removed or loosened assertions, no special cases for particular inputs.
 8. Do not add dependencies. Follow the repository's formatting and lint rules.
-9. Run the fast checks listed in build-plan.md and in the repository conventions, and fix what they report in the code you wrote. Some tests need the live sandbox or a Frappe test site and may not run here; name each one you could not run and say why.
+9. Run the fast checks listed in build-plan.md and in the repository conventions, and fix what they report in the code you wrote. Some tests need the live sandbox or {test_site} and may not run here; name each one you could not run and say why.
 10. Do not commit, push, open pull requests or deploy. The factory does that after verification.
 
 Run every shell command as its own Bash call, from the folder you start in, written only as `python -m pytest <args>`, `pytest <args>`, `python -m py_compile <files>` or `python -m ruff <args>`. Do not add cd, &&, ;, ||, a pipe, a redirection or a $ variable such as $?. Other forms and other programs may be denied without running, and the Bash result already shows the output and whether the command failed.

@@ -7,7 +7,7 @@ from collections import Counter
 from collections.abc import Iterable
 from pathlib import Path
 
-from .schema import CLASSES, REQUIRED_PROPS, STATUS_RANK, STATUSES, split_id, validate_triple
+from .schema import CLASSES, REQUIRED_PROPS, SCHEMA_VERSION, SEMTYPES, STATUS_RANK, STATUSES, split_id, validate_triple
 
 EdgeKey = tuple[str, str, str]
 
@@ -18,13 +18,15 @@ class Ontology:
     Re-adding an existing node or edge merges into it: props update, a given label replaces, status and
     confidence only rise (ambiguous < proposed < confirmed < certified), and a given prov replaces the
     old one unless it comes with a lower status. Insertion does not check the schema; validate() does.
-    `report` holds what build dropped and warned about ({"dropped": [...], "warnings": [...]}).
+    `report` holds what build dropped and warned about ({"dropped": [...], "warnings": [...]}), and `meta` what made
+    the graph ({"adapters": {name: VERSION}}).
     """
 
     def __init__(self) -> None:
         self.nodes: dict[str, dict] = {}
         self.edges: dict[EdgeKey, dict] = {}
         self.report: dict[str, list] = {"dropped": [], "warnings": []}
+        self.meta: dict = {}
         self.rev = 0  # bumped on every add; query.py keys its cache on it
         self._out: dict[str, dict[EdgeKey, dict]] = {}
         self._in: dict[str, dict[EdgeKey, dict]] = {}
@@ -100,6 +102,8 @@ class Ontology:
             if missing:
                 problems.append(f"{name}: missing required props {missing}")
             problems += _check(name, node)
+            if node["cls"] == "Field":
+                problems += _field(name, node, self._in.get(nid, {}))
         for key in sorted(self.edges):
             edge = self.edges[key]
             name = f"edge {edge['src']} -{edge['rel']}-> {edge['dst']}"
@@ -119,15 +123,19 @@ class Ontology:
         }
         nodes = ",\n".join(_dump(self.nodes[k]) for k in sorted(self.nodes))
         edges = ",\n".join(_dump(self.edges[k]) for k in sorted(self.edges))
-        text = f'{{"version": 1,\n"report": {_dump(report)},\n"nodes": [\n{nodes}\n],\n"edges": [\n{edges}\n]}}\n'
+        text = (f'{{"version": {SCHEMA_VERSION},\n"meta": {_dump(self.meta)},\n"report": {_dump(report)},\n'
+                f'"nodes": [\n{nodes}\n],\n"edges": [\n{edges}\n]}}\n')
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8", newline="\n")
 
     @classmethod
     def load(cls, path: str | Path) -> Ontology:
-        """Returns a new Ontology; it does not fill the instance it is called on."""
+        """Returns a new Ontology; it does not fill the instance it is called on. A file of an older version is
+        migrated first (migrate)."""
         data = json.loads(Path(path).read_text(encoding="utf-8"))
+        if data.get("version", 1) != SCHEMA_VERSION:
+            data = migrate(data)
         onto = cls()
         for n in data.get("nodes", []):
             onto.add_node(n["id"], n.get("cls"), n.get("label"), n.get("props"), n.get("prov"),
@@ -137,6 +145,7 @@ class Ontology:
                           e.get("confidence", 1.0))
         report = data.get("report") or {}
         onto.report = {"dropped": list(report.get("dropped", [])), "warnings": list(report.get("warnings", []))}
+        onto.meta = dict(data.get("meta") or {})
         return onto
 
     def stats(self) -> dict:
@@ -159,6 +168,26 @@ class Ontology:
             mine = self.report.setdefault(part, [])
             mine += [x for x in other.report.get(part, []) if x not in mine]
         return self
+
+
+def migrate(data: dict) -> dict:
+    """A saved ontology of an older version as this version: renamed by the adapter that claims it, then given the
+    props the build computes (ontofactory.adapters.migrate)."""
+    from ontofactory.adapters import migrate as through_adapters
+
+    return through_adapters(data)
+
+
+def _field(name: str, node: dict, owners: dict) -> list[str]:
+    """A Field's semtype is one of SEMTYPES, and exactly one hasField edge, from any node, owns it."""
+    problems = []
+    semtype = node["props"].get("semtype")
+    if semtype not in (None, "") and semtype not in SEMTYPES:
+        problems.append(f"{name}: semtype {semtype!r} is not one of SEMTYPES")
+    count = sum(1 for key in owners if key[1] == "hasField")
+    if count != 1:
+        problems.append(f"{name}: {count} hasField owners, not 1")
+    return problems
 
 
 def _status(status: str) -> str:

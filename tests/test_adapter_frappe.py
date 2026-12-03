@@ -1,9 +1,13 @@
-"""Frappe metadata readers against the fixture app: DocType JSON, custom fields, hooks.py doc_events."""
+"""The Frappe adapter: its metadata readers against the fixture app (DocType JSON, custom fields, hooks.py doc_events),
+the semantic type of each fieldtype, declared personal data and its display words."""
 
 import json
 from pathlib import Path
 
-from ontofactory.ontology import frappe
+import pytest
+
+from ontofactory.adapters.frappe import ADAPTER, declared_pii, semtype
+from ontofactory.adapters.frappe import reader as frappe
 
 APP = Path(__file__).parent / "fixtures" / "frappe_app"
 FIELD_ORDER = APP / "field_sales" / "doctype" / "field_order" / "field_order.json"
@@ -131,3 +135,55 @@ def test_hooks_last_assignment_wins_and_missing_doc_events_is_empty(tmp_path):
 
 def test_controller_file_by_convention():
     assert frappe.controller_file(frappe.read_doctype(FIELD_ORDER)) == FIELD_ORDER.with_suffix(".py")
+
+
+@pytest.mark.parametrize(("fieldname", "fieldtype", "options", "want"), [
+    ("naming_series", "Select", "SO-.YYYY.-", ("identifier", "")),
+    ("grand_total", "Currency", "currency", ("money", "")),
+    ("discount", "Percent", "", ("percent", "")),
+    ("customer", "Link", "Customer", ("reference", "Customer")),
+    ("party", "Dynamic Link", "party_type", ("reference", "")),
+    ("items", "Table", "Sales Order Item", ("children", "Sales Order Item")),
+    ("taxes", "Table MultiSelect", "Tax Row", ("children", "Tax Row")),
+    ("status", "Select", "Draft\nOpen", ("status", "")),
+    ("workflow_state", "Select", "", ("status", "")),
+    ("delivery_status", "Select", "a\nb", ("enum", "")),
+    ("brand", "Autocomplete", "", ("enum", "")),
+    ("posting_date", "Date", "", ("temporal", "")), ("modified", "Datetime", "", ("temporal", "")),
+    ("start", "Time", "", ("temporal", "")),
+    ("is_return", "Check", "", ("boolean", "")),
+    ("qty", "Float", "", ("number", "")), ("idx", "Int", "", ("number", "")),
+    ("lead_time", "Duration", "", ("number", "")), ("score", "Rating", "", ("number", "")),
+    ("barcode", "Barcode", "", ("identifier", "")),
+    ("image", "Attach Image", "", ("other", "")), ("file", "Attach", "", ("other", "")),
+    ("meta", "JSON", "", ("other", "")), ("sign", "Signature", "", ("other", "")),
+    ("location", "Geolocation", "", ("other", "")),
+    ("title", "Data", "", ("text", "")), ("notes", "Text Editor", "", ("text", "")),
+    ("customer_name", "Read Only", "", ("text", "")),
+])
+def test_each_fieldtype_maps_to_one_semtype(fieldname, fieldtype, options, want):
+    assert semtype(fieldname, fieldtype, options) == want
+
+
+def test_declared_personal_data_comes_from_data_options_and_the_password_type():
+    assert declared_pii("Data", "Email") == "email_address"
+    assert declared_pii("Data", "Phone") == "phone_number"
+    assert declared_pii("Data", "IBAN") == "banking"
+    assert declared_pii("Password", "") == "credential"
+    assert declared_pii("Data", "URL") == "" and declared_pii("Link", "Email") == ""
+
+
+def test_the_frappe_words_are_the_text_agents_read_today():
+    words = ADAPTER.words
+    assert (words["Entity"], words["Entities"], words["Event"], words["entities_key"]) == (
+        "DocType", "DocTypes", "DocEvent", "doctypes")
+    assert (words["lockable"], words["child"], words["implements_note"]) == ("submittable", "child table",
+                                                                             "controller of")
+    assert (words["copy_off"], words["edit_after_lock"], words["copy_ops"], words["access_level"]) == (
+        "no_copy", "allow_on_submit", "Duplicate and Amend", "permlevel")
+    assert words["reach"] == "calls, DocEvent dispatch, after_install or patches.txt"
+    assert words["pseudo_roles"].split("\n") == ["All", "Guest"]
+    assert words["copy_intent"].split("\n") == [r"\bduplicat", r"\bamend"]
+    assert words["test_site"] == "a Frappe test site" and words["framework_imports"] == "frappe or erpnext"
+    assert words["worked_example"].startswith('"""Contracts for EX-9:')
+    assert 'guards="frappe.get_roles",' in words["worked_example"]

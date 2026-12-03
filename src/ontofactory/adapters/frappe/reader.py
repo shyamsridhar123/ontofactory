@@ -1,6 +1,6 @@
 """Read Frappe metadata: DocType JSON, custom fields, hooks.py doc_events, controller naming.
 
-Readers return plain dicts and never import app code. build.py turns them into ontology nodes.
+Readers return plain dicts and never import app code. The adapter (this package) writes them into the ontology.
 """
 
 from __future__ import annotations

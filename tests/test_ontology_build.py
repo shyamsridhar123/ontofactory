@@ -40,17 +40,18 @@ def dropped(onto: Ontology) -> dict[tuple[str, str, str], str]:
 
 def test_metadata_facts_are_confirmed_and_valid(onto):
     assert onto.validate() == []
-    assert onto.get("DocType:Field Order")["props"] == {"module": "Field Sales", "istable": False, "is_submittable": True}
-    assert onto.get("DocType:Field Order Item")["props"]["istable"] is True
-    fields = {e["dst"] for e in onto.out("DocType:Field Order", "hasField")}
+    assert onto.get("Entity:Field Order")["props"] == {"module": "Field Sales", "child": False, "lockable": True,
+                                                  "table": "tabField Order"}
+    assert onto.get("Entity:Field Order Item")["props"]["child"] is True
+    fields = {e["dst"] for e in onto.out("Entity:Field Order", "hasField")}
     assert "Field:Field Order.discount_percent" in fields and "Field:Field Order.items_section" not in fields
-    assert edge(onto, "DocType:Field Order", "hasChild", "DocType:Field Order Item")["status"] == "confirmed"
+    assert edge(onto, "Entity:Field Order", "hasChild", "Entity:Field Order Item")["status"] == "confirmed"
     links = {e["src"]: e["dst"] for e in onto.edges.values() if e["rel"] == "linksTo"}
-    assert links["Field:Field Order.customer"] == "DocType:Customer"
-    assert links["Field:Field Order.amended_from"] == "DocType:Field Order"
+    assert links["Field:Field Order.customer"] == "Entity:Customer"
+    assert links["Field:Field Order.amended_from"] == "Entity:Field Order"
     assert "Field:Field Order.party" not in links  # Dynamic Link names a field, not a DocType
-    assert onto.get("DocType:Customer")["props"]["stub"] is True
-    roles = sorted((e["src"], e["rel"]) for e in onto.inn("DocType:Field Order") if e["src"].startswith("Role:"))
+    assert onto.get("Entity:Customer")["props"]["stub"] is True
+    roles = sorted((e["src"], e["rel"]) for e in onto.inn("Entity:Field Order") if e["src"].startswith("Role:"))
     assert roles == [("Role:Auditor", "canRead"), ("Role:Field Sales Manager", "canRead"),
                      ("Role:Field Sales Manager", "canSubmit"), ("Role:Field Sales Manager", "canWrite"),
                      ("Role:Field Sales User", "canRead"), ("Role:Field Sales User", "canWrite")]
@@ -61,23 +62,23 @@ def test_metadata_facts_are_confirmed_and_valid(onto):
 def test_custom_fields_attach_to_their_doctype(onto):
     status = onto.get("Field:Field Order.approval_status")
     assert status["props"]["custom"] is True and status["label"] == "Approval Status"
-    assert ("DocType:Customer", "hasField", "Field:Customer.credit_hold") in onto.edges
+    assert ("Entity:Customer", "hasField", "Field:Customer.credit_hold") in onto.edges
     assert onto.get("Field:Field Order.approval_section") is None
 
 
 def test_handlers_resolve_in_source_or_are_dropped_with_reasons(onto):
     for handler, event in [("check_discount", "Field Order.validate"), ("record_submit", "Field Order.on_submit"),
                            ("check_item", "Field Order Item.validate"), ("audit_trash", "*.on_trash")]:
-        assert edge(onto, H + handler, "handles", f"DocEvent:{event}")["status"] == "confirmed"
+        assert edge(onto, H + handler, "handles", f"Event:{event}")["status"] == "confirmed"
     assert onto.get(H + "check_discount")["prov"] == {"source": "ast", "ref": "frappe_app/handlers.py:6"}
-    assert onto.out("DocEvent:*.on_trash", "on") == []
+    assert onto.out("Event:*.on_trash", "on") == []
     gone = dropped(onto)
-    assert gone[(H + "missing_handler", "handles", "DocEvent:Field Order.on_submit")] == \
+    assert gone[(H + "missing_handler", "handles", "Event:Field Order.on_submit")] == \
         "frappe_app.handlers defines no function 'missing_handler'"
-    assert gone[("DocEvent:Ghost DocType.on_update", "on", "DocType:Ghost DocType")] == \
+    assert gone[("Event:Ghost DocType.on_update", "on", "Entity:Ghost DocType")] == \
         "DocType 'Ghost DocType' is not in the loaded metadata"
-    assert (H + "record_submit", "handles", "DocEvent:Ghost DocType.on_update") in gone
-    assert onto.get(H + "missing_handler") is None and onto.get("DocEvent:Ghost DocType.on_update") is None
+    assert (H + "record_submit", "handles", "Event:Ghost DocType.on_update") in gone
+    assert onto.get(H + "missing_handler") is None and onto.get("Event:Ghost DocType.on_update") is None
     assert onto.report["warnings"] == [
         "frappe_app/hooks.py: line 25: doc_events key tuple(period_doctypes) is not a literal; skipped"]
 
@@ -101,11 +102,12 @@ def test_field_nodes_keep_the_flags_their_metadata_states(onto):
     """R-COPY, R-MONEY and R-ACCESS read copy, submit-edit and field-level access semantics from Field nodes
     (gates/MISSION.md, phase 2)."""
     assert onto.get("Field:Field Order.approved_by")["props"] == {
-        "doctype": "Field Order", "fieldname": "approved_by", "fieldtype": "Link", "options": "User", "permlevel": 1,
-        "read_only": 1, "no_copy": 1, "allow_on_submit": 1}
-    assert onto.get("Field:Field Order.grand_total")["props"]["no_copy"] == 0  # stated, so kept
+        "entity": "Field Order", "fieldname": "approved_by", "fieldtype": "Link", "options": "User",
+        "semtype": "reference", "target": "User", "access_level": 1, "read_only": 1, "copy_off": 1,
+        "edit_after_lock": 1}
+    assert onto.get("Field:Field Order.grand_total")["props"]["copy_off"] == 0  # stated, so kept
     assert onto.get("Field:Field Order.order_date")["props"]["default"] == "Today"
-    assert "no_copy" not in onto.get("Field:Field Order.discount_percent")["props"]
+    assert "copy_off" not in onto.get("Field:Field Order.discount_percent")["props"]
 
 
 def test_custom_fields_made_in_code_end_the_false_drops_on_the_fields_a_handler_uses():
@@ -119,16 +121,17 @@ def test_custom_fields_made_in_code_end_the_false_drops_on_the_fields_a_handler_
     onto = build_ontology(doctype_sources=[APP], code_paths=[APP])
     assert onto.validate() == []
     source = onto.get("Field:Field Order.order_source")
-    assert source["props"] == {"doctype": "Field Order", "fieldname": "order_source", "fieldtype": "Select",
-                               "options": "\nPhone\nEmail", "custom": True, "no_copy": 1, "allow_on_submit": 0,
-                               "reqd": 0, "default": None}
+    assert source["props"] == {"entity": "Field Order", "fieldname": "order_source", "fieldtype": "Select",
+                               "semtype": "enum",
+                               "options": "\nPhone\nEmail", "custom": True, "copy_off": 1, "edit_after_lock": 0,
+                               "required": 0, "default": None}
     assert (source["status"], source["prov"]) == (
         "confirmed", {"source": "frappe.create_custom_fields", "ref": "frappe_app/install.py:7#order_source"})
     for rel in ("readsField", "writesField"):
         assert edge(onto, H + "record_submit", rel, "Field:Field Order.order_source")["status"] == "confirmed"
     assert not any(d["dst"] == "Field:Field Order.order_source" for d in onto.report["dropped"])
     assert onto.get("Field:Field Order.source_section") is None  # layout only
-    assert ("DocType:Customer", "hasField", "Field:Customer.region") in onto.edges  # a tuple of DocTypes
+    assert ("Entity:Customer", "hasField", "Field:Customer.region") in onto.edges  # a tuple of DocTypes
     assert onto.get("Field:Field Order.region")["props"]["fieldtype"] == "Data"
     assert "frappe_app/install.py: line 32: create_custom_fields entry 'Field Order' is not a literal; skipped" \
         in onto.report["warnings"]
@@ -156,25 +159,25 @@ def test_field_access_follows_doc_into_helpers_and_child_row_loops():
 
 def test_controller_convention_confirms_or_drops(onto):
     ok = "Symbol:frappe_app.field_sales.doctype.field_order.field_order.FieldOrder"
-    assert edge(onto, ok, "implements", "DocType:Field Order")["status"] == "confirmed"
+    assert edge(onto, ok, "implements", "Entity:Field Order")["status"] == "confirmed"
     assert onto.get(ok)["props"] == {"kind": "class", "module": "frappe_app.field_sales.doctype.field_order.field_order"}
     bad = "Symbol:frappe_app.field_stock.doctype.field_order_item.field_order_item.FieldOrderItem"
-    assert dropped(onto)[(bad, "implements", "DocType:Field Order Item")] ==         "field_order_item.py defines no class 'FieldOrderItem'"
+    assert dropped(onto)[(bad, "implements", "Entity:Field Order Item")] ==         "field_order_item.py defines no class 'FieldOrderItem'"
 
 
 def test_module_filter_turns_other_modules_into_stubs():
     onto = build_ontology(doctype_sources=[APP], modules=["field sales"])
-    assert onto.get("DocType:Field Order Item")["props"] == {"stub": True}
-    assert ("DocType:Field Order", "hasChild", "DocType:Field Order Item") in onto.edges
-    assert edge(onto, H + "check_item", "handles", "DocEvent:Field Order Item.validate")["status"] == "confirmed"
+    assert onto.get("Entity:Field Order Item")["props"] == {"stub": True}
+    assert ("Entity:Field Order", "hasChild", "Entity:Field Order Item") in onto.edges
+    assert edge(onto, H + "check_item", "handles", "Event:Field Order Item.validate")["status"] == "confirmed"
     assert dropped(onto)[(H + "check_item", "readsField", "Field:Field Order Item.qty")] == \
         "metadata for 'Field Order Item' is not loaded; cannot check field 'qty'"
 
     custom_only = build_ontology(doctype_sources=[APP], modules=["Nothing"])
     assert [n["id"] for n in custom_only.nodes_of("Field")] == [
         "Field:Customer.credit_hold", "Field:Field Order.approval_status"]
-    assert custom_only.get("DocType:Field Order")["props"] == {"stub": True}
-    assert (H + "check_item", "handles", "DocEvent:Field Order Item.validate") in dropped(custom_only)
+    assert custom_only.get("Entity:Field Order")["props"] == {"stub": True}
+    assert (H + "check_item", "handles", "Event:Field Order Item.validate") in dropped(custom_only)
 
 
 def test_specs_enter_as_proposed_and_bad_requirement_refs_drop(onto):
@@ -235,7 +238,7 @@ def test_code_graph_symbol_resolves_a_handler_with_no_source():
     graph = Ontology()
     graph.add_node(H + "missing_handler", props={"kind": "function"}, prov={"source": "graphify", "ref": "EXTRACTED"})
     onto = build_ontology(doctype_sources=[APP], code_graph=graph)
-    assert edge(onto, H + "missing_handler", "handles", "DocEvent:Field Order.on_submit")["status"] == "confirmed"
+    assert edge(onto, H + "missing_handler", "handles", "Event:Field Order.on_submit")["status"] == "confirmed"
     assert onto.out(H + "missing_handler", "readsField") == []
 
 
@@ -276,7 +279,7 @@ def test_real_code_graph_links_the_handler_to_the_policy_it_calls():
     assert onto.validate() == []
     assert edge(onto, H + "check_discount", "calls", POLICY)["status"] == "confirmed"
     assert ("Module:frappe_app.handlers", "defines", H + "check_discount") in onto.edges
-    assert edge(onto, H + "check_discount", "handles", "DocEvent:Field Order.validate")["status"] == "confirmed"
+    assert edge(onto, H + "check_discount", "handles", "Event:Field Order.validate")["status"] == "confirmed"
     assert {e["src"] for e in onto.inn(POLICY, "constrains")} == {
         "Contract:FO-1.C1", "Contract:FO-1.C2", "Contract:FO-1.C9", "Contract:FO-1.P1"}
 
@@ -356,7 +359,7 @@ def test_config_shaped_like_ontofactory_config_and_saved_bytes_are_stable(tmp_pa
 
 def test_code_paths_resolve_spec_targets_without_doctype_sources():
     bare = build_ontology(specs_dir=SPECS)
-    assert bare.get(POLICY)["status"] == "proposed" and "DocType" not in bare.stats()["classes"]
+    assert bare.get(POLICY)["status"] == "proposed" and "Entity" not in bare.stats()["classes"]
     with_code = build_ontology(specs_dir=SPECS, code_paths=[APP])
     assert with_code.get(POLICY)["props"] == {"kind": "function", "module": "frappe_app.handlers"}
     assert with_code.get(POLICY)["status"] == "confirmed"
@@ -369,23 +372,23 @@ def test_three_real_erpnext_doctypes_by_path():
              for name in ("sales_order", "sales_order_item", "customer")]
     onto = build_ontology(doctype_sources=paths)
     assert onto.validate() == [] and onto.report["dropped"] == []
-    so = onto.get("DocType:Sales Order")["props"]
-    assert (so["module"], so["is_submittable"]) == ("Selling", True)
-    assert onto.get("DocType:Sales Order Item")["props"]["istable"] is True
-    assert ("DocType:Sales Order", "hasChild", "DocType:Sales Order Item") in onto.edges
-    assert ("Field:Sales Order.customer", "linksTo", "DocType:Customer") in onto.edges
+    so = onto.get("Entity:Sales Order")["props"]
+    assert (so["module"], so["lockable"], so["table"]) == ("Selling", True, "tabSales Order")
+    assert onto.get("Entity:Sales Order Item")["props"]["child"] is True
+    assert ("Entity:Sales Order", "hasChild", "Entity:Sales Order Item") in onto.edges
+    assert ("Field:Sales Order.customer", "linksTo", "Entity:Customer") in onto.edges
     assert onto.get("Field:Sales Order.additional_discount_percentage")["props"]["fieldtype"] == "Float"
-    assert ("Role:Sales Manager", "canSubmit", "DocType:Sales Order") in onto.edges
-    assert ("Role:Stock User", "canRead", "DocType:Sales Order") in onto.edges
-    assert ("Role:Stock User", "canWrite", "DocType:Sales Order") not in onto.edges
-    assert onto.get("DocType:Company")["props"] == {"stub": True}
+    assert ("Role:Sales Manager", "canSubmit", "Entity:Sales Order") in onto.edges
+    assert ("Role:Stock User", "canRead", "Entity:Sales Order") in onto.edges
+    assert ("Role:Stock User", "canWrite", "Entity:Sales Order") not in onto.edges
+    assert onto.get("Entity:Company")["props"] == {"stub": True}
     for module, cls, doctype in [("sales_order", "SalesOrder", "Sales Order"),
                                  ("sales_order_item", "SalesOrderItem", "Sales Order Item"),
                                  ("customer", "Customer", "Customer")]:
         sym = f"Symbol:erpnext.selling.doctype.{module}.{module}.{cls}"
-        assert edge(onto, sym, "implements", f"DocType:{doctype}")["status"] == "confirmed"
+        assert edge(onto, sym, "implements", f"Entity:{doctype}")["status"] == "confirmed"
     hits = [nid for nid, _ in concepts_for_text(onto, "sales order discount approval", limit=5)]
-    assert hits[0] == "DocType:Sales Order"
+    assert hits[0] == "Entity:Sales Order"
     assert any(h.startswith("Field:Sales Order.") and "discount" in h for h in hits)
 
 
@@ -403,3 +406,72 @@ def test_missing_sources_and_broken_files_are_warnings_not_crashes(tmp_path):
     assert warnings[2].startswith("broken_app/hooks.py: cannot parse")
     assert warnings[3] == f"specs dir {(tmp_path / 'specs').as_posix()} does not exist"
     assert onto.stats()["nodes"] == 0
+
+
+def test_fields_carry_a_semantic_type_and_their_target(onto):
+    """The Frappe adapter maps each fieldtype to one semtype (SPEC section 1.3); a reference or children field names
+    the entity it points at."""
+    props = {n["id"].split(":", 1)[1]: n["props"] for n in onto.nodes_of("Field")}
+    assert props["Field Order.grand_total"]["semtype"] == "money"
+    assert props["Field Order.discount_percent"]["semtype"] == "percent"
+    assert (props["Field Order.items"]["semtype"], props["Field Order.items"]["target"]) == (
+        "children", "Field Order Item")
+    assert (props["Field Order.customer"]["semtype"], props["Field Order.customer"]["target"]) == (
+        "reference", "Customer")
+    assert props["Field Order.party"]["semtype"] == "reference" and "target" not in props["Field Order.party"]
+    assert props["Field Order.order_date"]["semtype"] == "temporal"
+    assert props["Field Order.approval_status"]["semtype"] == "enum"
+    assert props["Customer.credit_hold"]["semtype"] == "boolean"
+    assert props["Field Order Item.qty"]["semtype"] == "number"
+    assert onto.meta == {"adapters": {"frappe": 1}}
+    assert build_ontology(specs_dir=SPECS).meta == {"adapters": {}}
+
+
+def test_emit_is_the_one_writer_an_adapter_uses(tmp_path):
+    """An adapter writes through Emit: entities, fields, grants, events, entry points and field-flow seeds, with the
+    confirm-or-drop rule in one place."""
+    from ontofactory.ontology.build import Code, Emit
+
+    (tmp_path / "shop").mkdir()
+    (tmp_path / "shop" / "__init__.py").write_text("", encoding="utf-8")
+    (tmp_path / "shop" / "views.py").write_text(
+        "class OrderList:\n    def get(self, request):\n        return None\n\n\n"
+        "def on_save(order, **kwargs):\n    order.total = order.price\n", encoding="utf-8")
+    onto = Ontology()
+    emit = Emit(onto, Code([("shop", tmp_path / "shop")]))
+    prov = {"source": "test", "ref": "shop/models.py"}
+    emit.entity("shop.Order", prov=prov, label="Order", module="shop", child=False, lockable=False, table="shop_order")
+    emit.field("shop.Order", "total", prov=prov, fieldtype="DecimalField", semtype="number")
+    emit.field("shop.Order", "price", prov=prov, fieldtype="MoneyField", semtype="money")
+    emit.field("shop.Order", "buyer", prov=prov, fieldtype="ForeignKey", semtype="reference", target="auth.User",
+               column="buyer_id", required=1)
+    emit.child("shop.Order", "shop.Line", prov=prov)
+    assert emit.role("sales", prov=prov) == "Role:sales"
+    emit.grant("sales", "canRead", "shop.Order", prov=prov)
+    fn = emit.event("shop.Order", "post_save", "shop.views.on_save", prov=prov)
+    emit.seed(fn, "shop/views.py", {"order": "shop.Order"})
+    assert emit.event("shop.Order", "post_delete", "shop.views.nowhere", prov=prov) is None
+    emit.entry_point("order-list", "shop.views.OrderList", prov=prov)
+    emit.entry_point("ghost-list", "shop.views.Ghost", prov=prov)
+    emit.flow()
+    assert onto.get("Entity:shop.Order")["props"] == {"module": "shop", "child": False, "lockable": False,
+                                                      "table": "shop_order"}
+    assert onto.get("Entity:auth.User")["props"] == {"stub": True}
+    assert onto.get("Field:shop.Order.buyer")["props"] == {
+        "entity": "shop.Order", "fieldname": "buyer", "fieldtype": "ForeignKey", "semtype": "reference",
+        "target": "auth.User", "column": "buyer_id", "required": 1}
+    assert {("Field:shop.Order.buyer", "linksTo", "Entity:auth.User"), ("Entity:shop.Order", "hasChild",
+                                                                        "Entity:shop.Line"),
+            ("Role:sales", "canRead", "Entity:shop.Order"), ("Event:shop.Order.post_save", "on", "Entity:shop.Order"),
+            ("Symbol:shop.views.on_save", "handles", "Event:shop.Order.post_save"),
+            ("Symbol:shop.views.on_save", "writesField", "Field:shop.Order.total"),
+            ("Symbol:shop.views.on_save", "readsField", "Field:shop.Order.price"),
+            ("Symbol:shop.views.OrderList", "serves", "EntryPoint:order-list")} <= set(onto.edges)
+    assert onto.get("EntryPoint:order-list")["props"] == {"name": "order-list", "kind": "url"}
+    gone = {(d["src"], d["rel"], d["dst"]): d["reason"] for d in onto.report["dropped"]}
+    assert gone[("Symbol:shop.views.nowhere", "handles", "Event:shop.Order.post_delete")] == \
+        "shop.views defines no function 'nowhere'"
+    assert gone[("Symbol:shop.views.Ghost", "serves", "EntryPoint:ghost-list")] == \
+        "shop.views defines no class or function 'Ghost'"
+    with pytest.raises(ValueError, match="semtype"):
+        emit.field("shop.Order", "odd", prov=prov, fieldtype="X", semtype="price")

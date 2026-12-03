@@ -12,10 +12,13 @@ ontofactory index --repo ../larkspur-erp
 
 ## ontology
 
-`ontology build` builds the ontology from DocType metadata, hooks, source, specs, receipts and the code graph, and saves `.ontofactory/ontology.json`. `ontology stats` and `ontology validate` read the saved file.
+`ontology build` builds the ontology from what the enabled adapters read, source, specs, receipts and the code graph, and saves `.ontofactory/ontology.json`. For the Larkspur sandbox the Frappe adapter reads DocType metadata and hooks. `ontology stats` and `ontology validate` read the saved file, or the file `--in` names. `stats` counts the fields with personal data by category.
+
+`ontology migrate --in FILE --out FILE` writes a saved ontology of an older version as the current version 2. `Ontology.load` runs the same migration on each file it reads.
 
 ```bash
 ontofactory ontology build --repo ../larkspur-erp
+ontofactory ontology migrate --in old/ontology.json --out ontology.v2.json
 ```
 
 ## brief
@@ -100,15 +103,17 @@ ontofactory replay --repo ../larkspur-erp --record ../larkspur-erp/factory-runs/
 
 `check` runs the seven rules that end verify on the change between two commits (full SHAs), for an item in a lane, and prints each rule's verdict and findings. It exits 1 when a rule fired and never calls GitHub. `--graph` and `--ontology` work as they do for `replay`. A rule that does not apply to the lane passes.
 
-| Rule | Lane | Fires on |
-| --- | --- | --- |
-| B1 | proof | A framework call (`frappe.*`, `erpnext.*`) in a changed function that no trusted entry in the item's `contracts.py` names in its `guards`. `frappe._`, `frappe.throw` and `frappe._dict` are left out. |
-| B2 | both | A changed Python module that the item's `build-plan.md` names by neither path nor dotted module. Test files are left out. |
-| B3 | both | A changed function that no test reaches through calls, through DocEvent dispatch, or as an `after_install` hook or `patches.txt` module. |
-| R-COPY | both | A new or changed field on a submittable DocType that does not set `no_copy` and `allow_on_submit` explicitly, or an `intent.md` that does not state Duplicate and Amend behaviour for it. |
-| R-MONEY | test | A changed function that reads or writes a Currency or Percent field, or a field `money_fields` lists. |
-| R-ACCESS | test | Changed DocPerm rows, a new or changed field with permlevel above 0, a changed `has_permission` or `permission_query_conditions` hook, or a changed function that calls `get_roles`, `has_role` or `only_for`. |
-| R-GUARD | proof | A trusted entry whose `guards` is no Symbol, DocEvent, DocType or Field id of the ontology. |
+The rules name no framework. The adapters that the head's config enables say what a framework call is, which modules are tests, what the test environment runs by itself, which fields a change adds, and which declarations and hooks control access. The findings use the first enabled adapter's words. The table gives each rule, and what the Frappe adapter adds to it.
+
+| Rule | Lane | Fires on | With the Frappe adapter |
+| --- | --- | --- | --- |
+| B1 | proof | A framework call in a changed function that no trusted entry in the item's `contracts.py` names in its `guards`. `[ontology] framework_packages` adds packages. | Calls to `frappe.*` and `erpnext.*`; `frappe._`, `frappe.throw` and `frappe._dict` are left out. |
+| B2 | both | A changed Python module that the item's `build-plan.md` names by neither path nor dotted module. Test files are left out. | |
+| B3 | both | A changed function that no test reaches. Reach starts at the functions of test modules, the handlers of events on entities that a test module mentions, the classes that serve an entry point it mentions, and what the framework runs by itself. It then follows calls. | Test modules are `test_*.py`. A test module mentions a DocType by its name as a string. The test site runs `after_install` hooks and `patches.txt` modules. |
+| R-COPY | both | A new or changed field on a lockable entity that does not set `copy_off` and `edit_after_lock` explicitly, or an `intent.md` that does not state the copy behaviour for it. | A submittable DocType, `no_copy` and `allow_on_submit`, and Duplicate and Amend behaviour. |
+| R-MONEY | test | A changed function that reads or writes a field of semtype money or percent, or a field `money_fields` lists. The finding names the field's native type. | Currency and Percent fields. |
+| R-ACCESS | test | A changed access declaration, a new or changed field with an access level above 0, a changed permission hook and the functions it names, or a changed function that calls an access check: a framework function the adapter names, or a function `[ontology] access_calls` lists. | DocPerm rows, `permlevel`, the `has_permission` and `permission_query_conditions` hooks, and calls to `get_roles`, `has_role` or `only_for`. |
+| R-GUARD | proof | A trusted entry whose `guards` is no Symbol, Event, Entity or Field id of the ontology. | The finding says DocEvent and DocType. |
 
 ```bash
 ontofactory check --repo ../larkspur-erp --base "$(git -C ../larkspur-erp merge-base main factory/LFS-1)" --head "$(git -C ../larkspur-erp rev-parse factory/LFS-1)" --item LFS-1 --lane proof

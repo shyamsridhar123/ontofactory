@@ -37,7 +37,7 @@ class ConfigError(ValueError):
 class ProjectConfig:
     name: str = ""  # empty: the repo directory name
     github: str = ""  # owner/repo
-    app_package: str = ""  # the app under change, e.g. "larkspur"
+    app_package: str = ""  # the app under change, e.g. "shop"
     default_branch: str = "main"
     # paths the implement and fix agents may not change, on top of specs/, .ontofactory/, .claude/,
     # .github/, .gitattributes, .gitmodules and the run record (a trailing / names a directory)
@@ -46,12 +46,16 @@ class ProjectConfig:
 
 @dataclass
 class OntologyConfig:
-    doctype_sources: list[str] = field(default_factory=list)  # dirs with */doctype/<name>/<name>.json
-    modules: list[str] = field(default_factory=list)  # Frappe modules to keep; empty keeps all
+    # the adapters (ontofactory.adapters) to use, in order; empty: each adapter whose own keys are set
+    adapters: list[str] = field(default_factory=list)
     code_paths: list[str] = field(default_factory=list)  # source dirs the ontology build reads with pyast
     graph_paths: list[str] = field(default_factory=list)  # source dirs for the code graph (ontofactory index)
-    # "DocType.fieldname" of fields that hold money though they are neither Currency nor Percent (R-MONEY)
+    # "Entity.fieldname" of fields that hold money though their semtype is neither money nor percent (R-MONEY)
     money_fields: list[str] = field(default_factory=list)
+    framework_packages: list[str] = field(default_factory=list)  # top-level packages B1 counts as the framework too
+    access_calls: list[str] = field(default_factory=list)  # dotted functions that check access (R-ACCESS)
+    # the keys an adapter owns (adapters.owned_keys), as the file sets them; not a key of the file itself
+    settings: dict[str, list[str]] = field(default_factory=dict)
 
 
 @dataclass
@@ -78,7 +82,7 @@ class RepoTestsConfig:
     # test the branch adds or changes with it, at the head and at the base.
     trusted_command: str = ""
     # run before verify runs tests at the base and again after, so the base gets a fresh test environment and the
-    # head does not inherit it (Larkspur: bash sandbox/test-app.sh --drop); empty: nothing is reset
+    # head does not inherit it (for example bash sandbox/test-app.sh --drop); empty: nothing is reset
     reset_command: str = ""
 
 
@@ -165,6 +169,8 @@ def from_dict(data: dict, where: str = "config") -> Config:
             raise ConfigError(f"{where}: [{name}] must be a table")
         if name == "rules":  # keys are rule ids such as R-COPY, which no dataclass field can be named
             config.rules = _rules(table, f"{where} [rules]")
+        elif name == "ontology":
+            _ontology(config.ontology, table, f"{where} [ontology]")
         else:
             _fill(getattr(config, name), table, f"{where} [{name}]")
     _check(config, where)
@@ -178,6 +184,23 @@ def _rules(table: dict, where: str) -> dict[str, str]:
         if mode not in RULE_MODES:
             raise ConfigError(f"{where} {rule}: expected one of {', '.join(RULE_MODES)}, got {mode!r}")
     return dict(table)
+
+
+def _ontology(section: OntologyConfig, table: dict, where: str) -> None:
+    """[ontology]: its own keys, then the keys an adapter owns, which go into settings."""
+    from .adapters import available, owned_keys
+
+    owned = owned_keys()
+    own = sorted(f.name for f in fields(section) if f.name != "settings")
+    for key, value in table.items():
+        if key in own:
+            _fill(section, {key: value}, where)
+        elif key in owned:
+            section.settings[key] = _coerce(owned[key][1], value, f"{where} {key}")
+        else:
+            raise ConfigError(f"{where}: unknown key {key!r}; expected one of {', '.join(sorted([*own, *owned]))}")
+    if unknown := [name for name in section.adapters if name not in available()]:
+        raise ConfigError(f"{where} adapters: no adapter {unknown[0]!r}; expected one of {', '.join(available())}")
 
 
 def _fill(section: object, table: dict, where: str) -> None:

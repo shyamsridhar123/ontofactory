@@ -1,14 +1,17 @@
-"""Build the lifecycle ontology from Frappe metadata, hooks.py, Python source, the code graph and specs.
+"""Build the lifecycle ontology from the code graph, framework declarations, Python source and specs.
 
-Status rule (NVIDIA Auto Ontology, docs/DESIGN.md): facts read from DocType metadata are confirmed, and
-so are custom fields read from fixtures and from literal create_custom_fields calls in source.
-Edges that come from name matching (hooks.py dotted paths, the controller naming convention,
-attribute access on a handler's doc, on the rows it loops over and in the helpers it passes them to)
-or that the code graph only inferred (graphify INFERRED and AMBIGUOUS) start proposed; a deterministic
-check against the source promotes them to confirmed or drops them, and each drop lands in
-onto.report["dropped"] with its reason. Spec edges (refinedBy, constrains, guards, verifies) stay
-proposed until verification evidence exists: the receipt.json that verify writes next to a spec,
-when it was made for the spec as it is now.
+Framework declarations come through adapters (ontofactory.adapters): each enabled adapter reads its framework's
+files and writes through Emit, the build's one writer. The build runs in this order: the code graph merged and its
+inferred edges confirmed or dropped; each adapter's read(), in config order; field flow from the seeds the adapters
+planted; pii from NVIDIA Auto Ontology's rules (ontology/autoontology); specs and their evidence; promote_evidenced.
+
+Status rule (NVIDIA Auto Ontology, docs/DESIGN.md): facts an adapter reads from declarations are confirmed. Edges
+that come from name matching (a handler's dotted path, a naming convention, attribute access on a handler's record,
+on the rows it loops over and in the helpers it passes them to) or that the code graph only inferred (graphify
+INFERRED and AMBIGUOUS) start proposed; a deterministic check against the source promotes them to confirmed or drops
+them, and each drop lands in onto.report["dropped"] with its reason. Spec edges (refinedBy, constrains, guards,
+verifies) stay proposed until verification evidence exists: the receipt.json that verify writes next to a spec, when
+it was made for the spec as it is now.
 Source is read with ontofactory.pyast and never imported.
 """
 
@@ -24,8 +27,8 @@ from types import SimpleNamespace
 from ontofactory import pyast
 from ontofactory.pdd.intent import parse_intent, spec_dir_hash
 
-from . import frappe
-from .schema import GRAPHIFY_STATUS, validate_triple
+from .autoontology import ColumnInput, evaluate_rules
+from .schema import GRAPHIFY_STATUS, SEMTYPES, validate_triple
 from .store import Ontology
 
 GOOD = ("confirmed", "certified")
@@ -33,12 +36,12 @@ EVIDENCE = ("proved", "checked")
 SPEC_PROPOSED = {"status": "proposed", "confidence": 0.5}
 RECEIPT_JSON = "receipt.json"  # verify's evidence for one spec (lifecycle runner, `ontofactory receipt`)
 
-# frappe.model.default_fields, child-table fields and Document attributes. Attribute access on these
-# is not DocType field access, so it is never proposed as readsField / writesField.
-DOCUMENT_ATTRS = frozenset({
-    "doctype", "name", "owner", "creation", "modified", "modified_by", "docstatus", "idx",
-    "parent", "parentfield", "parenttype", "flags", "meta",
-})
+# Field flags a definition states: copy, edit after the record is locked, field-level access and derived values. A
+# field keeps each one its source states, an explicit 0 included, and no other.
+FIELD_FLAGS = ("copy_off", "edit_after_lock", "required", "read_only", "access_level", "set_once", "derived_from",
+               "default", "unique")
+# Fields whose values Auto Ontology's name rules do not judge: flags, pointers, rows and files.
+PII_SKIP = frozenset({"boolean", "reference", "children", "other"})
 
 # ast_index.CodeGraph vocabulary -> ontology classes and relations.
 CODE_CLASSES = {"module": "Module", "class": "Symbol", "function": "Symbol", "method": "Symbol", "external": "Symbol"}
@@ -50,8 +53,8 @@ PathSpec = str | Path | tuple[str | Path, str]
 
 @dataclass(frozen=True)
 class Source:
-    path: Path  # a directory, or one DocType .json
-    root: Path  # the directory `package` names: path itself, or the folder of the .json
+    path: Path  # a directory, or one file
+    root: Path  # the directory `package` names: path itself, or the folder of the file
     package: str  # dotted package of root, "" for a plain source root
     base: Path  # refs are relative to this: the parent of the outermost package around root
 
@@ -65,43 +68,46 @@ class Source:
         return _rel(path, self.base)
 
 
-def build_ontology(config: object = None, *, root: str | Path | None = None,
-                   doctype_sources: Iterable[PathSpec] | None = None, modules: Iterable[str] | None = None,
-                   specs_dir: str | Path | None = None, code_paths: Iterable[PathSpec] | None = None,
-                   code_graph: object = None) -> Ontology:
-    """Metadata + code + specs -> Ontology; the drop report is onto.report. Explicit arguments win.
+def build_ontology(config: object = None, *, root: str | Path | None = None, specs_dir: str | Path | None = None,
+                   code_paths: Iterable[PathSpec] | None = None, code_graph: object = None,
+                   **settings: Iterable[PathSpec]) -> Ontology:
+    """Code graph + framework declarations + code + specs -> Ontology; the drop report is onto.report. Explicit
+    arguments win.
 
-    `config` is a dict or an object (ontofactory.config.Config) read at the top level and under its
-    `ontology` and `pdd` sections: doctype_sources, modules, code_paths, specs_dir, root. Paths are
-    relative to `root`. A source or code path is a path or a (path, package) tuple, as in ast_index;
-    the package defaults to the dotted __init__.py chain of the directory (e.g. pass
-    (".ontofactory/upstream/frappe-core", "frappe.core") for an extracted subpackage).
+    `config` is a dict or an object (ontofactory.config.Config) read at the top level and under its `ontology` and
+    `pdd` sections: code_paths, specs_dir, root, and the keys adapters own. `settings` gives owned keys directly. Paths
+    are relative to `root`. A code path is a path or a (path, package) tuple, as in ast_index; the package defaults
+    to the dotted __init__.py chain of the directory (e.g. pass (".ontofactory/upstream/core", "app.core") for an
+    extracted subpackage). A directory among an enabled adapter's path keys is a code root too.
 
-    A directory source is scanned for <module>/doctype/<name>/<name>.json and
-    fixtures/custom_field.json, its hooks.py doc_events are read, and it resolves handler paths for
-    its package, like every code path. The .py files under each code path add the custom fields of
-    their literal create_custom_fields calls. A .json source loads that DocType only. `code_graph` is an
-    ast_index.CodeGraph or an Ontology, merged first; a handler whose Symbol it confirms resolves
-    even without source.
+    The enabled adapters (adapters.enabled) read in config order. `code_graph` is an ast_index.CodeGraph or an
+    Ontology, merged first; a handler whose Symbol it confirms resolves even without source. onto.meta names each
+    enabled adapter's VERSION.
     """
+    from ontofactory import adapters as registry
+
+    settings = {key: value for key, value in settings.items() if value is not None}
     base = Path(root or _setting(config, "root") or ".")
-    sources = [_source(e, base) for e in _pick(doctype_sources, config, "doctype_sources")]
-    modules = modules if modules is not None else _setting(config, "modules")
     specs = specs_dir if specs_dir is not None else _setting(config, "specs_dir")
-    code = [_source(p, base) for p in _pick(code_paths, config, "code_paths")]
-    code_roots = [(s.package, s.root) for s in sources if s.path.is_dir()] + [(s.package, s.root) for s in code]
+    code = [source(p, base) for p in _pick(code_paths, config, "code_paths")]
+    chosen = [(adapter, registry.settings_for(adapter, config, settings)) for adapter in registry.enabled(config, settings)]
+    roots = [(s.package, s.root) for adapter, values in chosen for key in adapter.path_keys
+             for s in (source(entry, base) for entry in values.get(key, [])) if s.path.is_dir()]
 
     onto = Ontology()
+    onto.meta = {"adapters": {adapter.name: adapter.VERSION for adapter, _ in chosen}}
     if code_graph is not None:
         onto.merge(code_graph if isinstance(code_graph, Ontology) else from_code_graph(code_graph))
-    build = _Build(onto, _Code(code_roots))
-    build.code_edges()
-    metas = build.doctypes(sources, modules)
-    build.custom_fields(sources, code)
-    build.controllers(metas)
-    build.hooks(sources)
+    adapters = [adapter for adapter, _ in chosen]
+    emit = Emit(onto, Code(roots + [(s.package, s.root) for s in code], registry.idioms(adapters)), code,
+                frozenset().union(*(adapter.ignored_attrs for adapter in adapters)))
+    emit.code_edges()
+    for adapter, values in chosen:
+        adapter.read(emit, values, base)
+    emit.flow()
+    fill_pii(onto.nodes.values())
     if specs:
-        build.specs(_abs(specs, base))
+        emit.specs(_abs(specs, base))
     promote_evidenced(onto)
     onto.report["dropped"].sort(key=lambda d: (d["src"], d["rel"], d["dst"], d["reason"]))
     return onto
@@ -188,6 +194,24 @@ def record_evidence(onto: Ontology, item: str, clause_results: Iterable = (), tr
     promote_evidenced(onto)
 
 
+def fill_pii(nodes: Iterable[dict]) -> None:
+    """pii from Auto Ontology's rules on each Field that declares none and whose semtype the rules can judge (not
+    boolean, reference, children or other). The rules read the column name, else the field name, and the label of
+    the field's entity as the table name, never a value. A field is tagged when the rules decide PII at confidence
+    0.9 or more (should_auto_tag), with pii_from autoontology.rules. nodes: node dicts, of an Ontology or of a file."""
+    nodes = list(nodes)
+    labels = {n["id"]: n.get("label") for n in nodes if n.get("cls") == "Entity"}
+    for node in nodes:
+        props = node.setdefault("props", {})
+        if node.get("cls") != "Field" or props.get("pii") or props.get("semtype") in PII_SKIP:
+            continue
+        entity = props.get("entity") or ""
+        decision = evaluate_rules(ColumnInput(column_name=props.get("column") or props.get("fieldname") or "",
+                                              table_name=labels.get(f"Entity:{entity}") or entity))
+        if decision is not None and decision.should_auto_tag():
+            props["pii"], props["pii_from"] = decision.category, "autoontology.rules"
+
+
 def _proves(onto: Ontology, edge: dict) -> bool:
     src = onto.nodes.get(edge["src"])
     return (edge["status"] in GOOD and src is not None and src["cls"] == "Verification"
@@ -200,10 +224,17 @@ def _settle(records: Iterable[dict], ok: bool) -> None:
             rec["status"] = "confirmed" if ok else "proposed"
 
 
-class _Build:
-    def __init__(self, onto: Ontology, code: _Code) -> None:
+class Emit:
+    """The one writer of a build. Adapters write their facts through it, so status, provenance and the
+    confirm-or-drop rule stay in one place. Keys are entity keys (an adapter's own naming); ids are made here."""
+
+    def __init__(self, onto: Ontology, code: Code, code_paths: Iterable[Source] = (),
+                 ignored_attrs: frozenset[str] = frozenset()) -> None:
         self.onto, self.code = onto, code
-        self.flowed: set[tuple] = set()  # (function, its typed names) whose field access doc_flow recorded
+        self.code_paths = list(code_paths)  # the [ontology] code_paths, as Sources
+        self.ignored_attrs = frozenset(ignored_attrs)  # attribute names that are never fields
+        self.seeds: list[tuple[pyast.FunctionFacts, str, dict[str, str]]] = []
+        self.flowed: set[tuple] = set()  # (function, its typed names) whose field access flow recorded
 
     def drop(self, src: str, rel: str, dst: str, reason: str, prov: dict) -> None:
         self.onto.report["dropped"].append({"src": src, "rel": rel, "dst": dst, "reason": reason, **prov})
@@ -244,204 +275,183 @@ class _Build:
             return "" if found else f"{src} defines no {dst}"
         return f"no source check for {edge['rel']} edges"
 
-    # ---------------------------------------------------------------- metadata (confirmed)
-    def doctypes(self, sources: list[Source], modules: Iterable[str] | None) -> list[dict]:
-        metas: dict[str, dict] = {}
-        for src in sources:
-            if not src.path.exists():
-                self.warn(f"doctype source {src.path.as_posix()} does not exist")
-            for path in frappe.doctype_files(src.path):
-                try:
-                    meta = frappe.read_doctype(path)
-                except (ValueError, UnicodeDecodeError) as exc:
-                    self.warn(f"{src.ref(path)}: unreadable DocType JSON ({exc})")
-                    continue
-                if meta is None or not frappe.module_matches(meta["module"], modules):
-                    continue
-                if meta["name"] in metas:
-                    self.warn(f"{src.ref(path)}: DocType {meta['name']!r} seen before; kept the first")
-                    continue
-                metas[meta["name"]] = meta | {"source": src, "ref": src.ref(path)}
-        for meta in metas.values():  # every loaded DocType exists before links and children need targets
-            self.onto.add_node(f"DocType:{meta['name']}", label=meta["name"],
-                               prov={"source": "frappe.doctype", "ref": meta["ref"]},
-                               props={"module": meta["module"], "istable": meta["istable"],
-                                      "is_submittable": meta["is_submittable"]})
-        for meta in metas.values():
-            prov = {"source": "frappe.doctype", "ref": meta["ref"]}
-            for field in meta["fields"]:
-                self.field(field, prov)
-            for perm in meta["permissions"]:
-                for rel in frappe.doc_access(perm):
-                    self.onto.add_node(f"Role:{perm['role']}", label=perm["role"], prov=prov)
-                    self.onto.add_edge(f"Role:{perm['role']}", rel, f"DocType:{meta['name']}",
-                                       prov={**prov, "ref": f"{meta['ref']}#permissions"})
-        return list(metas.values())
+    # ---------------------------------------------------------------- declarations (confirmed)
+    def entity(self, key: str, *, prov: dict, label: str = "", module: str = "", child: bool | None = None,
+               lockable: bool | None = None, table: str = "", stub: bool = False) -> str:
+        """An entity whose declaration the adapter read; stub=True for one it only saw named."""
+        if stub:
+            return self.stub(key, prov=prov)
+        props = {"module": module}
+        props |= {"child": child} if child is not None else {}
+        props |= {"lockable": lockable} if lockable is not None else {}
+        props |= {"table": table} if table else {}
+        node = self.onto.add_node(f"Entity:{key}", label=label or key, props=props, prov=prov)
+        node["props"].pop("stub", None)
+        return node["id"]
 
-    def custom_fields(self, sources: list[Source], code: list[Source]) -> None:
-        """Custom fields from each source's fixtures/custom_field.json and from the literal create_custom_fields
-        calls in the .py files under each code path (an app's after_install and patches make them in code)."""
-        for src in sources:
-            for path in frappe.custom_field_files(src.path):
-                prov = {"source": "frappe.custom_field", "ref": src.ref(path)}
-                try:
-                    fields = frappe.read_custom_fields(path)
-                except (ValueError, UnicodeDecodeError) as exc:
-                    self.warn(f"{src.ref(path)}: unreadable custom_field fixture ({exc})")
-                    continue
-                for field in fields:
-                    self.doctype(field["doctype"], prov)
-                    self.field(field, prov, custom=True)
-        for src in code:
-            for path in [src.path] if src.path.is_file() else pyast.python_files(src.path):
-                try:
-                    found = frappe.read_custom_field_calls(path)
-                except (SyntaxError, ValueError, RecursionError) as exc:
-                    self.warn(f"{src.ref(path)}: cannot parse ({exc})")
-                    continue
-                for warning in found["warnings"]:
-                    self.warn(f"{src.ref(path)}: {warning}")
-                for field in found["fields"]:
-                    prov = {"source": "frappe.create_custom_fields", "ref": f"{src.ref(path)}:{field['line']}"}
-                    self.doctype(field["doctype"], prov)
-                    self.field(field, prov, custom=True)
+    def stub(self, key: str, *, prov: dict) -> str:
+        """The entity's id; a stub when no declaration of it was read (a link target, a custom field's owner)."""
+        eid = f"Entity:{key}"
+        if eid not in self.onto.nodes:
+            self.onto.add_node(eid, label=key, props={"stub": True}, prov=prov)
+        return eid
 
-    def doctype(self, name: str, prov: dict) -> str:
-        """The DocType node id; a stub when metadata for `name` was not loaded (link target, custom field)."""
-        dt = f"DocType:{name}"
-        if dt not in self.onto.nodes:
-            self.onto.add_node(dt, label=name, props={"stub": True}, prov=prov)
-        return dt
-
-    def field(self, field: dict, prov: dict, custom: bool = False) -> None:
-        fid = f"Field:{field['doctype']}.{field['fieldname']}"
-        here = {**prov, "ref": f"{prov['ref']}#{field['fieldname']}"}
-        props = {k: field[k] for k in ("doctype", "fieldname", "fieldtype")}
-        props |= {"options": field["options"]} if field["options"] else {}
+    def field(self, entity: str, fieldname: str, *, prov: dict, fieldtype: str, semtype: str, label: str = "",
+              options: str = "", target: str = "", column: str = "", custom: bool = False, pii: str = "",
+              alias_of: str = "", **flags: object) -> str:
+        """A field of entity, owned through hasField. A reference with a target links to it (a stub when it was not
+        read). pii is the adapter's declaration (pii_from declared). flags: FIELD_FLAGS the source states."""
+        if semtype not in SEMTYPES:
+            raise ValueError(f"semtype {semtype!r} of {entity}.{fieldname} is not one of SEMTYPES")
+        if unknown := sorted(set(flags) - set(FIELD_FLAGS)):
+            raise TypeError(f"unknown field flags {unknown}; expected some of {FIELD_FLAGS}")
+        fid = f"Field:{entity}.{fieldname}"
+        props = {"entity": entity, "fieldname": fieldname, "fieldtype": fieldtype, "semtype": semtype}
+        props |= {k: v for k, v in (("options", options), ("target", target), ("column", column),
+                                    ("alias_of", alias_of)) if v}
         props |= {"custom": True} if custom else {}
-        props |= {k: field[k] for k in frappe.FIELD_FLAGS if k in field}
-        self.onto.add_node(fid, label=field["label"] or field["fieldname"], props=props, prov=here)
-        self.onto.add_edge(f"DocType:{field['doctype']}", "hasField", fid, prov=here)
-        target = field["options"].strip()
-        if field["fieldtype"] == "Link" and target:
-            self.onto.add_edge(fid, "linksTo", self.doctype(target, here), prov=here)
-        elif field["fieldtype"] in frappe.TABLE_FIELDTYPES and target:
-            self.onto.add_edge(f"DocType:{field['doctype']}", "hasChild", self.doctype(target, here), prov=here)
+        props |= {"pii": pii, "pii_from": "declared"} if pii else {}
+        self.onto.add_node(fid, label=label or fieldname, props=props | flags, prov=prov)
+        self.onto.add_edge(f"Entity:{entity}", "hasField", fid, prov=prov)
+        if semtype == "reference" and target:
+            self.onto.add_edge(fid, "linksTo", self.stub(target, prov=prov), prov=prov)
+        return fid
+
+    def child(self, parent: str, child: str, *, prov: dict) -> None:
+        """parent hasChild child: child's records are rows of parent's."""
+        self.onto.add_edge(f"Entity:{parent}", "hasChild", self.stub(child, prov=prov), prov=prov)
+
+    def role(self, name: str, *, prov: dict) -> str:
+        return self.onto.add_node(f"Role:{name}", label=name, prov=prov)["id"]
+
+    def grant(self, role: str, rel: str, entity: str, *, prov: dict) -> None:
+        """rel is canRead, canWrite or canSubmit."""
+        self.onto.add_edge(f"Role:{role}", rel, f"Entity:{entity}", prov=prov)
 
     # ---------------------------------------------------------------- name matching (checked)
-    def controllers(self, metas: list[dict]) -> None:
-        """Frappe convention: <module>/doctype/<snake>/<snake>.py defines class <PascalName>."""
-        for meta in metas:
-            py = frappe.controller_file(meta)
-            if py is None:
-                continue
-            src: Source = meta["source"]
-            module, cls_name = src.module(py), frappe.controller_class(meta["name"])
-            sym, dt = f"Symbol:{module}.{cls_name}", f"DocType:{meta['name']}"
-            prov = {"source": "frappe.convention", "ref": src.ref(py)}
-            facts, reason = self.code.parse(py, module)
-            found = next((c for c in facts.classes if c.qualname == f"{module}.{cls_name}"), None) if facts else None
-            if found is None:
-                self.drop(sym, "implements", dt, reason or f"{py.name} defines no class {cls_name!r}", prov)
-                continue
-            self.symbol(sym, "class", module, f"{src.ref(py)}:{found.lineno}")
-            self.onto.add_edge(sym, "implements", dt, prov=prov)
-
-    def hooks(self, sources: list[Source]) -> None:
-        for src in sources:
-            path = src.path / "hooks.py"
-            if not src.path.is_dir() or not path.is_file():
-                continue
-            try:
-                data = frappe.read_hooks(path)
-            except (SyntaxError, ValueError) as exc:
-                self.warn(f"{src.ref(path)}: cannot parse ({exc})")
-                continue
-            for warning in data["warnings"]:
-                self.warn(f"{src.ref(path)}: {warning}")
-            for doctype, event, handler in data["doc_events"]:
-                prov = {"source": "frappe.hooks", "ref": f"{src.ref(path)}#doc_events"}
-                self.doc_event(doctype, event, handler, prov)
-
-    def doc_event(self, doctype: str, event: str, handler: str, prov: dict) -> None:
-        ev, dt, sym = f"DocEvent:{doctype}.{event}", f"DocType:{doctype}", f"Symbol:{handler}"
-        if doctype != "*" and dt not in self.onto.nodes:
-            reason = f"DocType {doctype!r} is not in the loaded metadata"
-            self.drop(ev, "on", dt, reason, prov)
-            self.drop(sym, "handles", ev, reason, prov)
+    def implements(self, cls_qualname: str, entity: str, *, prov: dict, path: Path | None = None) -> None:
+        """Symbol cls_qualname implements entity, kept when the class is in source (in the file at path, when
+        given), else dropped."""
+        module, _, name = cls_qualname.rpartition(".")
+        sym, eid = f"Symbol:{cls_qualname}", f"Entity:{entity}"
+        if path is None:
+            facts, ref, reason = self.code.facts(module)
+        else:
+            (facts, reason), ref = self.code.parse(Path(path), module), prov["ref"]
+        found = next((c for c in facts.classes if c.qualname == cls_qualname), None) if facts else None
+        if found is None:
+            where = Path(path).name if path is not None else Path(facts.path).name if facts else module
+            self.drop(sym, "implements", eid, reason or f"{where} defines no class {name!r}", prov)
             return
-        self.onto.add_node(ev, label=f"{doctype}.{event}", props={"doctype": doctype, "event": event}, prov=prov)
-        if doctype != "*":
-            self.onto.add_edge(ev, "on", dt, prov=prov)
-        module, _, name = handler.rpartition(".")  # frappe.get_attr: module path, then one attribute
+        self.symbol(sym, "class", module, f"{ref}:{found.lineno}")
+        self.onto.add_edge(sym, "implements", eid, prov=prov)
+
+    def event(self, entity: str, event: str, handler: str, *, prov: dict) -> pyast.FunctionFacts | None:
+        """Event entity.event ("*": every entity), handled by the function or method at the dotted path handler.
+        The handles edge is dropped when the handler resolves nowhere: not in source, not in the code graph. Returns
+        the handler's facts when its source was read."""
+        ev, sym = f"Event:{entity}.{event}", f"Symbol:{handler}"
+        self.onto.add_node(ev, label=f"{entity}.{event}", props={"entity": entity, "event": event}, prov=prov)
+        if entity != "*":
+            self.onto.add_edge(ev, "on", f"Entity:{entity}", prov=prov)
+        module, _, name = handler.rpartition(".")  # a module path, then one attribute
         facts, ref, reason = self.code.facts(module)
         fn = next((f for f in facts.functions if f.name == name), None) if facts else None
+        if fn is None and facts is None and (fn := self.code.function(handler)) is not None:  # module.Class.method
+            ref = self.code.facts(fn.module)[1]
         if fn is None and self.in_code_graph(sym):
             self.onto.add_edge(sym, "handles", ev, prov=prov)  # the code index has it; no source to read fields from
-            return
+            return None
         if fn is None:
             self.drop(sym, "handles", ev, reason or f"{module} defines no function {name!r}", prov)
-            return
-        self.symbol(sym, "function", module, f"{ref}:{fn.lineno}")
+            return None
+        self.symbol(sym, "method" if fn.cls else "function", fn.module, f"{ref}:{fn.lineno}")
         self.onto.add_edge(sym, "handles", ev, prov=prov)
-        if doctype != "*" and fn.params:
-            self.doc_flow(fn, ref, {fn.params[0]: doctype})
+        return fn
 
-    def doc_flow(self, fn: pyast.FunctionFacts, ref: str, doctypes: dict[str, str]) -> None:
-        """readsField / writesField for fn's access on the names whose DocType is known (doctypes: parameter ->
-        DocType; a handler's doc first), on the rows it loops over (the child DocType of the Table field), and in
-        each module-level function with source under the sources or code paths that it passes one of them to,
-        followed the same way. Each function and typing is followed once per build."""
-        key = (fn.qualname, tuple(sorted(doctypes.items())))
+    def entry_point(self, name: str, symbol: str, *, prov: dict, kind: str = "url") -> None:
+        """EntryPoint name, served by the class or function at the dotted path symbol: kept when it is in source or
+        the code graph, else dropped."""
+        ep, sym = f"EntryPoint:{name}", f"Symbol:{symbol}"
+        module, _, attr = symbol.rpartition(".")
+        facts, ref, reason = self.code.facts(module)
+        found = next((x for x in (*facts.classes, *facts.functions) if x.qualname == symbol), None) if facts else None
+        if found is None and not self.in_code_graph(sym):
+            self.drop(sym, "serves", ep, reason or f"{module} defines no class or function {attr!r}", prov)
+            return
+        self.onto.add_node(ep, label=name, props={"name": name, "kind": kind}, prov=prov)
+        if found is not None:
+            self.symbol(sym, "class" if isinstance(found, pyast.ClassFacts) else "function", module,
+                        f"{ref}:{found.lineno}")
+        self.onto.add_edge(sym, "serves", ep, prov=prov)
+
+    # ---------------------------------------------------------------- field flow (checked)
+    def seed(self, fn: pyast.FunctionFacts, ref: str, params: Mapping[str, str]) -> None:
+        """Start field flow at fn, whose source is at ref: params maps a parameter to the entity key of the record it
+        holds. flow() follows every seed once all adapters have read."""
+        self.symbol(f"Symbol:{fn.qualname}", "method" if fn.cls else "function", fn.module, f"{ref}:{fn.lineno}")
+        self.seeds.append((fn, ref, dict(params)))
+
+    def flow(self) -> None:
+        for fn, ref, params in self.seeds:
+            self._flow(fn, ref, params)
+
+    def _flow(self, fn: pyast.FunctionFacts, ref: str, entities: dict[str, str]) -> None:
+        """readsField / writesField for fn's access on the names whose entity is known (entities: parameter ->
+        entity key), on the rows it loops over (the target of the children field it iterates), and in each
+        module-level function with source under the code roots that it passes one of them to, followed the same way.
+        Each function and typing is followed once per build."""
+        key = (fn.qualname, tuple(sorted(entities.items())))
         if key in self.flowed:
             return
         self.flowed.add(key)
-        typed = dict(doctypes)
+        typed = dict(entities)
         for var, (owner, table) in fn.rows.items():  # a row variable comes after the name it iterates
-            child = self.child_doctype(typed[owner], table) if owner in typed else None
+            child = self.child_entity(typed[owner], table) if owner in typed else None
             if child:
                 typed[var] = child
         prov = {"source": "ast", "ref": f"{ref}:{fn.lineno}"}
-        for name, doctype in sorted(typed.items()):
+        for name, entity in sorted(typed.items()):
             reads, writes = pyast.field_access(fn, name)
-            self.field_access(f"Symbol:{fn.qualname}", reads - DOCUMENT_ATTRS, writes - DOCUMENT_ATTRS, doctype, prov)
+            self.field_access(f"Symbol:{fn.qualname}", reads - self.ignored_attrs, writes - self.ignored_attrs, entity,
+                              prov)
         for call in fn.calls:
             passed = {k: typed[v] for k, v in call.passes.items() if v in typed}
             callee = self.code.function(call.target) if passed and call.target else None
             if callee is None or callee.cls is not None:
                 continue
-            params = {k if isinstance(k, str) else callee.params[k]: dt for k, dt in passed.items()
+            params = {k if isinstance(k, str) else callee.params[k]: e for k, e in passed.items()
                       if (isinstance(k, str) and k in callee.params) or (isinstance(k, int) and k < callee.positional)}
             if params:
                 where = self.code.facts(callee.module)[1]
                 self.symbol(f"Symbol:{callee.qualname}", "function", callee.module, f"{where}:{callee.lineno}")
-                self.doc_flow(callee, where, params)
+                self._flow(callee, where, params)
 
-    def child_doctype(self, doctype: str, table: str) -> str | None:
-        """The DocType of the rows in doctype's Table field `table`, when the metadata has that field."""
-        node = self.onto.nodes.get(f"Field:{doctype}.{table}")
+    def child_entity(self, entity: str, table: str) -> str | None:
+        """The entity of the rows in entity's children field `table`, when the graph has that field."""
+        node = self.onto.nodes.get(f"Field:{entity}.{table}")
         props = node["props"] if node else {}
-        target = props.get("options", "").strip() if props.get("fieldtype") in frappe.TABLE_FIELDTYPES else ""
-        return target or None
+        return (props.get("target") or None) if props.get("semtype") == "children" else None
 
     def in_code_graph(self, sym: str) -> bool:
         node = self.onto.nodes.get(sym)
         return node is not None and node["status"] in GOOD and not node["prov"].get("source", "").startswith("spec")
 
-    def field_access(self, sym: str, reads: set[str], writes: set[str], doctype: str, prov: dict) -> None:
-        """readsField / writesField proposed from attribute access on a name of DocType doctype (doc_flow); kept
-        only when the field exists on that DocType (metadata or custom field)."""
-        stub = self.onto.nodes[f"DocType:{doctype}"]["props"].get("stub")
+    def field_access(self, sym: str, reads: set[str], writes: set[str], entity: str, prov: dict) -> None:
+        """readsField / writesField proposed from attribute access on a name of entity (flow); kept only when the
+        field exists on that entity."""
+        node = self.onto.nodes.get(f"Entity:{entity}")
+        stub = node is None or node["props"].get("stub")
         for rel, names in (("readsField", reads), ("writesField", writes)):
             for name in sorted(names):
-                fid = f"Field:{doctype}.{name}"
+                fid = f"Field:{entity}.{name}"
                 if fid in self.onto.nodes:
                     self.onto.add_edge(sym, rel, fid, prov=prov)
                 elif stub:
-                    reason = f"metadata for {doctype!r} is not loaded; cannot check field {name!r}"
+                    reason = f"metadata for {entity!r} is not loaded; cannot check field {name!r}"
                     self.drop(sym, rel, fid, reason, prov)
                 else:
-                    self.drop(sym, rel, fid, f"{doctype!r} has no field {name!r}", prov)
+                    self.drop(sym, rel, fid, f"{entity!r} has no field {name!r}", prov)
 
     def symbol(self, sym: str, kind: str, module: str, ref: str) -> None:
         self.onto.add_node(sym, label=sym.split(":", 1)[1], props={"kind": kind, "module": module},
@@ -541,11 +551,13 @@ class _Build:
         return sym
 
 
-class _Code:
-    """ontofactory.pyast facts for dotted modules under (package, directory) roots; each file parsed once."""
+class Code:
+    """ontofactory.pyast facts for dotted modules under (package, directory) roots, read with the enabled adapters'
+    idioms; each file parsed once."""
 
-    def __init__(self, roots: list[tuple[str, Path]]) -> None:
+    def __init__(self, roots: list[tuple[str, Path]], idioms: pyast.Idioms = pyast.Idioms()) -> None:
         self.roots = sorted(dict.fromkeys(roots), key=lambda r: -len(r[0]))  # longest package first
+        self.idioms = idioms
         self._parsed: dict[tuple[Path, str], pyast.ModuleFacts | str] = {}
 
     def facts(self, module: str) -> tuple[pyast.ModuleFacts | None, str, str]:
@@ -575,7 +587,7 @@ class _Code:
         key = (path, module)
         if key not in self._parsed:
             try:
-                self._parsed[key] = pyast.parse_file(path, module)
+                self._parsed[key] = pyast.parse_file(path, module, self.idioms)
             except (OSError, SyntaxError, ValueError, RecursionError) as exc:
                 self._parsed[key] = f"cannot parse {path.name}: {exc}"
         got = self._parsed[key]
@@ -656,7 +668,8 @@ def _const(node: ast.AST) -> object:
     return node.value if isinstance(node, ast.Constant) else None
 
 
-def _source(entry: PathSpec, base: Path) -> Source:
+def source(entry: PathSpec, base: Path) -> Source:
+    """A path or (path, package) entry of a config path list, relative to base."""
     raw, package = entry if isinstance(entry, tuple) else (entry, None)
     path = _abs(raw, base)
     folder = path if path.is_dir() else path.parent

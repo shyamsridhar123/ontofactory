@@ -6,7 +6,7 @@ Ontology brief:
 
 {ontology_brief}
 
-Impact analysis (callers, DocTypes, requirements, contracts and tests reachable from the code this work item touches):
+Impact analysis (callers, {entities_word}, requirements, contracts and tests reachable from the code this work item touches):
 
 {impact}
 
