@@ -29,7 +29,7 @@ Check each of these and record every problem you find:
 3. Unmapped requirements. A requirement whose intent map entry is missing, says none without naming a decision card, or names C or T ids that do not exist in contracts.py.
 4. Clauses that say something else. Read each ensures clause as code, not by its text. Evaluate it by hand on boundary inputs: exactly at each threshold, one unit on either side, the empty role set, and every role. Report a clause whose code disagrees with its own text, with its requirement, or with an answered decision card.
 5. Domain mismatch. The declared domains leave out inputs that really occur (fractional percentages when the domain counts whole percents, a role the policy names but the domain omits), or they use different units from the request, and Not promised does not say so.
-6. Missing boundary. The request depends on framework behaviour (hook wiring, document fields, roles, permissions, database reads, submit and cancel) that no trusted entry names, or a trusted entry assumes something other than what the glue needs.
+6. Missing boundary. The request depends on framework behaviour ({boundary_kinds}) that no trusted entry names, or a trusted entry assumes something other than what the glue needs.
 7. Decisions taken silently. The spec picks one reading of an ambiguous point and no decision card asks about it.
 
 You have no shell: evaluate each clause by reading its code and working through the boundary inputs by hand. Do not edit intent.md, contracts.py or build-plan.md, do not change existing cards, and do not answer any card.

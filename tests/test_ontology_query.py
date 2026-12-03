@@ -214,6 +214,35 @@ def test_impact_text_keeps_the_nearest_ids_of_every_list_within_its_token_cap():
     assert impact_lines([], 400, FRAPPE) == "No ontology concept matched this item."
 
 
+def test_a_list_the_cap_cuts_keeps_the_concepts_own_entity_and_fields_first():
+    """A save override on a mixin handles the save event of every model that inherits it, and a mixin method seeded
+    once per model reads each model's metadata: all of them sit at hop 0, before shop.Order in id order. When the cap
+    cuts a list, the concept's entity, its child entities and their fields come first; a list the cap does not cut
+    keeps its hop order."""
+    from ontofactory.ontology import impact_text
+    from ontofactory.ontology.brief import impact_lines
+
+    onto, prov = Ontology(), {"source": "test"}
+    for key in ("shop.Order", "shop.OrderLine", *(f"app.Model{n:02}" for n in range(60))):
+        label = {"shop.Order": "Order", "shop.OrderLine": "Order Line"}.get(key, key)
+        onto.add_node(f"Entity:{key}", label=label, prov=prov)
+        onto.add_node(f"Field:{key}.metadata", label="Metadata", prov=prov,
+                      props={"entity": key, "fieldname": "metadata", "fieldtype": "JSONField", "semtype": "other"})
+        onto.add_edge(f"Entity:{key}", "hasField", f"Field:{key}.metadata", prov=prov)
+        onto.add_node(f"Event:{key}.save", props={"entity": key, "event": "save"}, prov=prov)
+        onto.add_edge(f"Event:{key}.save", "on", f"Entity:{key}", prov=prov)
+        onto.add_edge("Symbol:core.MetadataMixin.save", "handles", f"Event:{key}.save", prov=prov)
+        onto.add_edge("Symbol:core.MetadataMixin.get_metadata", "readsField", f"Field:{key}.metadata", prov=prov)
+    onto.add_edge("Entity:shop.Order", "hasChild", "Entity:shop.OrderLine", prov=prov)
+    line = impact_text(onto, "order").splitlines()[0]
+    assert line.startswith("- Entity:shop.Order: symbols ") and " more" in line
+    assert ("entities Entity:shop.Order, Entity:shop.OrderLine, Entity:app.Model00, " in line
+            and "fields Field:shop.Order.metadata, Field:shop.OrderLine.metadata, Field:app.Model00.metadata, " in line)
+    whole = [{"node": "Entity:crm.Lead", "entities": ["Entity:crm.Contact", "Entity:crm.Lead"]}]
+    assert impact_lines(whole, 400, NEUTRAL_WORDS, [{"Entity:crm.Lead"}]) == \
+        "- Entity:crm.Lead: entities Entity:crm.Contact, Entity:crm.Lead"
+
+
 def test_brief_never_exceeds_the_budget_and_keeps_every_section_when_tight(onto):
     texts = [TEXT, "credit hold on customers", "who can submit field orders", "quantity on order items"]
     for text in texts:

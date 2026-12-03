@@ -254,7 +254,8 @@ def _b1(c: _Change) -> list[str]:
 
 def _b2(c: _Change) -> list[str]:
     """Changed modules the plan does not name. Test files are left out (verify itself asks the fix agent for a test
-    the plan never named), and a package's __init__.py counts as named when the plan names a path in its folder."""
+    the plan never named), by verify's pattern and by the enabled adapters' test module patterns, and a package's
+    __init__.py counts as named when the plan names a path in its folder."""
     plan = c.spec_text("build-plan.md").replace("\\", "/")  # agents on Windows write app\setup\x.py
     specs = [PurePosixPath(c.config.pdd.specs_dir.strip("/")).parts]
 
@@ -266,7 +267,7 @@ def _b2(c: _Change) -> list[str]:
 
     return [f"{path} changed, and {c.spec_rel}/build-plan.md names it by neither path nor module"
             for _, path in c.files if path.endswith(".py") and not _under(path, specs) and not test_side(path)
-            and not named(path)]
+            and not c.test_module(PurePosixPath(path).stem) and not named(path)]
 
 
 def _b3(c: _Change) -> list[str]:

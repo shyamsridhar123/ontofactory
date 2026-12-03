@@ -94,6 +94,10 @@ NEUTRAL_WORDS: dict[str, str] = {
                    "`shop.stock.glue.check_adjustment`), an entity (`Stock Entry`), an entity event as Entity.event "
                    "(`Stock Entry.before_submit`), or a field as Entity.fieldname "
                    "(`Sales Order.additional_discount_percentage`)",
+    "glue_forms": "event handler, entity method or entry point",
+    "boundaries": "event wiring, record fields and their values, database reads, the session user's roles, "
+                  "permission checks, status changes, validation errors that block a save",
+    "boundary_kinds": "event wiring, record fields, roles, permissions, database reads, status changes",
     "test_site": "a test environment",
     "copy_rule": "R-COPY: a new field on a lockable entity leaves copy_off or edit_after_lock unset, or intent.md "
                  "does not say what copy and amend do with it.",

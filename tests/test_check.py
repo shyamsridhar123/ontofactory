@@ -437,6 +437,26 @@ def test_django_r_access_flags_role_maps_permission_declarations_hooks_and_acces
         "shop.permissions.OrderPermission.has_permission calls shop.auth.check_role"]
 
 
+def test_django_r_access_counts_the_hooks_of_every_drf_permission_class_and_of_its_project_bases(shop, tmp_path):
+    """StaffPermission subclasses DRF's IsAdminUser, not BasePermission, and inherits has_permission from the project
+    mixin ScopeMixin: both hooks decide access."""
+    head = edit(shop, {"src/shop/permissions.py": [('"""Allow staff."""', '"""Allow the staff."""'),
+                                                   ('"""Allow a token with the staff scope."""',
+                                                    '"""Allow a token that has the staff scope."""')]})
+    assert shop_run(shop, tmp_path, head, "test")["R-ACCESS"] == [
+        "shop.permissions.ScopeMixin.has_permission is a permission hook",
+        "shop.permissions.StaffPermission.has_object_permission is a permission hook"]
+
+
+def test_django_b2_leaves_out_test_modules_by_django_s_pattern(shop, tmp_path):
+    """tests.py is a test module by Django's test*.py pattern, so a test the plan never named fires no B2."""
+    head = edit(shop, {"src/shop/tests.py": [("    def test_create(self):\n",
+                                              "    def test_none(self):\n"
+                                              "        self.assertFalse(Order.objects.exists())\n\n"
+                                              "    def test_create(self):\n")]})
+    assert shop_run(shop, tmp_path, head, "proof")["B2"] == []
+
+
 def test_django_r_money_reads_typed_field_flow_and_a_new_field_fires_nothing(shop, tmp_path):
     """update_total is a mixin method seeded with self typed as Order, so it writes Order's money field. A new text
     field on Order changes no function, and Django states no copy rules, so every rule is quiet."""

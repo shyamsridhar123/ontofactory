@@ -24,7 +24,11 @@ from .. import Adapter, settings_for
 from . import models, web
 
 APP_CONFIGS = frozenset({"django.apps.AppConfig", "django.apps.config.AppConfig"})
-PERMISSION_BASES = frozenset({"rest_framework.permissions.BasePermission"})
+# Each permission class DRF ships. Their bases are outside the project, so the code graph cannot follow a subclass of
+# IsAdminUser on to BasePermission.
+PERMISSION_BASES = frozenset(f"rest_framework.permissions.{name}" for name in (
+    "BasePermission", "AllowAny", "IsAuthenticated", "IsAdminUser", "IsAuthenticatedOrReadOnly",
+    "DjangoModelPermissions", "DjangoModelPermissionsOrAnonReadOnly", "DjangoObjectPermissions"))
 PERMISSION_HOOKS = ("has_permission", "has_object_permission")
 
 
@@ -44,6 +48,11 @@ class Django(Adapter):
                        "`stock.auth.user_roles`), a model as app.Model (`stock.StockAdjustment`), a model event as "
                        "app.Model.event (`stock.StockAdjustment.pre_save`), or a field as app.Model.fieldname "
                        "(`order.SalesOrder.total_price`)",
+        "glue_forms": "signal receiver, save or clean override, transition method or view",
+        "boundaries": "signal and URL wiring, model fields and their values, querysets and other database reads, the "
+                      "request user's permissions, permission classes, state transitions, validation errors that "
+                      "block a save",
+        "boundary_kinds": "signal and URL wiring, model fields, permissions, querysets, saves and deletes",
         "test_site": "a Django test database",
         "copy_rule": "R-COPY does not apply: Django states no copy rules.",
         "worked_example": Path(__file__).with_name("worked_example.md").read_text(encoding="utf-8").removesuffix("\n"),
@@ -156,8 +165,8 @@ class Django(Adapter):
 
     def access_changes(self, change) -> tuple[list[str], list[str], set[str]]:
         """Role maps whose value changed; Meta.permissions, permission_classes and role_required that changed in a
-        class of a changed file; and the has_permission and has_object_permission methods of classes whose bases
-        reach DRF's BasePermission."""
+        class of a changed file; and the has_permission and has_object_permission methods of DRF permission classes
+        and of the project classes they inherit from, such as a mixin that each permission class shares."""
         changed = {path for _, path in change.files}
         declared = []
         for entry in settings_for(self, change.config)["role_maps"]:
@@ -172,8 +181,13 @@ class Django(Adapter):
                 declared += [f"{path}: {what} of {cls} changed" for cls, what in sorted(before.keys() | now.keys())
                              if before.get((cls, what)) != now.get((cls, what))]
         bases, methods = _classes(change.graph)
-        hooked = {m for cls in _subclasses(bases, PERMISSION_BASES) for m in methods.get(cls, ())
-                  if m.rsplit(".", 1)[-1] in PERMISSION_HOOKS}
+        owners, todo = set(), sorted(_subclasses(bases, PERMISSION_BASES))
+        while todo:  # the permission classes and every class they inherit from
+            cls = todo.pop()
+            if cls not in owners:
+                owners.add(cls)
+                todo += bases.get(cls, ())
+        hooked = {m for cls in owners for m in methods.get(cls, ()) if m.rsplit(".", 1)[-1] in PERMISSION_HOOKS}
         return declared, [], hooked
 
 

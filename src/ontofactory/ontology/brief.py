@@ -34,22 +34,26 @@ def brief(onto: Ontology, work_item_text: str, max_tokens: int = 400, words: dic
 
 def impact_text(onto: Ontology, text: str, max_tokens: int = 400, words: dict[str, str] | None = None) -> str:
     """The reach (impact) of the three concepts that best match text, one line each, cut to max_tokens."""
-    reports = [impact(onto, nid) for nid, _ in concepts_for_text(onto, text, limit=3)]
-    return impact_lines(reports, max_tokens, words or NEUTRAL_WORDS)
+    hits = [nid for nid, _ in concepts_for_text(onto, text, limit=3)]
+    return impact_lines([impact(onto, nid) for nid in hits], max_tokens, words or NEUTRAL_WORDS,
+                        [_own(onto, nid) for nid in hits])
 
 
-def impact_lines(reports: list[dict], max_tokens: int, words: dict[str, str]) -> str:
+def impact_lines(reports: list[dict], max_tokens: int, words: dict[str, str],
+                 own: list[set[str]] | None = None) -> str:
     """One line per concept. Each list is in hop order (impact), and the text keeps the first n ids of every list
-    for the largest n that fits max_tokens (characters / 4); a cut list says how many it left out. Entity and Event
-    ids, and the entities list, are named in words."""
+    for the largest n that fits max_tokens (characters / 4); a cut list says how many it left out, and puts the
+    concept's own ids (own, one set per report) first, in hop order among themselves. Entity and Event ids, and the
+    entities list, are named in words."""
     if not reports:
         return NO_MATCH
+    own = own or [set()] * len(reports)
 
     def text(n: int) -> str:
         lines = []
-        for report in reports:
+        for report, mine in zip(reports, own, strict=True):
             parts = [f"{words['entities_key'] if key == 'entities' else key} "
-                     + ", ".join([show_id(v, words) for v in values[:n]]
+                     + ", ".join([show_id(v, words) for v in _first(values, n, mine)]
                                  + ([f"{len(values) - n} more"] if len(values) > n else []))
                      for key, values in report.items() if key != "node" and values]
             lines.append(f"- {show_id(report['node'], words)}: " + ("; ".join(parts) or "nothing else reachable"))
@@ -62,6 +66,23 @@ def impact_lines(reports: list[dict], max_tokens: int, words: dict[str, str]) ->
             break
         best = candidate
     return best if len(best) <= budget else best[:budget - 3] + "..."
+
+
+def _first(values: list[str], n: int, own: set[str]) -> list[str]:
+    """The first n of values. When that cuts the list, own ids come first: a mixin method that serves every model
+    puts each model at the queried model's hop, and in id order they can fill the cut."""
+    return (sorted(values, key=lambda v: v not in own) if len(values) > n else values)[:n]
+
+
+def _own(onto: Ontology, nid: str) -> set[str]:
+    """A concept's own ids: the node, its entity (itself, or a field's), that entity's child entities, and the fields
+    of them all."""
+    node = onto.nodes[nid]
+    entity = nid if node["cls"] == "Entity" else f"Entity:{node['props'].get('entity')}"
+    if node["cls"] not in ("Entity", "Field") or entity not in onto.nodes:
+        return {nid}
+    entities = {entity} | {e["dst"] for e in onto.out(entity, "hasChild")}
+    return {nid} | entities | {e["dst"] for x in entities for e in onto.out(x, "hasField")}
 
 
 def _sections(onto: Ontology, scored: list[tuple[str, float]], text: str,

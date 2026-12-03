@@ -15,3 +15,19 @@ class OrderPermission(permissions.BasePermission):
     def has_object_permission(self, request, view, obj):
         """Allow users who may change orders."""
         return request.user.has_perm("shop.change_order")
+
+
+class ScopeMixin:
+    """The token scope check that each staff permission inherits."""
+
+    def has_permission(self, request, view):
+        """Allow a token with the staff scope."""
+        return "staff" in getattr(request.auth, "scopes", ())
+
+
+class StaffPermission(ScopeMixin, permissions.IsAdminUser):
+    """Staff may use the admin API: a DRF permission class other than BasePermission, with a project mixin."""
+
+    def has_object_permission(self, request, view, obj):
+        """Allow staff."""
+        return request.user.is_staff

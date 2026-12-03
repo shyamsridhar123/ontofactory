@@ -37,8 +37,8 @@ If specs/{item_id}/ already exists, read decision-cards.md first. A card with bo
 - Put every decision the requirements care about (thresholds, comparisons, who may do what, which states are allowed) in one pure function. That function is the spec target. Helpers it calls are covered through it.
 - The module that holds the pure function imports only the Python standard library. No {framework_imports} import anywhere in that module, not even inside a function. No database, network, clock, randomness or global state. The factory imports this module without {framework} installed.
 - Inputs and the result are plain values: int, bool, a str from a fixed set, or a tuple of these. Choose units that make inputs countable: whole basis points instead of float percentages, whole cents up to a stated cap instead of Decimal amounts, role names as a tuple of strings.
-- The glue (hook handler, controller method or whitelisted method) reads the document and the session, converts them to the pure function's inputs, calls the pure function (import it, never copy its logic), and acts on the result, for example by raising a validation error. The glue makes no business decision of its own.
-- Every place the glue relies on the framework is a trusted boundary: hook wiring in hooks.py, document fields and their values, database reads, the session user's roles, permission checks, docstatus changes, validation errors that block a save or submit, and every unit conversion the glue performs.
+- The glue ({glue_forms}) reads the document and the session, converts them to the pure function's inputs, calls the pure function (import it, never copy its logic), and acts on the result, for example by raising a validation error. The glue makes no business decision of its own.
+- Every place the glue relies on the framework is a trusted boundary: {boundaries}, and every unit conversion the glue performs.
 - If the request has little or no decision logic (for example it only adds a field), keep the pure function to the rule the request does imply, such as which values the field accepts, and carry the rest as trusted entries and tests.
 
 # File 1: specs/{item_id}/intent.md

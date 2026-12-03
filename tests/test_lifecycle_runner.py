@@ -2844,7 +2844,8 @@ def test_every_word_placeholder_in_the_prompts_has_a_neutral_and_a_frappe_text()
     used = {m for p in PROMPTS_DIR.glob("*.md") for m in re.findall(r"\{(\w+)\}", p.read_text(encoding="utf-8"))}
     words = used & set(NEUTRAL_WORDS)
     assert {"entities_word", "entity_word", "metadata_files", "framework_imports", "framework", "framework_names",
-            "guard_forms", "test_site", "copy_rule", "worked_example"} == words
+            "guard_forms", "glue_forms", "boundaries", "boundary_kinds", "test_site", "copy_rule",
+            "worked_example"} == words
     for adapter in adapters.available().values():
         assert words <= set(adapter.words), adapter.name
     for name in sorted(p.stem for p in PROMPTS_DIR.glob("*.md")):

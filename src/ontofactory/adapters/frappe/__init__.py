@@ -71,6 +71,10 @@ class Frappe(Adapter):
                        "`larkspur.stock.glue.check_adjustment`), a DocType (`Stock Entry`), a DocType event as "
                        "DocType.event (`Stock Entry.before_submit`), or a field as DocType.fieldname "
                        "(`Sales Order.additional_discount_percentage`)",
+        "glue_forms": "hook handler, controller method or whitelisted method",
+        "boundaries": "hook wiring in hooks.py, document fields and their values, database reads, the session user's "
+                      "roles, permission checks, docstatus changes, validation errors that block a save or submit",
+        "boundary_kinds": "hook wiring, document fields, roles, permissions, database reads, submit and cancel",
         "test_site": "a Frappe test site",
         "copy_rule": "R-COPY: a new field on a submittable DocType leaves no_copy or allow_on_submit unset, or "
                      "intent.md does not say what Duplicate and Amend do with it.",

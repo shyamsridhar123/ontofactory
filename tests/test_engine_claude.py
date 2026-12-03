@@ -583,10 +583,10 @@ WORDS = {"entities_word"}  # the adapter's words fill these (SPEC section 5.5)
 TEMPLATE_FIELDS = {
     "plan": {"item_id", "issue_title", "issue_body", "ontology_brief", "impact", "repo_conventions", *WORDS,
              "entity_word", "metadata_files", "framework_imports", "framework", "framework_names", "guard_forms",
-             "worked_example"},
+             "glue_forms", "boundaries", "worked_example"},
     "plan_test": {"item_id", "issue_title", "issue_body", "ontology_brief", "impact", "repo_conventions", *WORDS,
                   "entity_word"},
-    "review_intent": {"item_id", "issue_title", "issue_body", "ontology_brief"},
+    "review_intent": {"item_id", "issue_title", "issue_body", "ontology_brief", "boundary_kinds"},
     "review_overpromise": {"item_id", "issue_title", "ontology_brief", "impact", *WORDS},
     "implement": {"item_id", "issue_title", "ontology_brief", "impact", "repo_conventions", *WORDS,
                   "framework_imports", "framework", "test_site"},
@@ -650,6 +650,29 @@ def test_the_django_plan_teaches_model_guards_r_guard_can_resolve():
     rule = next(line for line in text.splitlines() if "`guards`" in line)
     assert all(form in rule for form in ("app.Model.event", "app.Model.fieldname", "`assumes`"))
     assert "Django installed" in text and "{" + "framework}" not in text
+
+
+def test_the_glue_and_the_framework_behaviour_it_relies_on_come_from_the_words():
+    """plan.md names the forms the glue takes and its trusted boundaries, and review_intent.md the framework behaviour
+    a trusted entry must name, through the words: the Frappe words keep the text they replaced, and neither the Django
+    nor the neutral words name hooks.py, docstatus, whitelisted methods or submit and cancel."""
+    from ontofactory.adapters import available
+    from ontofactory.ontology import NEUTRAL_WORDS
+
+    frappe = available()["frappe"].words
+    plan = render_prompt("plan", **frappe)
+    assert "- The glue (hook handler, controller method or whitelisted method) reads the document and the session," \
+        in plan
+    assert ("trusted boundary: hook wiring in hooks.py, document fields and their values, database reads, the session "
+            "user's roles, permission checks, docstatus changes, validation errors that block a save or submit, and "
+            "every unit conversion the glue performs.") in plan
+    assert ("framework behaviour (hook wiring, document fields, roles, permissions, database reads, submit and cancel) "
+            "that no trusted entry names") in render_prompt("review_intent", **frappe)
+    for words in (available()["django"].words, NEUTRAL_WORDS):
+        for name in ("plan", "review_intent"):
+            text = render_prompt(name, **words)
+            assert not re.search(r"hooks\.py|docstatus|whitelisted|submit and cancel|save or submit", text), name
+            assert "{" + "glue_forms}" not in text and "{" + "boundar" not in text, name
 
 
 def test_the_fix_agent_never_gets_a_finding_only_the_proof_lane_can_clear():
