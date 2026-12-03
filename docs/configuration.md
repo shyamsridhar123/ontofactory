@@ -61,6 +61,8 @@ crosshair = "../ontofactory/.tools/verify/Scripts/crosshair.exe"
 | | `access_calls` | empty | Dotted functions that check access; R-ACCESS flags a changed function that calls one |
 | | `doctype_sources` | empty | Frappe adapter: folders with `*/doctype/<name>/<name>.json`, or single DocType files |
 | | `modules` | empty (all) | Frappe adapter: the Frappe modules to keep |
+| | `role_maps` | empty | Django adapter: `module:function` or `module:NAME` entries whose value is a dict literal of role to table names |
+| | `transition_decorators` | empty | Django adapter: dotted decorators that mark a state transition, besides `django_fsm.transition` |
 | `[router]` | `backend` | `auto` | `auto`, `md1`, `local` or `rule` |
 | | `act_threshold` | 0.70 | A choice question is decided at this top probability |
 | | `noul_yes`, `noul_no` | 0.80, 0.20 | A yes or no question is decided at or beyond these |
@@ -84,11 +86,27 @@ With `trusted_command` set, verify refuses a run at the base until `reset_comman
 
 The ontology names no framework. An adapter reads one framework's declarations into it: entities, fields, roles, events and entry points. Each adapter owns some `[ontology]` keys, and setting one of them turns that adapter on. The Larkspur config sets `doctype_sources`, so it uses the Frappe adapter with no `adapters` key.
 
-The adapter also gives the words that agents read. With the Frappe adapter, the brief says DocTypes, the impact text names `DocType:` ids, and a check finding says submittable, `no_copy` and `allow_on_submit`. With no adapter, the text uses neutral words such as Entities and lockable.
+The adapter also gives the words that agents read. With the Frappe adapter, the brief says DocTypes, the impact text names `DocType:` ids, and a check finding says submittable, `no_copy` and `allow_on_submit`. With the Django adapter, the brief says Models and the impact text names `Model:` ids. With no adapter, the text uses neutral words such as Entities and lockable.
 
 | Adapter | Keys it owns | Reads |
 | --- | --- | --- |
 | `frappe` | `doctype_sources`, `modules` | DocType JSON, `fixtures/custom_field.json`, literal `create_custom_fields` calls under `code_paths`, `hooks.py` doc_events and controllers |
+| `django` | `role_maps`, `transition_decorators` | Model classes, their fields and Meta, signal receivers, `save`, `delete` and `clean` overrides, transitions, URL names, router basenames and role maps, all under `code_paths` |
+
+The Django adapter reads Python with `ast`. It never imports Django or the project, so the factory needs neither installed. This config reads InvenTree 1.7.5, whose source root is `src/backend/InvenTree`:
+
+```toml
+[ontology]
+adapters = ["django"]
+code_paths = ["src/backend/InvenTree"]
+graph_paths = ["src/backend/InvenTree"]
+framework_packages = ["djmoney", "mptt", "django_fsm"]
+access_calls = ["users.permissions.check_user_role", "users.permissions.check_user_permission"]
+role_maps = ["users.ruleset:get_ruleset_models"]
+transition_decorators = ["generic.states.inventree_transition"]
+```
+
+A Django model is an entity keyed `<app_label>.<Model>`, such as `order.SalesOrder`. Its table is `Meta.db_table`, else `<app_label>_<model>`. A field's semtype comes from its field class, followed through the project's own field classes: a djmoney `MoneyField` is money and adds a `<name>_currency` field, and a field that a transition names in `field=` is a status. Each name in a role map grants `canRead` and `canWrite` on the entity whose table, or `<app_label>_<model>` name, it is. A statement that changes the role map after the dict is built is skipped with a warning.
 
 ## Rules
 

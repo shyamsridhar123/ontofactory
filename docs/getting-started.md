@@ -53,6 +53,29 @@ With `--backend local` or `--backend rule`, `route` needs no configuration file 
 
    In CI on Linux the suite takes about a minute. On the Windows machine used to write this guide, it took 31 minutes.
 
+## Build the ontology of a Django app
+
+The Django adapter reads a Django project's source with Python's `ast` module. You do not install Django or the project's dependencies.
+
+1. Add `.ontofactory/config.toml` to the project. `code_paths` and `graph_paths` name the folder that holds the Django apps.
+
+   ```toml
+   [ontology]
+   adapters = ["django"]
+   code_paths = ["src"]
+   graph_paths = ["src"]
+   framework_packages = ["djmoney"]
+   ```
+
+2. Build the ontology, then count what it holds.
+
+   ```bash
+   uv run ontofactory ontology build --repo ../my-django-app
+   uv run ontofactory ontology stats --repo ../my-django-app
+   ```
+
+   Each concrete model is an entity such as `Entity:order.SalesOrder`. [Configuration](configuration.md#adapters) gives the keys for role maps and transition decorators, and the config that reads InvenTree.
+
 ## Optional tools
 
 The factory finds optional tools through `[tools]` in the config, then this checkout's `.tools/` folder, then PATH. A missing tool is reported as unavailable. The `verify` extra adds hypothesis.

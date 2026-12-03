@@ -56,6 +56,8 @@ src/ontofactory/
   adapters/
     __init__.py       Adapter, discovery, enabling, owned config keys, words, idioms, migration
     frappe/           Frappe DocType JSON, custom fields, hooks.py and controllers; check helpers; words
+    django/           Django models, fields, signals, overrides, transitions (models.py); URL names, routers,
+                      role maps and permission declarations (web.py); check helpers; words
   router/
     contract.py       typed questions (choice, noul), answers with probabilities, thresholds, abstention
     features.py       text features and the keyword rule's word lists
@@ -101,7 +103,7 @@ Edge: `{"src": str, "rel": str, "dst": str, "prov": {...}, "status": ..., "confi
 
 Classes: `Entity, Field, Role, Module, Symbol, Event, EntryPoint, WorkItem, Requirement, DecisionCard, Contract, Trusted, Test, Verification, Mutant, Receipt, RoutingDecision, PullRequest, Deployment, Incident`.
 
-The classes name no framework. An Entity is a type of business record; in a Frappe app it is a DocType. An Event is a point in an entity's lifecycle, such as a doc_events entry. An EntryPoint is a named way in from outside, such as a URL name. The Frappe adapter reads no EntryPoint.
+The classes name no framework. An Entity is a type of business record; in a Frappe app it is a DocType. An Event is a point in an entity's lifecycle, such as a doc_events entry. An EntryPoint is a named way in from outside, such as a URL name. In a Django app an Entity is a concrete model, an Event is a signal for a sender, a `save`, `delete` or `clean` override or a state transition, and an EntryPoint is a URL name. The Frappe adapter reads no EntryPoint.
 
 Allowed triples. Anything else fails `validate()`.
 
@@ -120,7 +122,7 @@ PullRequest implements WorkItem Deployment includes PullRequest Incident observe
 Incident opens WorkItem         Incident suspects PullRequest
 ```
 
-Ids are `cls:key`, for example `Entity:Sales Order`, `Field:Sales Order.additional_discount_percentage`, `Event:Sales Order.before_submit`, `Symbol:larkspur.policy.discount.required_approval`, `Requirement:LFS-1.R2` and `Contract:LFS-1.C3`. The adapter chooses the entity key; for Frappe it is the DocType name. Frappe core extracted to `.ontofactory/upstream/frappe-core` gets symbol ids under `frappe-core.`, because a config path cannot name its package.
+Ids are `cls:key`, for example `Entity:Sales Order`, `Field:Sales Order.additional_discount_percentage`, `Event:Sales Order.before_submit`, `Symbol:larkspur.policy.discount.required_approval`, `Requirement:LFS-1.R2` and `Contract:LFS-1.C3`. The adapter chooses the entity key: for Frappe it is the DocType name, and for Django it is `<app_label>.<Model>`, such as `order.SalesOrder`. Frappe core extracted to `.ontofactory/upstream/frappe-core` gets symbol ids under `frappe-core.`, because a config path cannot name its package.
 
 Entity props: `module`, `child`, `lockable` (the record can be locked, as a submitted DocType is), `stub` for an entity that was only named, and `table`.
 
@@ -128,9 +130,9 @@ Field props: `entity`, `fieldname`, `fieldtype` (the native type, such as `Curre
 
 `semtype` is one of `schema.SEMTYPES`: money, percent, number, currency, reference, children, status, enum, identifier, temporal, boolean, text and other. `validate()` rejects any other value, and it reports a Field that does not have exactly one `hasField` owner. R-MONEY reads money and percent.
 
-`pii` is one of the 14 categories of NVIDIA Auto Ontology's PII rules. An adapter declares it first: for Frappe, a Data field with options Email, Phone or IBAN, and a Password field. The build then runs Auto Ontology's own rules, vendored in `ontology/autoontology/`, on each other field that holds a value, and tags the field when they decide PII at confidence 0.9 or more. The rules read the column or field name and the entity's label, never a value. No check rule reads `pii`. `ontology stats` counts it.
+`pii` is one of the 14 categories of NVIDIA Auto Ontology's PII rules. An adapter declares it first: for Frappe, a Data field with options Email, Phone or IBAN, and a Password field; for Django, an `EmailField`. The build then runs Auto Ontology's own rules, vendored in `ontology/autoontology/`, on each other field that holds a value, and tags the field when they decide PII at confidence 0.9 or more. The rules read the column or field name and the entity's label, never a value. No check rule reads `pii`. `ontology stats` counts it.
 
-`readsField` and `writesField` come from attribute access on a seeded name, such as a hook handler's document, on the child rows it loops over, and in the module functions either is passed to. The adapter's idioms add accessor calls: `get`, `set`, `db_set` and `append` with a literal name for Frappe. An access is kept only when the entity has the field.
+`readsField` and `writesField` come from attribute access on a seeded name, such as a hook handler's document, on the child rows it loops over, and in the module functions either is passed to. The adapter's idioms add accessor calls: `get`, `set`, `db_set` and `append` with a literal name for Frappe. For Django they add queryset calls that end a chain of rows, such as `for line in self.lines.all()`, and `getattr` and `setattr` with a literal name. An access is kept only when the entity has the field.
 
 Status rule. An edge that an LLM or a name match proposes starts as `proposed`. `build.py` promotes it to `confirmed` only when a deterministic check passes: the field exists in the declarations, the handler resolves to a symbol in the AST, or the test exists and ran. It drops proposed edges that fail. `certified` needs a recorded human approver. graphify labels map EXTRACTED to confirmed, INFERRED to proposed and AMBIGUOUS to ambiguous. Impact analysis follows confirmed calls only. `ontology build` also reads each spec's `receipt.json` and confirms the contracts and trusted entries it shows proved, checked or passed, while the spec still has the hash the receipt was written for.
 
@@ -152,7 +154,20 @@ An adapter reads files only. It never imports or runs target code, and it opens 
 
 The Frappe adapter (`adapters/frappe/`) reads `<module>/doctype/<name>/<name>.json`, `fixtures/custom_field.json`, literal `create_custom_fields` calls under `code_paths`, `hooks.py` doc_events and the controller naming convention. It owns `doctype_sources` and `modules`. For the check rules it gives the DocPerm rows, the `has_permission` and `permission_query_conditions` hooks, and what the test site runs by itself: `after_install` and each `patches.txt` module.
 
-Display words. Ids and props are neutral. The text that agents and people read takes its words from the first enabled adapter (`adapters.words`, over `ontology.words.NEUTRAL_WORDS`). With the Frappe words, an entity is a DocType and an event a DocEvent in the brief, the impact text, the check findings and the prompts. The prompts hold placeholders, such as `{entities_word}` and `{worked_example}`, that the words fill.
+The Django adapter (`adapters/django/`) reads Python with `ast` and never imports Django. `models.py` indexes every module under `code_paths` once and follows each name through imports and re-exports to where it is defined. It reads these facts:
+
+- Entities. A class whose bases reach `django.db.models.Model`, `mptt.models.MPTTModel` or `polymorphic.models.PolymorphicModel` is a model. A model with `Meta.abstract = True` is no entity, and its fields and methods pass to its concrete subclasses.
+- Fields. A class-body `name = <field class>(...)` is a field, and `fieldtype` is the class name as written. The semtype comes from the Django field class that the field class is or derives from. Literal keywords give `required`, `read_only`, `unique`, `default` and `column`.
+- Relations. A `ForeignKey`, `OneToOneField`, `ManyToManyField` or `TreeForeignKey` links to its target. A `related_name` adds a children field on the target, and `on_delete=CASCADE` also adds `hasChild`.
+- Aliases. A property that returns `self.<field>` is a field with `alias_of`.
+- Events. A `@receiver(signal, sender=M)` or `signal.connect(f, sender=M)` handler, an override of `save`, `delete` or `clean`, and a method decorated with `django_fsm.transition` or a `transition_decorators` entry.
+- Seeds. Every method of a model's project classes has `self` typed as the model, and a receiver's `instance` parameter and a parameter annotated with a model are typed too.
+
+`web.py` reads `path()` and `re_path()` with a literal `name=` as EntryPoints, and `<router>.register(prefix, ViewSet, basename=b)` as `b-list` and `b-detail`. It reads the role maps that `role_maps` names. It owns `role_maps` and `transition_decorators`. For the check rules it gives Django's `test*.py` pattern, the models, `"app.Model"` strings and URL names a test module mentions, and what Django runs by itself: `AppConfig.ready` and the functions passed to `RunPython`. For R-ACCESS it gives the role maps, `Meta.permissions`, `permission_classes` and `role_required` that changed, and the `has_permission` and `has_object_permission` methods of DRF permission classes.
+
+The Django adapter does not read writes through querysets, such as `Model.objects.filter(...).update(f=x)`. It also does not read models built at run time, swappable models other than the user model, or `apps.get_model` with a computed name. The build reports a drop or a warning where it sees one of these.
+
+Display words. Ids and props are neutral. The text that agents and people read takes its words from the first enabled adapter (`adapters.words`, over `ontology.words.NEUTRAL_WORDS`). With the Frappe words, an entity is a DocType and an event a DocEvent in the brief, the impact text, the check findings and the prompts. With the Django words, an entity is a Model. The prompts hold placeholders, such as `{entities_word}` and `{worked_example}`, that the words fill.
 
 `query.py`: `concepts_for_text(onto, text, limit=10) -> list[(node_id, score)]` matches labels, field names and synonyms, with case and plural folding. A link or an image tag in the text matches nothing: an http or https URL up to a space, quote or angle bracket, the target of a markdown link or image, or a whole HTML `<img>` tag. GitHub attachment links (`github.com/user-attachments/assets/...`) used to name User and Asset on most issues with a screenshot, and the width and alt words of an `<img>` tag named width and image fields. `impact(onto, symbol_id, depth=3) -> dict` gives callers, entities, requirements, contracts and tests. `trace(onto, requirement_id) -> dict`.
 

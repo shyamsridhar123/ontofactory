@@ -638,6 +638,20 @@ def test_plan_teaches_guards_values_r_guard_can_resolve():
     assert 'assumes="hooks.py doc_events runs ' in render_prompt("plan", **ADAPTER.words)
 
 
+def test_the_django_plan_teaches_model_guards_r_guard_can_resolve():
+    """With the Django words the worked example guards a function and a model event, app.Model.event, both ids
+    R-GUARD resolves, and the rule names the Django forms."""
+    from ontofactory.adapters import available
+
+    text = render_prompt("plan", **available()["django"].words)
+    guards = re.findall(r'guards="([^"]*)"', text)
+    assert guards == ["stock.auth.user_roles", "stock.StockAdjustment.pre_save"]
+    assert all(GUARD_ID.fullmatch(g) for g in guards)
+    rule = next(line for line in text.splitlines() if "`guards`" in line)
+    assert all(form in rule for form in ("app.Model.event", "app.Model.fieldname", "`assumes`"))
+    assert "Django installed" in text and "{" + "framework}" not in text
+
+
 def test_the_fix_agent_never_gets_a_finding_only_the_proof_lane_can_clear():
     """R-MONEY and R-ACCESS acting in the test lane move the item to the proof lane instead of calling the fix agent
     (runner._check_escalate), so fix.md explains neither rule and no longer counts a lane change as its problem."""
