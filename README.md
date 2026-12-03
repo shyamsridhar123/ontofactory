@@ -123,3 +123,7 @@ ontofactory is at version 0.2.0. Its test bed is [larkspur-erp](https://github.c
 | [Configuration](docs/configuration.md) | Set up `.ontofactory/config.toml`, the rule modes and the environment variables |
 | [Commands](docs/commands.md) | Look up each command's options, with an example |
 | [Design](docs/DESIGN.md) | Change ontofactory itself: package layout, ontology schema, router, PDD engine, factory log and replay |
+
+## Notice
+
+`src/ontofactory/ontology/autoontology/` holds `models.py` and `rules.py` from [NVIDIA Auto Ontology](https://github.com/NVIDIA/auto-ontology) at commit d5217e0, under the Apache License 2.0 in that folder's `LICENSE`. They are unchanged except for one import line in `rules.py`.
