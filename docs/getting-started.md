@@ -53,15 +53,39 @@ With `--backend local` or `--backend rule`, `route` needs no configuration file 
 
    In CI on Linux the suite takes about a minute. On the Windows machine used to write this guide, it took 31 minutes.
 
+## Build the ontology of a Django app
+
+The Django adapter reads a Django project's source with Python's `ast` module. You do not install Django or the project's dependencies.
+
+1. Add `.ontofactory/config.toml` to the project. `code_paths` and `graph_paths` name the folder that holds the Django apps.
+
+   ```toml
+   [ontology]
+   adapters = ["django"]
+   code_paths = ["src"]
+   graph_paths = ["src"]
+   framework_packages = ["djmoney"]
+   ```
+
+2. Build the ontology, then count what it holds.
+
+   ```bash
+   uv run ontofactory ontology build --repo ../my-django-app
+   uv run ontofactory ontology stats --repo ../my-django-app
+   ```
+
+   Each concrete model is an entity such as `Entity:order.SalesOrder`. [Configuration](configuration.md#adapters) gives the keys for role maps and transition decorators, and the config that reads InvenTree.
+
 ## Optional tools
 
-The factory finds optional tools through `[tools]` in the config, then this checkout's `.tools/` folder, then PATH. A missing tool is reported as unavailable. The `verify` extra adds hypothesis.
+The factory finds optional tools through `[tools]` in the config, then this checkout's `.tools/` folder, then PATH. A missing tool is reported as unavailable. The `verify` extra adds hypothesis. The `semantica` extra adds Semantica, pySHACL, rdflib and owlrl, about 400 MB. To install it, run `uv sync --extra semantica`.
 
 | Tool | Used for | Default location |
 | --- | --- | --- |
 | graphify 0.9.91 or later | The code graph (`index`, `ontology build`); Python's `ast` module when graphify is missing | `.tools/graphify/Scripts/graphify.exe` (`bin/graphify` off Windows) |
 | CrossHair | `prove --method symbolic` | `.tools/verify/Scripts/crosshair.exe` (`bin/crosshair` off Windows) |
 | hypothesis | Property checks on domains too large to enumerate | the `verify` extra |
+| Semantica 0.7.0, pySHACL, rdflib, owlrl | `ontology shacl`, and `ontology export --format ttl` or `jsonld` | the `semantica` extra |
 | Claude Code 2.1.295 | The agents. The engine runs only the build whose sha256 `engine/claude.py` pins. | `[engine] command` |
 | `az`, `gh` | Sign-in for the engine and Decision-1.1; issues, pull requests and commit statuses | PATH, signed in |
 

@@ -5,19 +5,20 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from .store import Ontology
 
-MATCH_CLASSES = ("DocType", "Field", "Role", "Requirement", "DecisionCard")
+MATCH_CLASSES = ("Entity", "Field", "Role", "Requirement", "DecisionCard")
 STOPWORDS = frozenset("""
     a an and are as at be by can for from has have if in into is it its may must need needs no not of
     on or per should than that the then this to was we were when which will with without
 """.split())
 _WORD = re.compile(r"[a-z0-9]+")
 # a whole HTML image tag, a markdown link or image target up to its ")" or a space, or an http or https URL up to a
-# space, quote or angle bracket: GitHub attachment links (github.com/user-attachments/assets/...) named DocType:User
-# and DocType:Asset, and an <img> tag's width and alt words named width and image fields
+# space, quote or angle bracket: GitHub attachment links (github.com/user-attachments/assets/...) named the User and
+# Asset entities, and an <img> tag's width and alt words named width and image fields
 _LINK = re.compile(r"<img\b[^>]*>|\]\([^)\s]*|https?://[^\s\"'<>]+")
 
 
@@ -44,11 +45,11 @@ def terms(text: str) -> set[str]:
 @dataclass
 class _Index:
     rev: int
-    entries: list[tuple[str, frozenset[str], float, str]]  # (node id, terms, norm, owner DocType id or "")
+    entries: list[tuple[str, frozenset[str], float, str]]  # (node id, terms, norm, owner Entity id or "")
     postings: dict[str, list[int]]
     idf: dict[str, float]
     unseen_idf: float
-    doctype_terms: dict[str, tuple[frozenset[str], float]]
+    entity_terms: dict[str, tuple[frozenset[str], float]]
 
     def weight(self, term: str) -> float:
         return self.idf.get(term, self.unseen_idf)
@@ -66,8 +67,8 @@ def _node_terms(node: dict) -> frozenset[str]:
 
 
 def _owner(node: dict) -> str:
-    doctype = node["props"].get("doctype") if node["cls"] == "Field" else None
-    return f"DocType:{doctype}" if doctype else ""
+    entity = node["props"].get("entity") if node["cls"] == "Field" else None
+    return f"Entity:{entity}" if entity else ""
 
 
 def _index(onto: Ontology) -> _Index:
@@ -86,8 +87,8 @@ def _index(onto: Ontology) -> _Index:
     for i, (_, ts, _, _) in enumerate(entries):
         for t in ts:
             postings.setdefault(t, []).append(i)
-    doctypes = {nid: (ts, n) for nid, ts, n, _ in entries if nid.startswith("DocType:")}
-    index = _Index(onto.rev, entries, postings, idf, math.log(1 + len(raw)) + 1, doctypes)
+    entities = {nid: (ts, n) for nid, ts, n, _ in entries if nid.startswith("Entity:")}
+    index = _Index(onto.rev, entries, postings, idf, math.log(1 + len(raw)) + 1, entities)
     onto._concept_index = index
     return index
 
@@ -95,10 +96,10 @@ def _index(onto: Ontology) -> _Index:
 def concepts_for_text(onto: Ontology, text: str, limit: int = 10) -> list[tuple[str, float]]:
     """[(node_id, score)] best first, score in (0, 1].
 
-    Matches DocType, Field, Role, Requirement and DecisionCard nodes on their label, Field fieldname
+    Matches Entity, Field, Role, Requirement and DecisionCard nodes on their label, Field fieldname
     and props["synonyms"], case- and plural-folded, as idf-weighted cosine similarity. When the text
-    names a DocType, a field's score is scaled by 0.5 + 0.5 * (its DocType's score / the best DocType
-    score), so 'customer' on the named DocType outranks the same field elsewhere. Ties sort by id.
+    names an entity, a field's score is scaled by 0.5 + 0.5 * (its entity's score / the best entity
+    score), so 'customer' on the named entity outranks the same field elsewhere. Ties sort by id.
     Links in the text match nothing (terms).
     """
     index = _index(onto)
@@ -112,32 +113,32 @@ def concepts_for_text(onto: Ontology, text: str, limit: int = 10) -> list[tuple[
 
     candidates = [index.entries[i] for i in sorted({i for t in query for i in index.postings.get(t, ())})]
     owners = {e[3] for e in candidates if e[3]}
-    owner_scores = {o: score(*index.doctype_terms[o]) for o in owners if o in index.doctype_terms}
-    best_doctype = max([score(ts, n) for nid, ts, n, _ in candidates if nid.startswith("DocType:")], default=0.0)
+    owner_scores = {o: score(*index.entity_terms[o]) for o in owners if o in index.entity_terms}
+    best_entity = max([score(ts, n) for nid, ts, n, _ in candidates if nid.startswith("Entity:")], default=0.0)
     hits = []
     for nid, node_terms, norm, owner in candidates:
         value = score(node_terms, norm)
-        scaled = bool(owner and best_doctype) and owner_scores.get(owner, 0.0) != best_doctype
+        scaled = bool(owner and best_entity) and owner_scores.get(owner, 0.0) != best_entity
         if scaled:
-            value *= 0.5 + 0.5 * owner_scores.get(owner, 0.0) / best_doctype
+            value *= 0.5 + 0.5 * owner_scores.get(owner, 0.0) / best_entity
         if round(value, 4) > 0:
             hits.append((nid, round(value, 4)))
     hits.sort(key=lambda h: (-h[1], h[0]))
     return hits[:max(0, limit)]
 
 
-def fields_for_text(onto: Ontology, doctype_ids: list[str], text: str, limit: int = 8) -> list[tuple[str, float]]:
-    """[(field id, score)] for fields of the given DocTypes and their child tables that share a term with text.
+def fields_for_text(onto: Ontology, entity_ids: list[str], text: str, limit: int = 8) -> list[tuple[str, float]]:
+    """[(field id, score)] for fields of the given entities and their child entities that share a term with text.
 
     Two-step retrieval, as NVIDIA Auto Ontology does with terms and then columns: the caller picks the
-    DocTypes (best first), and this ranks their fields by the idf weight of the text terms each field's label
-    and fieldname contain. Terms from the first line (the issue title) count double. Words of the DocType
+    entities (best first), and this ranks their fields by the idf weight of the text terms each field's label
+    and fieldname contain. Terms from the first line (the issue title) count double. Words of the entity
     names themselves ("sales", "order") do not count, so a field does not match only because the text names
-    its DocType. A child table's fields score at 0.6 of the parent's, and ties keep the callers' DocType order.
+    its entity. A child entity's fields score at 0.6 of the parent's, and ties keep the callers' entity order.
     """
     index = _index(onto)
-    scope: list[tuple[str, float, int]] = []  # (doctype id, factor, rank)
-    for dt in doctype_ids:
+    scope: list[tuple[str, float, int]] = []  # (entity id, factor, rank)
+    for dt in entity_ids:
         if dt in onto.nodes and dt not in {d for d, _, _ in scope}:
             scope.append((dt, 1.0, len(scope)))
             for e in onto.out(dt, "hasChild"):
@@ -159,15 +160,12 @@ def fields_for_text(onto: Ontology, doctype_ids: list[str], text: str, limit: in
     return [(fid, score) for fid, score, _ in hits[:max(0, limit)]]
 
 
-PSEUDO_ROLES = frozenset({"All", "Guest"})
-
-
-def roles_for_text(onto: Ontology, text: str) -> list[str]:
+def roles_for_text(onto: Ontology, text: str, pseudo_roles: Iterable[str] = ()) -> list[str]:
     """Roles whose whole name appears in the text: "Sales Manager" matches it, "Item Manager" does not.
-    Frappe's pseudo-roles All and Guest never match."""
-    query = terms(text)
+    pseudo_roles, the roles a framework gives everyone (the adapter's words), never match."""
+    query, pseudo = terms(text), set(pseudo_roles)
     return sorted(n["id"] for n in onto.nodes_of("Role")
-                  if n["label"] not in PSEUDO_ROLES and (words := terms(n["label"])) and words <= query)
+                  if n["label"] not in pseudo and (words := terms(n["label"])) and words <= query)
 
 
 def neighbors(onto: Ontology, node_id: str, rel: str | None = None) -> list[str]:
@@ -177,32 +175,32 @@ def neighbors(onto: Ontology, node_id: str, rel: str | None = None) -> list[str]
 
 def impact(onto: Ontology, node_id: str, depth: int = 3) -> dict:
     """What a change to node_id reaches: symbols involved (the node or the symbols touching it), their
-    callers up to `depth` hops, the DocTypes and fields they touch, and the contracts, requirements and
-    tests that constrain or check them. Works for Symbol, DocType, Field, Contract and Requirement.
+    callers up to `depth` hops, the entities and fields they touch, and the contracts, requirements and
+    tests that constrain or check them. Works for Symbol, Entity, Field, Contract and Requirement.
     Each list is ordered by hop count, the nearest first (a symbol's own hop, or the hop of the nearest
-    symbol, field, DocType or contract that reaches it), then by id."""
+    symbol, field, entity or contract that reaches it), then by id."""
     node = onto.get(node_id)
     if node is None:
         raise KeyError(node_id)
     seeds = _seed_symbols(onto, node)
     hop = {**_callers(onto, seeds, depth), **dict.fromkeys(seeds, 0)}  # symbol -> hops from the node
-    doctypes = {node_id: 0} if node["cls"] == "DocType" else {}
+    entities = {node_id: 0} if node["cls"] == "Entity" else {}
     fields = {node_id: 0} if node["cls"] == "Field" else {}
     contracts = {node_id: 0} if node["cls"] == "Contract" else {}
     for sym, h in hop.items():
         for e in onto.out(sym):
             if e["rel"] == "implements":
-                _near(doctypes, [e["dst"]], h)
+                _near(entities, [e["dst"]], h)
             elif e["rel"] == "handles":
-                _near(doctypes, [x["dst"] for x in onto.out(e["dst"], "on")], h)
+                _near(entities, [x["dst"] for x in onto.out(e["dst"], "on")], h)
             elif e["rel"] in ("readsField", "writesField"):
                 _near(fields, [e["dst"]], h)
         _near(contracts, [e["src"] for e in onto.inn(sym, "constrains")], h)
     for f, h in list(fields.items()):
-        _near(doctypes, [e["src"] for e in onto.inn(f, "hasField")], h)
+        _near(entities, [e["src"] for e in onto.inn(f, "hasField")], h)
     _near(contracts, [e["dst"] for e in onto.out(node_id, "refinedBy")], 0)
     requirements: dict[str, int] = {}
-    for x, h in [*contracts.items(), *doctypes.items(), *fields.items()]:
+    for x, h in [*contracts.items(), *entities.items(), *fields.items()]:
         _near(requirements, [e["src"] for e in onto.inn(x, "refinedBy" if x in contracts else "concerns")], h)
     trusted: dict[str, int] = {}
     for sym, h in hop.items():
@@ -212,7 +210,7 @@ def impact(onto: Ontology, node_id: str, depth: int = 3) -> dict:
         _near(tests, [e["src"] for e in onto.inn(x, "verifies")], h)
     return {
         "node": node_id, "callers": _nearest({s: h for s, h in hop.items() if s not in seeds}),
-        "symbols": _nearest(hop), "doctypes": _nearest(doctypes), "fields": _nearest(fields),
+        "symbols": _nearest(hop), "entities": _nearest(entities), "fields": _nearest(fields),
         "requirements": _nearest(requirements), "contracts": _nearest(contracts), "tests": _nearest(tests),
     }
 
@@ -234,7 +232,7 @@ def _seed_symbols(onto: Ontology, node: dict) -> set[str]:
         return {nid}
     if cls == "Field":
         return {e["src"] for e in onto.inn(nid) if e["rel"] in ("readsField", "writesField")}
-    if cls == "DocType":
+    if cls == "Entity":
         found = {e["src"] for e in onto.inn(nid, "implements")}
         found |= {h["src"] for ev in onto.inn(nid, "on") for h in onto.inn(ev["src"], "handles")}
         for f in onto.out(nid, "hasField"):
@@ -298,7 +296,8 @@ def _props(onto: Ontology, node_id: str) -> dict:
 
 
 def summary(onto: Ontology) -> dict:
-    """stats() plus validation problems and the build's drop report, as plain JSON-ready values."""
+    """stats() plus validation problems, the build's drop report and the fields with personal data by category, as
+    plain JSON-ready values."""
     problems = onto.validate()
     dropped = onto.report.get("dropped", [])
     return onto.stats() | {
@@ -307,4 +306,6 @@ def summary(onto: Ontology) -> dict:
         "dropped": len(dropped),
         "dropped_by_relation": dict(sorted(Counter(d["rel"] for d in dropped).items())),
         "warnings": len(onto.report.get("warnings", [])),
+        "pii": dict(sorted(Counter(n["props"]["pii"] for n in onto.nodes.values()
+                                   if n["cls"] == "Field" and n["props"].get("pii")).items())),
     }

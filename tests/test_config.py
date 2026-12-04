@@ -66,8 +66,8 @@ def test_full_file_loads_every_section(tmp_path):
     config = load_config(write(tmp_path, LARKSPUR))
     assert config.project.github == "shyamsridhar123/larkspur-erp"
     assert config.project.app_package == "larkspur"
-    assert config.ontology.doctype_sources == ["larkspur", ".ontofactory/upstream/erpnext"]
-    assert config.ontology.modules == ["Selling", "Accounts"]
+    assert config.ontology.settings == {"doctype_sources": ["larkspur", ".ontofactory/upstream/erpnext"],
+                                        "modules": ["Selling", "Accounts"]}
     assert config.ontology.graph_paths == ["graphify-out/graph.json"]
     assert config.router.noul_yes == 1.0 and isinstance(config.router.noul_yes, float)  # TOML int widened
     assert config.router.act_threshold == 0.75
@@ -127,8 +127,9 @@ def test_invalid_toml_names_the_file(tmp_path):
 
 def test_defaults_are_not_shared_between_configs():
     a, b = Config(), Config()
-    a.ontology.modules.append("Selling")
-    assert b.ontology.modules == []
+    a.ontology.code_paths.append("app")
+    a.ontology.settings["modules"] = ["Selling"]
+    assert b.ontology.code_paths == [] and b.ontology.settings == {}
 
 
 def test_relative_tool_paths_are_repo_relative_and_bare_names_stay_for_path(tmp_path, monkeypatch):
@@ -185,3 +186,23 @@ def test_tests_approval_and_protected_path_keys_load(tmp_path):
     assert config.tests.reset_command == "bash sandbox/test-app.sh --drop" and from_dict({}).tests.reset_command == ""
     assert config.approval.card_approvers == ["sandbox-operator"]
     assert config.project.protected_paths == ["sandbox/", "tests/smoke/run.py"]
+
+
+def test_adapter_keys_load_into_settings_and_other_unknown_keys_still_fail(tmp_path):
+    """[ontology] keeps its own keys; a key an adapter owns goes into settings, and setting it enables that adapter
+    (SPEC section 5.4). adapters names adapters that exist."""
+    config = load_config(write(tmp_path, (
+        '[ontology]\nadapters = ["frappe"]\nframework_packages = ["djmoney"]\n'
+        'access_calls = ["users.permissions.check_user_role"]\nmodules = ["Selling"]\ncode_paths = ["app"]\n')))
+    assert config.ontology.adapters == ["frappe"] and config.ontology.framework_packages == ["djmoney"]
+    assert config.ontology.access_calls == ["users.permissions.check_user_role"]
+    assert config.ontology.settings == {"modules": ["Selling"]} and config.ontology.code_paths == ["app"]
+    with pytest.raises(ConfigError, match=r"\[ontology\]: unknown key 'doctype_source'; expected one of .*"
+                                          r"access_calls.*doctype_sources.*modules"):
+        from_dict({"ontology": {"doctype_source": ["x"]}})
+    with pytest.raises(ConfigError, match=r"\[ontology\] modules: expected a list of strings"):
+        from_dict({"ontology": {"modules": "Selling"}})
+    with pytest.raises(ConfigError, match=r"\[ontology\] adapters: no adapter 'odoo'; expected one of .*frappe"):
+        from_dict({"ontology": {"adapters": ["odoo"]}})
+    with pytest.raises(ConfigError, match="unknown key 'settings'"):
+        from_dict({"ontology": {"settings": {}}})

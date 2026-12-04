@@ -110,6 +110,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
+from ..adapters import words as adapter_words
 from ..config import Config, load_config
 from ..router.policy import DOWNGRADE
 
@@ -258,6 +259,7 @@ class Runner:
         self.record_path = Path(record_path) if record_path else self.repo / RECORD_FILE
         self.log_path = self.record_path.parent / LOG_FILE
         self.prompts_dir = Path(prompts_dir) if prompts_dir else PROMPTS_DIR
+        self._words = adapter_words(self.config)
         self.timeout_s, self.ci_timeout_s, self.ci_poll_s = timeout_s, ci_timeout_s, ci_poll_s
         self.spend_ceiling_usd = spend_ceiling_usd
         self._issues: dict[str, WorkItem] = {}
@@ -801,13 +803,13 @@ class Runner:
     def _at_base(self, item: Item, base: str, head: str, test: str) -> str:
         """One test run at the base: the base's tree with the branch's test-side files (integrity.test_side) laid over
         it, between two runs of [tests] reset_command, then factory/<item> checked out again. [tests] trusted_command
-        runs tests in the repository's own environment (Larkspur's test site), which the head's run just migrated, so
+        runs tests in the repository's own environment (a framework's test site), which the head's run just migrated, so
         with it set and no reset_command the base run is refused: it could pass on what the head built."""
         reset = self.config.tests.reset_command
         if self.config.tests.trusted_command and not reset:
             raise StageError(f"verify cannot run {test} at the base: [tests] trusted_command is set and [tests] "
                              "reset_command is empty, so the base run would reuse the environment the head's run "
-                             "migrated; set reset_command (Larkspur: bash sandbox/test-app.sh --drop)")
+                             "migrated; set reset_command, for example bash sandbox/test-app.sh --drop")
         if dirty := self._git("status", "--porcelain", "--untracked-files=no"):
             raise StageError(f"verify cannot check out the base to run {test}: tracked files changed "
                              f"({_clip(dirty, 300)})")
@@ -1416,6 +1418,7 @@ class Runner:
         conventions = self.repo / CONVENTIONS_FILE
         rules = conventions.read_text(encoding="utf-8") if conventions.is_file() else NO_CONVENTIONS
         return {
+            **self._words,  # the adapter's words fill the prompts' framework passages (adapters.words)
             "item_id": item.id,
             "issue_title": _quoted(item.title),
             "ontology_brief": brief,
@@ -1442,18 +1445,7 @@ class Runner:
                 "vacuous_clauses": "\n".join([*proof.vacuous, *untested])}
 
     def _render(self, name: str, values: dict, required: Sequence[str] = ("ontology_brief",)) -> tuple[str, str]:
-        """Fill prompts/<name>.md like engine.render_prompt (unknown placeholders stay as written).
-        A required value the template has no placeholder for is appended as its own section:
-        DESIGN.md puts the ontology brief into every agent prompt. Returns the prompt and the brief
-        and impact text it carries (what the agent line's brief_sha256 hashes)."""
-        fill = _Values(values)
-        text = (self.prompts_dir / f"{name}.md").read_text(encoding="utf-8").format_map(fill).rstrip()
-        for key in required:
-            if key not in fill.used and values.get(key):
-                text += f"\n\n# {key.replace('_', ' ').capitalize()}\n\n{values[key]}"
-                fill.used.add(key)
-        given = "\n\n".join(values[key] for key in ("ontology_brief", "impact") if key in fill.used and values[key])
-        return text + "\n", given
+        return render_template(name, values, required, self.prompts_dir)
 
     def _call(self, item: Item, prompt: str, tools: list[str]):
         """One agent call, counted in the item's metrics. Its log line is written once the stage's
@@ -1585,6 +1577,22 @@ class Runner:
         return tail
 
 
+def render_template(name: str, values: dict, required: Sequence[str] = ("ontology_brief",),
+                    prompts_dir: str | Path = PROMPTS_DIR) -> tuple[str, str]:
+    """Fill prompts/<name>.md like engine.render_prompt (unknown placeholders stay as written).
+    A required value the template has no placeholder for is appended as its own section:
+    DESIGN.md puts the ontology brief into every agent prompt. Returns the prompt and the brief
+    and impact text it carries (what the agent line's brief_sha256 hashes)."""
+    fill = _Values(values)
+    text = (Path(prompts_dir) / f"{name}.md").read_text(encoding="utf-8").format_map(fill).rstrip()
+    for key in required:
+        if key not in fill.used and values.get(key):
+            text += f"\n\n# {key.replace('_', ' ').capitalize()}\n\n{values[key]}"
+            fill.used.add(key)
+    given = "\n\n".join(values[key] for key in ("ontology_brief", "impact") if key in fill.used and values[key])
+    return text + "\n", given
+
+
 class _Values(dict):
     """format_map values that remember which keys the template used; unknown keys stay as written."""
 
@@ -1628,8 +1636,8 @@ def command_argv(command: str) -> list[str]:
 
 def resolve_program(argv: list[str]) -> list[str]:
     """Replace a bare program name with its PATH match. Without a shell, Windows CreateProcess looks in
-    System32 before PATH, so "bash" ran WSL's bash.exe instead of Git Bash (2026-11-26, Larkspur LFS-3:
-    WSL's docker saw no sandbox containers). shutil.which follows PATH order, as a shell would."""
+    System32 before PATH, so "bash" ran WSL's bash.exe instead of Git Bash (2026-11-26, item LFS-3 on the
+    sandbox app: WSL's docker saw no sandbox containers). shutil.which follows PATH order, as a shell would."""
     if argv and not os.path.dirname(argv[0]):
         found = shutil.which(argv[0])
         if found:
@@ -1718,8 +1726,8 @@ _EXCEPTION_LINE = re.compile(r"^(?:[\w.]+\.)?(?:\w*Error|\w*Exception|\w*Failure
 
 
 def failure_excerpt(output: str, limit: int = 10) -> str:
-    """The last `limit` distinct exception lines in a test run's output, then its tail. Frappe and pytest
-    print the decisive error far above the summary, often inside a traceback of local variables."""
+    """The last `limit` distinct exception lines in a test run's output, then its tail. Framework test runners and
+    pytest print the decisive error far above the summary, often inside a traceback of local variables."""
     found: list[str] = []
     for line in output.splitlines():
         text = line.strip()
@@ -1855,23 +1863,24 @@ def _default_router(config: Config, client=None):
 
 
 def _default_ontology(repo: Path, config: Config):
-    from ontofactory.ontology import brief, concepts_for_text, impact
+    from ontofactory.ontology import brief, impact_text
 
     built: list = []
+    words = adapter_words(config)
 
     def ontology_fn(work_item: WorkItem) -> tuple:
-        if not built:  # one build per runner until refresh(): metadata, code graph, source and every spec on disk
+        if not built:  # one build per runner until refresh(): declarations, code graph, source and every spec on disk
             built.append(repo_ontology(repo, config)[0])
         onto = built[0]
-        reach = [impact(onto, nid) for nid, _ in concepts_for_text(onto, work_item.text, limit=3)]
-        return onto, brief(onto, work_item.text), _impact_text(reach)
+        return (onto, brief(onto, work_item.text, words=words),
+                impact_text(onto, work_item.text, IMPACT_MAX_TOKENS, words=words))
 
     ontology_fn.refresh = built.clear  # the runner calls it after plan wrote a new spec
     return ontology_fn
 
 
 def repo_ontology(repo: Path, config: Config, graph=None) -> tuple:
-    """(ontology, code graph or None) of a configured repo: DocType metadata, hooks, source,
+    """(ontology, code graph or None) of a configured repo: what the enabled adapters read, source,
     every spec under [pdd] specs_dir, and the code graph of [ontology] graph_paths, or `graph` in
     its place (replay --graph)."""
     from ontofactory.ontology import build_ontology
@@ -1893,29 +1902,6 @@ def repo_code_graph(repo: Path, config: Config, backend: str = "auto"):
     cache.mkdir(parents=True, exist_ok=True)
     graph.save(repo / CODE_GRAPH_FILE)
     return graph
-
-
-def _impact_text(reports: list[dict], max_tokens: int = IMPACT_MAX_TOKENS) -> str:
-    """One line per concept. Each list is in hop order (ontology.impact), and the text keeps the first n ids of
-    every list for the largest n that fits max_tokens (characters / 4); a cut list says how many it left out."""
-    if not reports:
-        return "No ontology concept matched this item."
-
-    def text(n: int) -> str:
-        lines = []
-        for report in reports:
-            parts = [f"{key} " + ", ".join(values[:n] + ([f"{len(values) - n} more"] if len(values) > n else []))
-                     for key, values in report.items() if key != "node" and values]
-            lines.append(f"- {report['node']}: " + ("; ".join(parts) or "nothing else reachable"))
-        return "\n".join(lines)
-
-    budget, best = max_tokens * 4, text(0)
-    # ponytail: renders once per n, fine for three concepts; bisect n if reports grow long
-    for n in range(1, max((len(v) for r in reports for k, v in r.items() if k != "node"), default=0) + 1):
-        if len(candidate := text(n)) > budget:
-            break
-        best = candidate
-    return _clip(best, budget)
 
 
 class PddProver:

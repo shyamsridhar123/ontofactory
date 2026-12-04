@@ -9,11 +9,11 @@ Both backends emit graphify's vocabulary, so consumers do not branch on the back
   confidence  EXTRACTED | INFERRED | AMBIGUOUS: graphify's label, kept per edge. pyast marks a
               call INFERRED when it assumed the callee lives on a base class outside the index.
 Python symbol ids are dotted qualified names (lfs.policy.discount.required_approval) in both
-backends. graphify external nodes keep graphify's ids (frappe, erpnext_selling_doctype_...).
+backends. graphify external nodes keep graphify's ids (django, rest_framework_generics_...).
 
 Each path is a source root (no __init__.py: modules are named by relative path), a package
 directory (its package name is found by walking up __init__.py files), or a (directory, package)
-tuple for a directory whose name is not its package, such as (".../frappe-core", "frappe.core").
+tuple for a directory whose name is not its package, such as (".../upstream-core", "framework.core").
 
 graphify comes from graphify_exe (wire it from config), else the factory's own install at
 <project>/.tools/graphify/Scripts/graphify.exe (bin/graphify on POSIX), else PATH, and must be

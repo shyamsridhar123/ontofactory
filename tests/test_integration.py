@@ -98,7 +98,7 @@ def test_code_graph_calls_reach_the_ontology_and_its_impact_analysis(app_repo):
     assert onto.validate() == []
     reach = impact(onto, policy)
     assert "Symbol:frappe_app.handlers.check_discount" in reach["callers"]
-    assert "DocType:Field Order" in reach["doctypes"]  # through the caller's validate handler
+    assert "Entity:Field Order" in reach["entities"]  # through the caller's validate handler
 
 
 def test_runner_default_ontology_puts_brief_and_code_impact_into_prompts(app_repo):

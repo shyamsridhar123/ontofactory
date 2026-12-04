@@ -10,11 +10,11 @@ Title: {issue_title}
 
 # Context from the code graph
 
-Ontology brief (domain concepts, DocTypes, fields, roles and code symbols that match the request):
+Ontology brief (domain concepts, {entities_word}, fields, roles and code symbols that match the request):
 
 {ontology_brief}
 
-Impact analysis (callers, DocTypes, requirements, contracts and tests reachable from the code this request touches):
+Impact analysis (callers, {entities_word}, requirements, contracts and tests reachable from the code this request touches):
 
 {impact}
 
@@ -25,7 +25,7 @@ Impact analysis (callers, DocTypes, requirements, contracts and tests reachable 
 # How to work
 
 1. Read the request. If it names a policy or document by a path inside this repository, read that file; never fetch a URL. Read the code named in the ontology brief and the impact analysis before you decide where the change goes.
-2. Confirm every DocType, field, role, hook and function name you use against the source (DocType JSON files, hooks.py, existing code). Do not guess names. Cite the file where you found each one.
+2. Confirm every {entity_word}, field, role, hook and function name you use against the source ({metadata_files}, existing code). Do not guess names. Cite the file where you found each one.
 3. Split the request into requirements. Then list every point where the request is ambiguous or silent, or where two careful readers could build different things. Each such point becomes a decision card. Do not settle an ambiguity yourself and do not answer your own cards.
 4. Design the change as one pure decision function plus thin framework glue, following the design rules below.
 5. Write four files in this order: intent.md, decision-cards.md, contracts.py, build-plan.md.
@@ -35,10 +35,10 @@ If specs/{item_id}/ already exists, read decision-cards.md first. A card with bo
 # Design rules
 
 - Put every decision the requirements care about (thresholds, comparisons, who may do what, which states are allowed) in one pure function. That function is the spec target. Helpers it calls are covered through it.
-- The module that holds the pure function imports only the Python standard library. No frappe or erpnext import anywhere in that module, not even inside a function. No database, network, clock, randomness or global state. The factory imports this module without Frappe installed.
+- The module that holds the pure function imports only the Python standard library. No {framework_imports} import anywhere in that module, not even inside a function. No database, network, clock, randomness or global state. The factory imports this module without {framework} installed.
 - Inputs and the result are plain values: int, bool, a str from a fixed set, or a tuple of these. Choose units that make inputs countable: whole basis points instead of float percentages, whole cents up to a stated cap instead of Decimal amounts, role names as a tuple of strings.
-- The glue (hook handler, controller method or whitelisted method) reads the document and the session, converts them to the pure function's inputs, calls the pure function (import it, never copy its logic), and acts on the result, for example by raising a validation error. The glue makes no business decision of its own.
-- Every place the glue relies on the framework is a trusted boundary: hook wiring in hooks.py, document fields and their values, database reads, the session user's roles, permission checks, docstatus changes, validation errors that block a save or submit, and every unit conversion the glue performs.
+- The glue ({glue_forms}) reads the document and the session, converts them to the pure function's inputs, calls the pure function (import it, never copy its logic), and acts on the result, for example by raising a validation error. The glue makes no business decision of its own.
+- Every place the glue relies on the framework is a trusted boundary: {boundaries}, and every unit conversion the glue performs.
 - If the request has little or no decision logic (for example it only adds a field), keep the pure function to the rule the request does imply, such as which values the field accepts, and carry the rest as trusted entries and tests.
 
 # File 1: specs/{item_id}/intent.md
@@ -106,71 +106,13 @@ Rules:
 The formal spec, written with the ontofactory PDD DSL. Here is the shape, shown for a different rule ("stock adjustments above 50 units need a Stock Manager; more than 500 units are refused"). Derive your own target, domains and clauses from this request; do not copy the example's thresholds, roles or result values.
 
 ```python
-"""Contracts for EX-9: stock adjustments above 50 units need a Stock Manager."""
-
-from ontofactory.pdd.spec import Spec, finite, subsets
-
-STRICTNESS = ("allow", "needs_manager", "refused")
-
-spec = Spec(target="larkspur.policy.stock:adjustment_decision", item="EX-9")
-spec.domain(
-    units=finite(range(0, 1001)),
-    roles=finite(subsets(["Stock User", "Stock Manager", "Other Role"])),
-)
-
-
-# R1: an adjustment of 50 units or fewer needs no approval.
-@spec.ensures("C1", requirement="R1", text="50 units or fewer is allowed without approval")
-def small_is_allowed(units, roles, result):
-    return units > 50 or result == "allow"
-
-
-# R2: from 51 to 500 units, a user without the Stock Manager role needs approval.
-@spec.ensures("C2", requirement="R2", text="51 to 500 units needs a Stock Manager")
-def medium_needs_manager(units, roles, result):
-    return not (50 < units <= 500 and "Stock Manager" not in roles) or result == "needs_manager"
-
-
-# R2: a Stock Manager may adjust 51 to 500 units without further approval.
-@spec.ensures("C3", requirement="R2", text="a Stock Manager may adjust up to 500 units")
-def manager_may_adjust(units, roles, result):
-    return not (50 < units <= 500 and "Stock Manager" in roles) or result == "allow"
-
-
-# R3: more than 500 units is refused for everyone.
-@spec.ensures("C4", requirement="R3", text="more than 500 units is refused")
-def large_is_refused(units, roles, result):
-    return units <= 500 or result == "refused"
-
-
-# R2: adding a unit never gives a less strict answer.
-@spec.ensures("C5", requirement="R2", text="more units never need less approval", relational=True)
-def more_units_never_looser(call, units, roles):
-    more = min(units + 1, 1000)
-    return STRICTNESS.index(call(units=units, roles=roles)) <= STRICTNESS.index(call(units=more, roles=roles))
-
-
-# R2: the glue reads the session user's roles from Frappe; the proof does not cover that call.
-spec.trusted(
-    "T1",
-    guards="frappe.get_roles",
-    assumes="returns every role of the session user, including roles that come from a role profile",
-    test="larkspur/tests/test_ex9_boundaries.py::test_get_roles_includes_profile_roles",
-)
-
-# R2, R3: hooks.py runs the check before every Stock Entry submit, and its error blocks the submit.
-spec.trusted(
-    "T2",
-    guards="Stock Entry.before_submit",
-    assumes="hooks.py doc_events runs larkspur.stock.glue.check_adjustment before each Stock Entry submit, and a frappe.ValidationError raised there stops the submit",
-    test="larkspur/tests/test_ex9_boundaries.py::test_submit_blocked_without_manager",
-)
+{worked_example}
 ```
 
 Rules:
 
 - Bind exactly one Spec to the module-level name `spec`. `target` is "<module path>:<function name>" of the pure function you plan, importable from the repository root. `item` is "{item_id}".
-- Import only from ontofactory.pdd.spec and the standard library. Do not import the target module, Frappe or ERPNext.
+- Import only from ontofactory.pdd.spec and the standard library. Do not import the target module, {framework_names}.
 - `spec.domain(...)` has one entry per parameter of the target, named exactly like the parameters: the factory calls the target with those names as keyword arguments. Use `finite(range(...))` for counts and basis points, `finite([...])` for fixed sets of strings or booleans, and `finite(subsets([...]))` for role sets (each value is a tuple of role names). List only the roles the rule mentions, plus one stand-in for every other role.
 - Keep the product of all domain sizes at or under 2,000,000. Then the factory checks every input and the receipt can label each clause proved. A parameter that is not finite leaves its clauses checked at best, never proved. Prefer changing units so that it can be finite, and list whatever lies outside the domains under Not promised in intent.md.
 - Each ensures clause states one property. `requirement` is the R id it carries and `text` says it in plain English, the way the requester would. Its parameters are the domain parameters in order, then `result`. It returns True when the property holds.
@@ -179,7 +121,7 @@ Rules:
 - Put a plain-English comment above every clause and trusted entry, starting with the requirement id.
 - State each property independently of the implementation. Outside relational clauses, never call the target or copy its logic to compute the expected result: a clause that restates the code proves nothing.
 - Make every ensures clause rule something out. The factory mutates the target (flips comparisons, shifts integer constants by one, swaps and with or, removes not, swaps returned values, deletes branches), and each ensures clause must reject at least one mutant. A clause that no mutant breaks is reported as vacuous. Clauses that pin the answer at each threshold and one unit on either side catch off-by-one mutants.
-- Add `spec.trusted("T1", guards=..., assumes=..., test=...)` for every framework boundary the glue relies on (see the design rules). `guards` is exactly one id of what the entry guards, in one of these forms: a framework or repository function as a dotted path (`frappe.get_roles`, `larkspur.stock.glue.check_adjustment`), a DocType (`Stock Entry`), a DocType event as DocType.event (`Stock Entry.before_submit`), or a field as DocType.fieldname (`Sales Order.additional_discount_percentage`). A check after implementation flags any other text, so put hooks, conditions and explanations in `assumes`, and write one trusted entry per id when a boundary spans several. `assumes` states the assumed behaviour in one plain sentence. `test` names the test that will check it, as "<path from the repository root>::<test function name>", placed where the repository conventions say tests live. List the same test id in build-plan.md under Empirical verification.
+- Add `spec.trusted("T1", guards=..., assumes=..., test=...)` for every framework boundary the glue relies on (see the design rules). `guards` is exactly one id of what the entry guards, in one of these forms: {guard_forms}. A check after implementation flags any other text, so put hooks, conditions and explanations in `assumes`, and write one trusted entry per id when a boundary spans several. `assumes` states the assumed behaviour in one plain sentence. `test` names the test that will check it, as "<path from the repository root>::<test function name>", placed where the repository conventions say tests live. List the same test id in build-plan.md under Empirical verification.
 - Ids are unique within the file: P for requires, C for ensures, T for trusted.
 
 # File 4: specs/{item_id}/build-plan.md

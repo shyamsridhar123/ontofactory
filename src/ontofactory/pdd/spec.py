@@ -2,7 +2,7 @@
 
 A contracts.py file builds one module-level ``spec``:
 
-    spec = Spec(target="larkspur.policy.discount:required_approval", item="LFS-1")
+    spec = Spec(target="shop.policy.discount:required_approval", item="LFS-1")
     spec.domain(discount_bp=finite(range(0, 10001)), roles=finite(subsets(["Sales User"])))
 
     @spec.requires("P1")
@@ -14,7 +14,7 @@ A contracts.py file builds one module-level ``spec``:
     @spec.ensures("C5", requirement="R3", text="more discount never needs less", relational=True)
     def c5(call, discount_bp, roles): ...
 
-    spec.trusted("T1", guards="frappe.get_roles", assumes="...", test="tests/x.py::test_y")
+    spec.trusted("T1", guards="shop.auth.session_roles", assumes="...", test="tests/x.py::test_y")
 
 Clauses receive the inputs by parameter name (only the ones they declare), plus ``result``
 for ensures clauses; relational clauses get ``call`` (the function under check) first.

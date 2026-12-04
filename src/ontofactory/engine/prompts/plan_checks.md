@@ -19,7 +19,7 @@ Ontology brief:
 
 {ontology_brief}
 
-Impact analysis (callers, DocTypes, requirements, contracts and tests reachable from the code this item touches, nearest first):
+Impact analysis (callers, {entities_word}, requirements, contracts and tests reachable from the code this item touches, nearest first):
 
 {impact}
 

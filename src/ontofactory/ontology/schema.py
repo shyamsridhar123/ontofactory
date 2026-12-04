@@ -1,34 +1,41 @@
-"""Lifecycle ontology schema: classes, relations, allowed triples, required props (docs/DESIGN.md)."""
+"""Lifecycle ontology schema: classes, relations, allowed triples, required props, semantic types (docs/DESIGN.md).
+
+The classes name no framework. An Entity is a type of business record and an Event a point in its lifecycle; an
+adapter (ontofactory.adapters) reads them from one framework's declarations.
+"""
 
 from __future__ import annotations
 
+SCHEMA_VERSION = 2  # a saved file of an older version migrates on load (Ontology.load, adapters.migrate)
+
 CLASSES: tuple[str, ...] = (
-    "DocType", "Field", "Role", "Module", "Symbol", "DocEvent", "WorkItem", "Requirement",
+    "Entity", "Field", "Role", "Module", "Symbol", "Event", "EntryPoint", "WorkItem", "Requirement",
     "DecisionCard", "Contract", "Trusted", "Test", "Verification", "Mutant", "Receipt",
     "RoutingDecision", "PullRequest", "Deployment", "Incident",
 )
 
 # Anything outside this set fails Ontology.validate().
 ALLOWED: frozenset[tuple[str, str, str]] = frozenset({
-    ("DocType", "hasField", "Field"),
-    ("Field", "linksTo", "DocType"),
-    ("DocType", "hasChild", "DocType"),
-    ("Role", "canRead", "DocType"),
-    ("Role", "canWrite", "DocType"),
-    ("Role", "canSubmit", "DocType"),
+    ("Entity", "hasField", "Field"),
+    ("Field", "linksTo", "Entity"),
+    ("Entity", "hasChild", "Entity"),
+    ("Role", "canRead", "Entity"),
+    ("Role", "canWrite", "Entity"),
+    ("Role", "canSubmit", "Entity"),
     ("Module", "defines", "Symbol"),
     ("Symbol", "calls", "Symbol"),
     ("Module", "imports", "Module"),
-    ("Symbol", "implements", "DocType"),
-    ("Symbol", "handles", "DocEvent"),
-    ("DocEvent", "on", "DocType"),
+    ("Symbol", "implements", "Entity"),
+    ("Symbol", "handles", "Event"),
+    ("Event", "on", "Entity"),
     ("Symbol", "readsField", "Field"),
     ("Symbol", "writesField", "Field"),
+    ("Symbol", "serves", "EntryPoint"),
     ("WorkItem", "states", "Requirement"),
     ("DecisionCard", "resolves", "Requirement"),
     ("Requirement", "refinedBy", "Contract"),
     ("Contract", "constrains", "Symbol"),
-    ("Requirement", "concerns", "DocType"),
+    ("Requirement", "concerns", "Entity"),
     ("Requirement", "concerns", "Field"),
     ("Trusted", "guards", "Symbol"),
     ("Test", "verifies", "Contract"),
@@ -54,11 +61,19 @@ STATUS_RANK: dict[str, int] = {s: i for i, s in enumerate(STATUSES)}
 # graphify edge labels -> ontology status.
 GRAPHIFY_STATUS: dict[str, str] = {"EXTRACTED": "confirmed", "INFERRED": "proposed", "AMBIGUOUS": "ambiguous"}
 
+# What a Field holds, whatever its native type (its fieldtype prop). validate() rejects any other value. R-MONEY reads
+# money and percent; a reference or children field names the entity it points at in its target prop.
+SEMTYPES: tuple[str, ...] = (
+    "money", "percent", "number", "currency", "reference", "children", "status", "enum", "identifier", "temporal",
+    "boolean", "text", "other",
+)
+
 # Props a node of the class must carry. Only classes whose consumers (query, brief, build) read a
 # prop are listed; every other class requires nothing.
 REQUIRED_PROPS: dict[str, tuple[str, ...]] = {cls: () for cls in CLASSES} | {
-    "Field": ("doctype", "fieldname", "fieldtype"),
-    "DocEvent": ("doctype", "event"),
+    "Field": ("entity", "fieldname", "fieldtype", "semtype"),
+    "Event": ("entity", "event"),
+    "EntryPoint": ("name",),
     "Requirement": ("text",),
     "Contract": ("clause",),
 }

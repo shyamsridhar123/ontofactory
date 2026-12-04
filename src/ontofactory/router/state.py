@@ -1,7 +1,7 @@
 """Microsoft Decision-1.1's state (routing_state): the work item's id, title, body and labels, and no code-graph or
 ontology fact.
 
-Two preregistered evaluations measured this state against one that added the facts of the DocTypes the issue names,
+Two preregistered evaluations measured this state against one that added the facts of the entities the issue names,
 and found no gain that can be credited to the facts (docs/EVIDENCE.md, "Decision-1.1"). So the factory routes on the
 text alone.
 

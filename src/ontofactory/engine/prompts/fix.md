@@ -34,7 +34,7 @@ An empty section means nothing of that kind was found.
 
 # Context
 
-Impact analysis (callers, DocTypes, requirements, contracts and tests reachable from the code this item touches, nearest first):
+Impact analysis (callers, {entities_word}, requirements, contracts and tests reachable from the code this item touches, nearest first):
 
 {impact}
 
@@ -52,14 +52,14 @@ Failing tests. Find the cause in the implementation or the glue and fix it there
 
 No test fails without the change. Add a repository test that fails without this change and passes with it, or extend one the branch already adds, where the repository's test conventions put tests. Do not change a frozen trusted-boundary test or smoke scenario for this.
 
-Check findings. B1: a changed function calls a framework function that no trusted entry in contracts.py names. B2: the change touches a module build-plan.md does not name. B3: no test reaches a changed function. R-COPY: a new field on a submittable DocType leaves no_copy or allow_on_submit unset, or intent.md does not say what Duplicate and Amend do with it. R-GUARD: a trusted entry's guards names nothing in the code or the metadata. Fix in the code what code can fix: add a test that reaches the function, set both field flags explicitly, take out a change the plan does not ask for. A finding that only a change to contracts.py, intent.md or build-plan.md can fix is a contract problem.
+Check findings. B1: a changed function calls a framework function that no trusted entry in contracts.py names. B2: the change touches a module build-plan.md does not name. B3: no test reaches a changed function. {copy_rule} R-GUARD: a trusted entry's guards names nothing in the code or the metadata. Fix in the code what code can fix: add a test that reaches the function, set both field flags explicitly, take out a change the plan does not ask for. A finding that only a change to contracts.py, intent.md or build-plan.md can fix is a contract problem.
 
 # Rules
 
 - Do not edit contracts.py, intent.md or build-plan.md under specs/{item_id}/, and change nothing under .ontofactory/, .claude/, .github/ or another item's specs/. The only file under specs/ you may change is decision-cards.md, and only by appending a card as described below.
 - Do not skip, xfail, delete or loosen any test or assertion.
 - Keep the pure function free of framework imports, and keep the glue thin.
-- After the fix, run the tests that failed and the fast checks from the repository conventions, and report the results. Some tests need the live sandbox, a Frappe test site, or a command you are not allowed to run: name each one you could not run and say why, and do not stop as blocked for that reason. The runner reruns the repository tests after you finish. `RESULT: blocked` is only for a contract or requirement problem, recorded as a decision card as described below.
+- After the fix, run the tests that failed and the fast checks from the repository conventions, and report the results. Some tests need the live sandbox, {test_site}, or a command you are not allowed to run: name each one you could not run and say why, and do not stop as blocked for that reason. The runner reruns the repository tests after you finish. `RESULT: blocked` is only for a contract or requirement problem, recorded as a decision card as described below.
 - Do not commit, push, open pull requests or deploy.
 
 Run every shell command as its own Bash call, from the folder you start in, written only as `python -m pytest <args>`, `pytest <args>`, `python -m py_compile <files>` or `python -m ruff <args>`. Do not add cd, &&, ;, ||, a pipe, a redirection or a $ variable such as $?. Other forms and other programs may be denied without running, and the Bash result already shows the output and whether the command failed.

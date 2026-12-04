@@ -378,6 +378,7 @@ class Inputs:
             raise ConfigError(f"{where}: {exc}") from exc
 
     def _build(self, sha: str) -> SimpleNamespace:
+        from ..adapters import available
         from ..ast_index import CodeGraph
         from ..ontology import Ontology
         from .runner import CODE_GRAPH_FILE, repo_code_graph, repo_ontology
@@ -385,9 +386,15 @@ class Inputs:
         tree = self.workdir / str(sha)
         checkout(self.repo, sha, tree)
         config = load_config(tree)
-        for key in ("doctype_sources", "code_paths", "graph_paths"):
-            setattr(config.ontology, key, [str(self.repo / p) if Path(p).parts[:2] == UPSTREAM else p
-                                           for p in getattr(config.ontology, key)])
+
+        def upstream(paths: list[str]) -> list[str]:
+            return [str(self.repo / p) if Path(p).parts[:2] == UPSTREAM else p for p in paths]
+
+        for key in ("code_paths", "graph_paths"):
+            setattr(config.ontology, key, upstream(getattr(config.ontology, key)))
+        settings = config.ontology.settings  # and the adapters' path keys
+        for key in sorted({key for adapter in available().values() for key in adapter.path_keys} & set(settings)):
+            settings[key] = upstream(settings[key])
         # pyast, never graphify: what the environment has installed must not change a replayed decision
         graph = CodeGraph.load(self.graph_file) if self.graph_file else repo_code_graph(tree, config, "pyast")
         if self.ontology_file:

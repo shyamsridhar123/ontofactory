@@ -123,7 +123,7 @@ def test_ontology_build_then_stats_and_validate_read_the_saved_file(app_repo, ca
     built = json.loads(out)
     assert code == 0 and built["problems"] == 0
     assert built["code_graph"].startswith("pyast ")
-    assert built["classes"]["DocType"] >= 2 and built["relations"]["calls"] >= 1
+    assert built["classes"]["Entity"] >= 2 and built["relations"]["calls"] >= 1
     assert (app_repo / ".ontofactory" / "ontology.json").is_file()
 
     code, out, _ = cli(capsys, "ontology", "stats", "--repo", app_repo)
@@ -544,3 +544,22 @@ def test_prove_ci_can_list_trusted_tests_for_another_job_to_run(tmp_path, capsys
     test_file.write_text("class TestToy:\n    def test_renamed(self):\n        pass\n")
     code, out, _ = cli(capsys, "prove", "--ci", "--no-trusted-run", "--repo", repo)
     assert code == 1 and "problem: failing test T1 tests\\test_toy.py::TestToy::test_roles: missing" in out
+
+
+def test_ontology_migrate_writes_a_version_1_file_as_version_2(app_repo, capsys, tmp_path):
+    """`ontology migrate --in v1.json --out v2.json` runs the migration Ontology.load runs (SPEC section 1.7)."""
+    old = tmp_path / "v1.json"
+    old.write_text(json.dumps({"version": 1, "nodes": [
+        {"id": "DocType:Sales Order", "cls": "DocType", "props": {"module": "Selling", "istable": False,
+                                                                 "is_submittable": True}},
+        {"id": "Field:Sales Order.grand_total", "cls": "Field",
+         "props": {"doctype": "Sales Order", "fieldname": "grand_total", "fieldtype": "Currency"}}],
+        "edges": [{"src": "DocType:Sales Order", "rel": "hasField", "dst": "Field:Sales Order.grand_total"}]}))
+    new = tmp_path / "v2.json"
+    code, out, _ = cli(capsys, "ontology", "migrate", "--repo", app_repo, "--in", str(old), "--out", str(new))
+    assert code == 0 and out.strip() == f"wrote {new.as_posix()}: version 2, 2 nodes, 1 edges, 0 problem(s)"
+    data = json.loads(new.read_text(encoding="utf-8"))
+    assert data["version"] == 2 and data["nodes"][0]["id"] == "Entity:Sales Order"
+    assert data["nodes"][1]["props"]["semtype"] == "money"
+    code, _, err = cli(capsys, "ontology", "migrate", "--repo", app_repo, "--in", str(old))
+    assert code == 2 and "--out" in err

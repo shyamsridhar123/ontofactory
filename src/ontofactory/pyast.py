@@ -7,10 +7,11 @@ and super(). Calls on computed callees such as x[0]() or f()() are not recorded.
 not symbols of their own: a nested function's calls and field access count toward the function
 that encloses it, and classes nested in a class body are skipped.
 
-Field access is tracked on parameters and on child-row loop variables: `for row in doc.items` (or a
-comprehension over doc.get("items"), either with `or <default>`) makes row a row of doc's items table.
-Each call records which of those names it passes as an argument, so a caller that knows doc's DocType can
-follow it into the helper.
+Field access is tracked on parameters and on child-row loop variables: `for row in doc.items`, either with
+`or <default>`, makes row a row of doc's items table. Idioms add the accessors a framework uses: calls that read or
+write a field named by their first argument, calls that end a chain of rows, and getattr and setattr. Each call
+records which of those names it passes as an argument, so a caller that knows doc's entity can follow it into the
+helper.
 """
 
 from __future__ import annotations
@@ -22,12 +23,19 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
-# Frappe Document accessors that name a field in their first argument: doc.get("f"), doc.set("f", v).
-_READ_CALLS = {"get"}
-_WRITE_CALLS = {"set", "db_set", "append"}
 _SKIP_DIRS = {"__pycache__", "node_modules"}
 _DEFS = (ast.FunctionDef, ast.AsyncFunctionDef)
 _BLOCKS = (ast.If, ast.Try, ast.TryStar, ast.With, ast.AsyncWith, ast.For, ast.AsyncFor, ast.While)
+
+
+@dataclass(frozen=True)
+class Idioms:
+    """How a framework names a field in code, beyond plain attribute access and `for r in obj.rel` loops."""
+
+    read_calls: frozenset[str] = frozenset()  # obj.get("f") reads f
+    write_calls: frozenset[str] = frozenset()  # obj.set("f", v) writes f
+    row_calls: frozenset[str] = frozenset()  # for r in obj.rel.all(): r is a row of rel; chains allowed
+    builtin_access: bool = False  # getattr(obj, "f") reads f; setattr(obj, "f", v) writes f
 
 
 @dataclass
@@ -92,8 +100,9 @@ class ModuleFacts:
             yield from cls.methods
 
 
-def parse_file(path: str | Path, module_name: str) -> ModuleFacts:
-    """Facts for one file. Raises OSError, SyntaxError or ValueError when it cannot be parsed."""
+def parse_file(path: str | Path, module_name: str, idioms: Idioms = Idioms()) -> ModuleFacts:
+    """Facts for one file, its field access read with idioms. Raises OSError, SyntaxError or ValueError when it
+    cannot be parsed."""
     path = Path(path)
     tree = ast.parse(path.read_bytes(), filename=str(path))
     facts = ModuleFacts(module_name, path.resolve().as_posix())
@@ -111,18 +120,18 @@ def parse_file(path: str | Path, module_name: str) -> ModuleFacts:
             defs.append(stmt)
     for node in defs:
         if isinstance(node, ast.ClassDef):
-            facts.classes.append(_class(node, facts, scope, is_package))
+            facts.classes.append(_class(node, facts, scope, is_package, idioms))
         else:
-            facts.functions.append(_function(node, facts, None, scope, is_package))
+            facts.functions.append(_function(node, facts, None, scope, is_package, idioms))
     facts.imports.sort(key=lambda imp: imp.line)
     link([facts])
     return facts
 
 
-def index_package(root_dir: str | Path, package: str) -> list[ModuleFacts]:
+def index_package(root_dir: str | Path, package: str, idioms: Idioms = Idioms()) -> list[ModuleFacts]:
     """Facts for every .py file under root_dir, the directory that holds the modules of package.
 
-    root_dir="larkspur-erp/larkspur", package="larkspur" names modules larkspur.hooks, ...
+    root_dir="shop/shop", package="shop" names modules shop.models, ...
     package="" treats root_dir as a source root: modules are named by their relative path.
     Files that cannot be read or parsed come back as ModuleFacts with error set.
     """
@@ -131,7 +140,7 @@ def index_package(root_dir: str | Path, package: str) -> list[ModuleFacts]:
     for path in python_files(root):
         name = module_name(path.relative_to(root), package)
         try:
-            facts.append(parse_file(path, name))
+            facts.append(parse_file(path, name, idioms))
         except (OSError, SyntaxError, ValueError, RecursionError) as exc:
             facts.append(ModuleFacts(name, path.resolve().as_posix(), error=f"{type(exc).__name__}: {exc}"))
     link(facts)
@@ -141,9 +150,9 @@ def index_package(root_dir: str | Path, package: str) -> list[ModuleFacts]:
 def field_access(function_facts: FunctionFacts, param_name: str) -> tuple[set[str], set[str]]:
     """(reads, writes): attribute names read and written on one parameter or child-row variable.
 
-    Covers param.x loads, stores, deletes and augmented assignments, plus the Frappe accessors
-    param.get("x") (read) and param.set/db_set/append("x", ...) (write). Method calls such as
-    param.save() are not field access. Raises ValueError when param_name is neither.
+    Covers param.x loads, stores, deletes and augmented assignments, plus the accessor calls of the idioms the
+    facts were parsed with. Method calls such as param.save() are not field access. Raises ValueError when
+    param_name is neither.
     """
     if param_name not in function_facts.reads:
         raise ValueError(f"{param_name!r} is not a parameter or row variable of {function_facts.qualname}")
@@ -180,6 +189,15 @@ def link(facts_list: Iterable[ModuleFacts]) -> None:
                     else:
                         continue
                     call.target, call.inferred = _lookup(starts, name, hierarchy) or (None, False)
+
+
+def string_constants(path: str | Path) -> set[str]:
+    """The string constants of a Python file; none when it does not parse."""
+    try:
+        tree = ast.parse(Path(path).read_bytes())
+    except (OSError, SyntaxError, ValueError, RecursionError):
+        return set()
+    return {n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
 
 
 def python_files(root: str | Path) -> Iterator[Path]:
@@ -237,13 +255,14 @@ def _absolute(module: str | None, level: int, current: str, is_package: bool) ->
     return ".".join([*parts, module] if module else parts)
 
 
-def _class(node: ast.ClassDef, facts: ModuleFacts, scope: dict[str, str], is_package: bool) -> ClassFacts:
+def _class(node: ast.ClassDef, facts: ModuleFacts, scope: dict[str, str], is_package: bool,
+           idioms: Idioms) -> ClassFacts:
     qualname = f"{facts.name}.{node.name}"
     bases = [b for b in (_resolve(_dotted(expr), scope) for expr in node.bases) if b]
     cls = ClassFacts(qualname, facts.name, bases, node.lineno, node.end_lineno or node.lineno)
     for stmt in node.body:
         if isinstance(stmt, _DEFS):
-            cls.methods.append(_function(stmt, facts, qualname, scope, is_package))
+            cls.methods.append(_function(stmt, facts, qualname, scope, is_package, idioms))
     return cls
 
 
@@ -253,6 +272,7 @@ def _function(
     cls: str | None,
     scope: dict[str, str],
     is_package: bool,
+    idioms: Idioms,
 ) -> FunctionFacts:
     args = node.args
     params = [a.arg for a in (*args.posonlyargs, *args.args, args.vararg, *args.kwonlyargs, args.kwarg) if a]
@@ -265,14 +285,14 @@ def _function(
                 facts.imports.append(imp)
                 if imp.alias:
                     local[imp.alias] = bound
-    rows = _rows(body, params)
+    rows = _rows(body, params, idioms)
     tracked = {*params, *rows}
     calls = [
         Call(expr, n.lineno, _resolve(expr, local), passes=_passes(n, tracked))
         for n in body
         if isinstance(n, ast.Call) and (expr := _dotted(n.func))
     ]
-    reads, writes = _param_access(body, [*params, *rows])
+    reads, writes = _param_access(body, [*params, *rows], idioms)
     return FunctionFacts(
         qualname=f"{cls or facts.name}.{node.name}",
         module=facts.name,
@@ -337,11 +357,11 @@ def _lookup(
     return (f"{outside}.{name}", True) if outside else None
 
 
-def _rows(body: list[ast.AST], params: list[str]) -> dict[str, tuple[str, str]]:
-    """{loop variable: (name, table)} for loops and comprehensions over name.table or name.get("table"), either
+def _rows(body: list[ast.AST], params: list[str], idioms: Idioms) -> dict[str, tuple[str, str]]:
+    """{loop variable: (name, table)} for loops and comprehensions over name.table, or a form the idioms add, either
     with `or <default>`, where name is a parameter or another row variable. A name that is a parameter, is bound any
-    other way or iterates two tables is left out, so its access never lands on the wrong DocType."""
-    loops = [(n.target.id, _table(n.iter)) for n in body
+    other way or iterates two tables is left out, so its access never lands on the wrong entity."""
+    loops = [(n.target.id, _table(n.iter, idioms)) for n in body
              if isinstance(n, (ast.For, ast.AsyncFor, ast.comprehension)) and isinstance(n.target, ast.Name)]
     bound = Counter(n.id for n in body if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load))
     looped = Counter(name for name, _ in loops)
@@ -356,13 +376,16 @@ def _rows(body: list[ast.AST], params: list[str]) -> dict[str, tuple[str, str]]:
     return rows
 
 
-def _table(node: ast.AST) -> tuple[str, str] | None:
-    """(name, table) when node is name.table or name.get("table", ...), optionally followed by `or <default>`."""
+def _table(node: ast.AST, idioms: Idioms) -> tuple[str, str] | None:
+    """(name, table) when node is name.table, name.<read call>("table", ...) or name.table.<row call>(...) with any
+    chain of row calls, optionally followed by `or <default>`."""
     if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or):
         node = node.values[0]
+    while isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in idioms.row_calls:
+        node = node.func.value
     if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
         return node.value.id, node.attr
-    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in _READ_CALLS
+    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in idioms.read_calls
             and isinstance(node.func.value, ast.Name) and node.args and isinstance(node.args[0], ast.Constant)
             and isinstance(node.args[0].value, str)):
         return node.func.value.id, node.args[0].value
@@ -382,7 +405,8 @@ def _passes(call: ast.Call, tracked: set[str]) -> dict[int | str, str]:
                     if kw.arg and isinstance(kw.value, ast.Name) and kw.value.id in tracked}
 
 
-def _param_access(body: list[ast.AST], params: list[str]) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+def _param_access(body: list[ast.AST], params: list[str],
+                  idioms: Idioms) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
     reads: dict[str, set[str]] = {p: set() for p in params}
     writes: dict[str, set[str]] = {p: set() for p in params}
     called = set()  # Attribute nodes that are the callee of a call: methods, not fields
@@ -392,16 +416,31 @@ def _param_access(body: list[ast.AST], params: list[str]) -> tuple[dict[str, set
             owner = _param_of(n.func, reads)
             first = n.args[0] if n.args else None
             if owner and isinstance(first, ast.Constant) and isinstance(first.value, str):
-                if n.func.attr in _READ_CALLS:
+                if n.func.attr in idioms.read_calls:
                     reads[owner].add(first.value)
-                elif n.func.attr in _WRITE_CALLS:
+                elif n.func.attr in idioms.write_calls:
                     writes[owner].add(first.value)
+        elif idioms.builtin_access and (named := _builtin_access(n, reads)):
+            name, owner, attr = named
+            (reads if name == "getattr" else writes)[owner].add(attr)
         elif isinstance(n, ast.AugAssign) and (owner := _param_of(n.target, reads)):
             reads[owner].add(n.target.attr)
     for n in body:
         if id(n) not in called and (owner := _param_of(n, reads)):
             (reads if isinstance(n.ctx, ast.Load) else writes)[owner].add(n.attr)
     return reads, writes
+
+
+def _builtin_access(node: ast.AST, params: dict[str, set[str]]) -> tuple[str, str, str] | None:
+    """("getattr" or "setattr", param, attribute) for getattr(param, "attr", ...) or setattr(param, "attr", v)."""
+    if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("getattr", "setattr")
+            and len(node.args) >= 2):
+        return None
+    owner, attr = node.args[:2]
+    if isinstance(owner, ast.Name) and owner.id in params and isinstance(attr, ast.Constant) \
+            and isinstance(attr.value, str):
+        return node.func.id, owner.id, attr.value
+    return None
 
 
 def _param_of(node: ast.AST, params: dict[str, set[str]]) -> str | None:

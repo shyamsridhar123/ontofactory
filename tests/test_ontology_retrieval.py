@@ -7,20 +7,20 @@ from ontofactory.ontology.store import Ontology
 
 def _field(onto: Ontology, doctype: str, fieldname: str, label: str, fieldtype: str = "Float") -> str:
     fid = f"Field:{doctype}.{fieldname}"
-    onto.add_node(fid, label=label, props={"doctype": doctype, "fieldname": fieldname, "fieldtype": fieldtype})
-    onto.add_edge(f"DocType:{doctype}", "hasField", fid)
+    onto.add_node(fid, label=label, props={"entity": doctype, "fieldname": fieldname, "fieldtype": fieldtype})
+    onto.add_edge(f"Entity:{doctype}", "hasField", fid)
     return fid
 
 
 def _onto() -> Ontology:
     onto = Ontology()
-    for name, props in (("Sales Order", {"module": "Selling", "is_submittable": 1}),
-                        ("Sales Order Item", {"module": "Selling", "istable": 1}),
-                        ("Payment Schedule", {"module": "Accounts", "istable": 1}),
-                        ("Purchase Order", {"module": "Buying", "is_submittable": 1})):
-        onto.add_node(f"DocType:{name}", label=name, props=props)
-    onto.add_edge("DocType:Sales Order", "hasChild", "DocType:Payment Schedule")
-    onto.add_edge("DocType:Sales Order", "hasChild", "DocType:Sales Order Item")
+    for name, props in (("Sales Order", {"module": "Selling", "lockable": True}),
+                        ("Sales Order Item", {"module": "Selling", "child": True}),
+                        ("Payment Schedule", {"module": "Accounts", "child": True}),
+                        ("Purchase Order", {"module": "Buying", "lockable": True})):
+        onto.add_node(f"Entity:{name}", label=name, props=props)
+    onto.add_edge("Entity:Sales Order", "hasChild", "Entity:Payment Schedule")
+    onto.add_edge("Entity:Sales Order", "hasChild", "Entity:Sales Order Item")
     _field(onto, "Sales Order", "additional_discount_percentage", "Additional Discount Percentage")
     _field(onto, "Sales Order", "customer", "Customer", "Link")
     _field(onto, "Sales Order", "sales_order_date", "Sales Order Date", "Date")
@@ -37,7 +37,7 @@ TEXT = "Approval for large discounts on sales orders\nFinance wants approval abo
 
 
 def test_fields_rank_parent_fields_first_and_ignore_doctype_name_words():
-    hits = fields_for_text(_onto(), ["DocType:Sales Order"], TEXT)
+    hits = fields_for_text(_onto(), ["Entity:Sales Order"], TEXT)
     ids = [fid for fid, _ in hits]
     assert ids[0] == "Field:Sales Order.additional_discount_percentage"
     assert "Field:Sales Order.sales_order_date" not in ids  # matches only the DocType's own name words
@@ -46,13 +46,14 @@ def test_fields_rank_parent_fields_first_and_ignore_doctype_name_words():
 
 
 def test_title_terms_outweigh_signature_lines():
-    hits = dict(fields_for_text(_onto(), ["DocType:Sales Order"], TEXT))
+    hits = dict(fields_for_text(_onto(), ["Entity:Sales Order"], TEXT))
     assert hits["Field:Sales Order Item.discount_percentage"] > hits["Field:Sales Order Item.requested_qty"]
 
 
 def test_roles_need_their_whole_name_and_skip_pseudo_roles():
     text = "Above 10% needs a Sales Manager. Nothing at all above 35%."
-    assert roles_for_text(_onto(), text) == ["Role:Sales Manager"]
+    assert roles_for_text(_onto(), text, ("All", "Guest")) == ["Role:Sales Manager"]
+    assert "Role:All" in roles_for_text(_onto(), text)  # only the adapter's words make All a pseudo-role
 
 
 def test_brief_lists_the_discount_field_and_role():

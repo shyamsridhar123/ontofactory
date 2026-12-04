@@ -579,16 +579,21 @@ def test_render_prompt_fills_known_keys_and_keeps_unknown_ones(tmp_path, monkeyp
     assert out == "Item LFS-1: Body has {braces} and {item_id}\nLeft alone: {not_given}\n"
 
 
+WORDS = {"entities_word"}  # the adapter's words fill these (SPEC section 5.5)
 TEMPLATE_FIELDS = {
-    "plan": {"item_id", "issue_title", "issue_body", "ontology_brief", "impact", "repo_conventions"},
-    "plan_test": {"item_id", "issue_title", "issue_body", "ontology_brief", "impact", "repo_conventions"},
-    "review_intent": {"item_id", "issue_title", "issue_body", "ontology_brief"},
-    "review_overpromise": {"item_id", "issue_title", "ontology_brief", "impact"},
-    "implement": {"item_id", "issue_title", "ontology_brief", "impact", "repo_conventions"},
-    "implement_test": {"item_id", "issue_title", "ontology_brief", "impact", "repo_conventions"},
+    "plan": {"item_id", "issue_title", "issue_body", "ontology_brief", "impact", "repo_conventions", *WORDS,
+             "entity_word", "metadata_files", "framework_imports", "framework", "framework_names", "guard_forms",
+             "glue_forms", "boundaries", "worked_example"},
+    "plan_test": {"item_id", "issue_title", "issue_body", "ontology_brief", "impact", "repo_conventions", *WORDS,
+                  "entity_word"},
+    "review_intent": {"item_id", "issue_title", "issue_body", "ontology_brief", "boundary_kinds"},
+    "review_overpromise": {"item_id", "issue_title", "ontology_brief", "impact", *WORDS},
+    "implement": {"item_id", "issue_title", "ontology_brief", "impact", "repo_conventions", *WORDS,
+                  "framework_imports", "framework", "test_site"},
+    "implement_test": {"item_id", "issue_title", "ontology_brief", "impact", "repo_conventions", *WORDS},
     "fix": {"item_id", "counterexamples", "surviving_mutants", "failing_tests", "fail_to_pass", "check_findings",
-            "repo_conventions", "impact"},
-    "plan_checks": {"item_id", "issue_title", "checks", "ontology_brief", "impact", "repo_conventions"},
+            "repo_conventions", "impact", *WORDS, "copy_rule", "test_site"},
+    "plan_checks": {"item_id", "issue_title", "checks", "ontology_brief", "impact", "repo_conventions", *WORDS},
     "review_check": {"item_id", "path", "frozen", "changed"},
 }
 
@@ -617,14 +622,57 @@ GUARD_ID = re.compile(r"[a-z_]\w*(?:[.:][A-Za-z_]\w*)+|[A-Z][\w ]*\w(?:\.[a-z_]\
 
 def test_plan_teaches_guards_values_r_guard_can_resolve():
     """R-GUARD fires on a guards value that names no Symbol, DocEvent, DocType or Field id, and LFS-1's planner copied
-    plan.md's prose example into all nine of its guards. Every guards value the template shows is one such id, and
-    the rule names the accepted forms and sends prose to assumes."""
-    text = (claude.PROMPTS / "plan.md").read_text(encoding="utf-8")
+    plan.md's prose example into all nine of its guards. Every guards value the template shows, in the Frappe words and
+    in the neutral words, is one such id, and the rule names the accepted forms and sends prose to assumes."""
+    from ontofactory.adapters.frappe import ADAPTER
+    from ontofactory.ontology import NEUTRAL_WORDS
+
+    for words, forms in ((ADAPTER.words, ("DocType.event", "DocType.fieldname")),
+                         (NEUTRAL_WORDS, ("Entity.event", "Entity.fieldname"))):
+        text = render_prompt("plan", **words)
+        guards = re.findall(r'guards="([^"]*)"', text)
+        assert len(guards) >= 2 and all(GUARD_ID.fullmatch(g) for g in guards), guards
+        assert "Stock Entry.before_submit" in guards
+        rule = next(line for line in text.splitlines() if "`guards`" in line)
+        assert all(form in rule for form in (*forms, "`assumes`"))
+    assert 'assumes="hooks.py doc_events runs ' in render_prompt("plan", **ADAPTER.words)
+
+
+def test_the_django_plan_teaches_model_guards_r_guard_can_resolve():
+    """With the Django words the worked example guards a function and a model event, app.Model.event, both ids
+    R-GUARD resolves, and the rule names the Django forms."""
+    from ontofactory.adapters import available
+
+    text = render_prompt("plan", **available()["django"].words)
     guards = re.findall(r'guards="([^"]*)"', text)
-    assert len(guards) >= 2 and all(GUARD_ID.fullmatch(g) for g in guards), guards
-    assert "Stock Entry.before_submit" in guards and 'assumes="hooks.py doc_events runs ' in text
+    assert guards == ["stock.auth.user_roles", "stock.StockAdjustment.pre_save"]
+    assert all(GUARD_ID.fullmatch(g) for g in guards)
     rule = next(line for line in text.splitlines() if "`guards`" in line)
-    assert all(form in rule for form in ("DocType.event", "DocType.fieldname", "`assumes`"))
+    assert all(form in rule for form in ("app.Model.event", "app.Model.fieldname", "`assumes`"))
+    assert "Django installed" in text and "{" + "framework}" not in text
+
+
+def test_the_glue_and_the_framework_behaviour_it_relies_on_come_from_the_words():
+    """plan.md names the forms the glue takes and its trusted boundaries, and review_intent.md the framework behaviour
+    a trusted entry must name, through the words: the Frappe words keep the text they replaced, and neither the Django
+    nor the neutral words name hooks.py, docstatus, whitelisted methods or submit and cancel."""
+    from ontofactory.adapters import available
+    from ontofactory.ontology import NEUTRAL_WORDS
+
+    frappe = available()["frappe"].words
+    plan = render_prompt("plan", **frappe)
+    assert "- The glue (hook handler, controller method or whitelisted method) reads the document and the session," \
+        in plan
+    assert ("trusted boundary: hook wiring in hooks.py, document fields and their values, database reads, the session "
+            "user's roles, permission checks, docstatus changes, validation errors that block a save or submit, and "
+            "every unit conversion the glue performs.") in plan
+    assert ("framework behaviour (hook wiring, document fields, roles, permissions, database reads, submit and cancel) "
+            "that no trusted entry names") in render_prompt("review_intent", **frappe)
+    for words in (available()["django"].words, NEUTRAL_WORDS):
+        for name in ("plan", "review_intent"):
+            text = render_prompt(name, **words)
+            assert not re.search(r"hooks\.py|docstatus|whitelisted|submit and cancel|save or submit", text), name
+            assert "{" + "glue_forms}" not in text and "{" + "boundar" not in text, name
 
 
 def test_the_fix_agent_never_gets_a_finding_only_the_proof_lane_can_clear():

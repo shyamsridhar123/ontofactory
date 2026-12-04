@@ -319,3 +319,157 @@ def test_a_check_line_with_no_lane_before_it_is_not_recomputed(repo, tmp_path, c
                                               "rule_version": 1, "base": base, "head": base})
     assert main(["replay", "--repo", str(repo), "--item", "FO-1", "--at", AT, "--record", str(log)]) == 1
     assert capsys.readouterr().out.startswith("1 MISMATCH B2: no route, escalation or lane line")
+
+
+# ---------------------------------------------------------------- the rules on a Django app (SPEC sections 2.4, 5.1)
+DJANGO_APP = Path(__file__).parent / "fixtures" / "django_app"
+DJANGO_CONFIG = """[ontology]
+adapters = ["django"]
+code_paths = ["src"]
+graph_paths = ["src"]
+framework_packages = ["djmoney", "django_fsm"]
+access_calls = ["shop.auth.check_role"]
+role_maps = ["shop.roles:role_tables"]
+transition_decorators = ["shop.states.shop_transition"]
+"""
+SH_CONTRACTS = """from ontofactory.pdd.spec import Spec
+
+spec = Spec("shop.models:PricedMixin.calculate_total", item="SH-1")
+spec.trusted("T1", guards="shop.Order.post_save", assumes="Django runs shop.models.order_saved after each Order save",
+             test="src/shop/tests.py::OrderTest::test_create")
+spec.trusted("T2", guards="the session user's roles", assumes="x", test="src/shop/tests.py::OrderTest::test_list")
+"""
+NO_TEST = (": no test reaches it through calls, signal, save and transition dispatch, URL names, data migrations or "
+           "AppConfig.ready")
+
+
+@pytest.fixture(scope="module")
+def shop(tmp_path_factory):
+    """The Django fixture app under src/, with item SH-1's spec: a plan that names models.py and api.py, and contracts
+    whose T1 guards a model event and T2 names nothing."""
+    root = tmp_path_factory.mktemp("check-django") / "repo"
+    shutil.copytree(DJANGO_APP, root / "src", ignore=shutil.ignore_patterns("__pycache__"))
+    spec = root / "specs" / "SH-1"
+    spec.mkdir(parents=True)
+    (spec / "build-plan.md").write_text("## Tasks\n1. Files: `src/shop/models.py`, `src/shop/api.py`.\n",
+                                        encoding="utf-8")
+    (spec / "intent.md").write_text("# Intent: SH-1\n\n## Requirements\n- R1: an order stores its total.\n",
+                                    encoding="utf-8")
+    (spec / "contracts.py").write_text(SH_CONTRACTS, encoding="utf-8")
+    (root / ".ontofactory").mkdir()
+    (root / ".ontofactory" / "config.toml").write_text(DJANGO_CONFIG, encoding="utf-8")
+    git(root, "init", "-q", "-b", "main")
+    for key, value in (("user.name", "t"), ("user.email", "t@example.test"), ("commit.gpgsign", "false"),
+                       ("core.autocrlf", "false")):
+        git(root, "config", key, value)
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "base")
+    return root
+
+
+def edit(repo, files):
+    """A commit on top of main that makes each (old, new) replacement, old occurring in the file."""
+    git(repo, "checkout", "-q", "--detach", "main")
+    for name, pairs in files.items():
+        path = repo / name
+        text = path.read_text(encoding="utf-8")
+        for old, new in pairs:
+            assert old in text, (name, old)
+            text = text.replace(old, new)
+        path.write_text(text, encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "change")
+    return git(repo, "rev-parse", "HEAD")
+
+
+def shop_run(repo, tmp_path, head, lane, work=None):
+    inputs = Inputs(repo, work or tempfile.mkdtemp(dir=tmp_path))
+    return run(inputs, git(repo, "rev-parse", "main"), head, "SH-1", lane)
+
+
+def test_django_b1_counts_framework_packages_and_b3_reaches_through_a_save_event(shop, tmp_path):
+    """Money is djmoney's, a framework package of the config; gettext_lazy (bound to _) is left out. Order is a model
+    the test module imports, so PricedMixin.save handles Event:shop.Order.save and reaches calculate_total, while no
+    test reaches order_summary. T1 guards a model event; T2 names nothing."""
+    head = edit(shop, {
+        "src/shop/models.py": [("from django_fsm import transition\n",
+                                "from django_fsm import transition\nfrom djmoney.money import Money\n"),
+                               ("        total = 0\n", '        total = Money(0, "EUR")\n        _("a total")\n')],
+        "src/shop/api.py": [("    return None\n", "    return []\n")]})
+    proof = shop_run(shop, tmp_path, head, "proof")
+    assert proof["B1"] == ["shop.models.PricedMixin.calculate_total calls djmoney.money.Money, and no trusted entry "
+                           "in specs/SH-1/contracts.py names it"]
+    assert proof["B2"] == [] and proof["R-COPY"] == []
+    assert proof["B3"] == ["shop.api.order_summary" + NO_TEST]
+    assert proof["R-GUARD"] == ["T2 guards \"the session user's roles\", which names no Symbol, Event, Model or Field "
+                                "of the ontology"]
+
+
+def test_django_b3_reaches_through_url_names_signals_data_migrations_and_ready(shop, tmp_path):
+    """get_queryset: tests.py reverses api-order-list, which OrderList serves, and OrderMixin is its base. order_saved:
+    a post_save receiver for Order. fill_totals: passed to RunPython. warm_cache: ShopConfig.ready calls it. No test
+    names OrderLine or api-line-list, so perform_create stays unreached."""
+    head = edit(shop, {
+        "src/shop/api.py": [("        return Order.objects.all()\n", "        return Order.objects.all().distinct()\n"),
+                            ("        serializer.save()\n", "        serializer.save(force=True)\n")],
+        "src/shop/models.py": [("        print(instance.customer)\n", "        print(instance.customer, created)\n")],
+        "src/shop/migrations/0002_fill_totals.py": [("        order.save()\n",
+                                                     "        order.save(update_fields=None)\n")],
+        "src/shop/tasks.py": [("    return []\n", "    return [1]\n")]})
+    assert shop_run(shop, tmp_path, head, "test")["B3"] == ["shop.api.LineViewSet.perform_create" + NO_TEST]
+
+
+def test_django_r_access_flags_role_maps_permission_declarations_hooks_and_access_calls(shop, tmp_path):
+    head = edit(shop, {
+        "src/shop/roles.py": [('"shop_line", "shop_customer"]', '"shop_line"]')],
+        "src/shop/permissions.py": [('"""Allow sales staff."""', '"""Allow the sales staff."""'),
+                                    ('"""Allow users who may change orders."""',
+                                     '"""Allow the users who may change orders."""')],
+        "src/shop/api.py": [("    permission_classes = [OrderPermission]\n", "    permission_classes = []\n")],
+        "src/shop/models.py": [('permissions = [("approve_order", "Can approve an order")]', "permissions = []")]})
+    assert shop_run(shop, tmp_path, head, "test")["R-ACCESS"] == [
+        "src/shop/roles.py: its role map changed",
+        "src/shop/api.py: permission_classes of OrderList changed",
+        "src/shop/models.py: Meta.permissions of Order changed",
+        "shop.permissions.OrderPermission.has_object_permission is a permission hook",
+        "shop.permissions.OrderPermission.has_object_permission calls request.user.has_perm",
+        "shop.permissions.OrderPermission.has_permission is a permission hook",
+        "shop.permissions.OrderPermission.has_permission calls shop.auth.check_role"]
+
+
+def test_django_r_access_counts_the_hooks_of_every_drf_permission_class_and_of_its_project_bases(shop, tmp_path):
+    """StaffPermission subclasses DRF's IsAdminUser, not BasePermission, and inherits has_permission from the project
+    mixin ScopeMixin: both hooks decide access."""
+    head = edit(shop, {"src/shop/permissions.py": [('"""Allow staff."""', '"""Allow the staff."""'),
+                                                   ('"""Allow a token with the staff scope."""',
+                                                    '"""Allow a token that has the staff scope."""')]})
+    assert shop_run(shop, tmp_path, head, "test")["R-ACCESS"] == [
+        "shop.permissions.ScopeMixin.has_permission is a permission hook",
+        "shop.permissions.StaffPermission.has_object_permission is a permission hook"]
+
+
+def test_django_b2_leaves_out_test_modules_by_django_s_pattern(shop, tmp_path):
+    """tests.py is a test module by Django's test*.py pattern, so a test the plan never named fires no B2."""
+    head = edit(shop, {"src/shop/tests.py": [("    def test_create(self):\n",
+                                              "    def test_none(self):\n"
+                                              "        self.assertFalse(Order.objects.exists())\n\n"
+                                              "    def test_create(self):\n")]})
+    assert shop_run(shop, tmp_path, head, "proof")["B2"] == []
+
+
+def test_django_r_money_reads_typed_field_flow_and_a_new_field_fires_nothing(shop, tmp_path):
+    """update_total is a mixin method seeded with self typed as Order, so it writes Order's money field. A new text
+    field on Order changes no function, and Django states no copy rules, so every rule is quiet."""
+    head = edit(shop, {"src/shop/models.py": [("        if commit:\n", "        if commit and self.pk:\n")]})
+    test = shop_run(shop, tmp_path, head, "test")
+    assert test["R-MONEY"] == ["shop.models.PricedMixin.update_total writes shop.Order.total, a PriceField field"]
+    assert fired(test) == ["R-MONEY"]
+    head = edit(shop, {"src/shop/models.py": [("    priority = ",
+                                               "    region = models.CharField(max_length=8, blank=True)\n"
+                                               "    priority = ")]})
+    work = tempfile.mkdtemp(dir=tmp_path)
+    assert fired(shop_run(shop, tmp_path, head, "test", work)) == []
+    assert fired(shop_run(shop, tmp_path, head, "proof", work)) == ["R-GUARD"]  # T2 only
+    region = Inputs(shop, work).at(head).ontology.get("Field:shop.Order.region")
+    assert region["props"]["semtype"] == "text"
+
