@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 440" width="1280" height="440" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 560" width="1280" height="560" role="img" aria-labelledby="title desc">
 <title id="title">ontofactory</title>
-<desc id="desc">A small yellow robot carries a GitHub issue along a track toward a check mark.</desc>
+<desc id="desc">A small yellow robot sends a GitHub issue along a rail of twelve stops, over a small ontology graph. Each stop lights up as the issue passes, and the issue lands as a check mark.</desc>
 <style>
   text { font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif; }
   .body { fill:#F3C237 }
@@ -50,6 +50,379 @@
   .glow { fill:#F8DE8A;opacity:.35 }
   .onPill { fill:#1D2847 }
   .sealL { fill:none;stroke:#1D2847;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round }
+  .rail { fill:none;stroke:#2C3B70;stroke-width:12;stroke-linecap:round }
+  .prog { fill:none;stroke:#6C98EA;stroke-width:12;stroke-linecap:round;stroke-dasharray:1000 2000 }
+  .edge { fill:none;stroke:#4A5C96;stroke-width:2.6;stroke-linecap:round;stroke-dasharray:1.5 8 }
+  .pad { fill:none;stroke:#4A5C96;stroke-width:3;stroke-linecap:round;stroke-dasharray:7 10 }
+  .gC { fill:none;stroke:#8DB2F2;stroke-width:3.4;stroke-linecap:round;stroke-linejoin:round }
+  .gR { fill:none;stroke:#F2957F;stroke-width:3.4;stroke-linecap:round;stroke-linejoin:round }
+  .gN { fill:none;stroke:#FBF3E3;stroke-width:3.4;stroke-linecap:round;stroke-linejoin:round }
+  .fb { transform-box: fill-box; transform-origin: center; }
+  .pb { transform-box: view-box; transform-origin: 250px 484px; }
+@keyframes fly {
+  0% { transform: translate(373.7px, 253.2px) rotate(-30deg) scale(0.7); opacity: 0; }
+  1.667% { transform: translate(373.7px, 253.2px) rotate(-30deg) scale(0.7); opacity: 0; animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  4.375% { transform: translate(363.7px, 343.2px) rotate(-12deg) scale(1.08); opacity: 1; animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  5.833% { transform: translate(363.7px, 343.2px) rotate(-12deg) scale(1.0); opacity: 1; }
+  8.958% { transform: translate(363.7px, 343.2px) rotate(-12deg) scale(1.0); opacity: 1; animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  10.833% { transform: translate(369.4px, 353.1px) rotate(-14deg) scale(1.0); opacity: 1; animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  14.583% { transform: translate(387.8px, 275.3px) rotate(-29deg) scale(1.0); opacity: 1; }
+  15.833% { transform: translate(387.8px, 275.3px) rotate(-29deg) scale(1.0); opacity: 1; animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  18.542% { transform: translate(437.6px, 212.2px) rotate(-22.7deg) scale(1.0); opacity: 1; }
+  19.792% { transform: translate(437.6px, 212.2px) rotate(-22.7deg) scale(1.0); opacity: 1; animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  22.5% { transform: translate(498.8px, 161.4px) rotate(-17.1deg) scale(1.0); opacity: 1; }
+  23.75% { transform: translate(498.8px, 161.4px) rotate(-17.1deg) scale(1.0); opacity: 1; animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  26.458% { transform: translate(567.7px, 123.1px) rotate(-12deg) scale(1.0); opacity: 1; }
+  30.833% { transform: translate(567.7px, 123.1px) rotate(-12deg) scale(1.0); opacity: 1; animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  33.542% { transform: translate(641.7px, 97px) rotate(-7.4deg) scale(1.0); opacity: 1; }
+  34.792% { transform: translate(641.7px, 97px) rotate(-7.4deg) scale(1.0); opacity: 1; animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  37.5% { transform: translate(718.7px, 82.8px) rotate(-3deg) scale(1.0); opacity: 1; }
+  38.75% { transform: translate(718.7px, 82.8px) rotate(-3deg) scale(1.0); opacity: 1; animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  41.458% { transform: translate(796.9px, 80.5px) rotate(1.4deg) scale(1.0); opacity: 1; }
+  42.708% { transform: translate(796.9px, 80.5px) rotate(1.4deg) scale(1.0); opacity: 1; animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  45.417% { transform: translate(874.7px, 90.9px) rotate(6.2deg) scale(1.0); opacity: 1; }
+  46.667% { transform: translate(874.7px, 90.9px) rotate(6.2deg) scale(1.0); opacity: 1; animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  49.375% { transform: translate(950.3px, 115.1px) rotate(11.7deg) scale(1.0); opacity: 1; }
+  50.625% { transform: translate(950.3px, 115.1px) rotate(11.7deg) scale(1.0); opacity: 1; animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  53.333% { transform: translate(1020.2px, 154.8px) rotate(18.1deg) scale(1.0); opacity: 1; }
+  54.583% { transform: translate(1020.2px, 154.8px) rotate(18.1deg) scale(1.0); opacity: 1; animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  57.292% { transform: translate(1079.6px, 210.8px) rotate(25.3deg) scale(1.0); opacity: 1; }
+  58.542% { transform: translate(1079.6px, 210.8px) rotate(25.3deg) scale(1.0); opacity: 1; animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  61.25% { transform: translate(1122.7px, 280.2px) rotate(32.8deg) scale(1.0); opacity: 1; }
+  62.5% { transform: translate(1122.7px, 280.2px) rotate(32.8deg) scale(1.0); opacity: 1; animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  65.417% { transform: translate(1112px, 416px) rotate(0deg) scale(0.3); opacity: 0; }
+  100% { transform: translate(1112px, 416px) rotate(0deg) scale(0); opacity: 0; }
+}
+  .fly { animation: fly 9.6s linear infinite; opacity: 0 }
+@keyframes eyeN {
+  0% { transform: translate(0.3px, 0.6px); }
+  10.833% { transform: translate(0.3px, 0.6px); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  14.583% { transform: translate(-0.9px, -1.1px); }
+  15.833% { transform: translate(-0.9px, -1.1px); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  18.542% { transform: translate(-1.2px, -1.4px); }
+  19.792% { transform: translate(-1.2px, -1.4px); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  22.5% { transform: translate(-1.1px, -1.3px); }
+  23.75% { transform: translate(-1.1px, -1.3px); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  26.458% { transform: translate(-0.8px, -1.1px); }
+  30.833% { transform: translate(-0.8px, -1.1px); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  33.542% { transform: translate(-0.6px, -0.8px); }
+  34.792% { transform: translate(-0.6px, -0.8px); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  37.5% { transform: translate(-0.3px, -0.4px); }
+  38.75% { transform: translate(-0.3px, -0.4px); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  41.458% { transform: translate(-0px, 0px); }
+  42.708% { transform: translate(-0px, 0px); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  45.417% { transform: translate(0.2px, 0.4px); }
+  46.667% { transform: translate(0.2px, 0.4px); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  49.375% { transform: translate(0.4px, 0.9px); }
+  50.625% { transform: translate(0.4px, 0.9px); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  53.333% { transform: translate(0.6px, 1.4px); }
+  54.583% { transform: translate(0.6px, 1.4px); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  57.292% { transform: translate(0.8px, 2px); }
+  58.542% { transform: translate(0.8px, 2px); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  61.25% { transform: translate(0.9px, 2.6px); }
+  62.5% { transform: translate(0.9px, 2.6px); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  65.417% { transform: translate(1px, 3.7px); }
+  93.75% { transform: translate(1px, 3.7px); }
+  94.792% { transform: translate(0.3px, 0.6px); }
+  100% { transform: translate(0.3px, 0.6px); }
+}
+  .eyeN { animation: eyeN 9.6s linear infinite; }
+@keyframes grow {
+  0% { stroke-dashoffset: 1000; }
+  10.833% { stroke-dashoffset: 1000; animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  14.583% { stroke-dashoffset: 930; }
+  15.833% { stroke-dashoffset: 930; animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  18.542% { stroke-dashoffset: 851.8; }
+  19.792% { stroke-dashoffset: 851.8; animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  22.5% { stroke-dashoffset: 773.6; }
+  23.75% { stroke-dashoffset: 773.6; animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  26.458% { stroke-dashoffset: 695.5; }
+  30.833% { stroke-dashoffset: 695.5; animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  33.542% { stroke-dashoffset: 617.3; }
+  34.792% { stroke-dashoffset: 617.3; animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  37.5% { stroke-dashoffset: 539.1; }
+  38.75% { stroke-dashoffset: 539.1; animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  41.458% { stroke-dashoffset: 460.9; }
+  42.708% { stroke-dashoffset: 460.9; animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  45.417% { stroke-dashoffset: 382.7; }
+  46.667% { stroke-dashoffset: 382.7; animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  49.375% { stroke-dashoffset: 304.5; }
+  50.625% { stroke-dashoffset: 304.5; animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  53.333% { stroke-dashoffset: 226.4; }
+  54.583% { stroke-dashoffset: 226.4; animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  57.292% { stroke-dashoffset: 148.2; }
+  58.542% { stroke-dashoffset: 148.2; animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  61.25% { stroke-dashoffset: 70; }
+  62.5% { stroke-dashoffset: 70; animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  65.417% { stroke-dashoffset: 0; }
+  91.667% { stroke-dashoffset: 0; }
+  94.792% { stroke-dashoffset: 1000; }
+  100% { stroke-dashoffset: 1000; }
+}
+  .grow { animation: grow 9.6s linear infinite; }
+@keyframes lit0 {
+  0% { transform: scale(0); }
+  13.958% { transform: scale(0); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  15.417% { transform: scale(1.3); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  16.667% { transform: scale(1); }
+  94.573% { transform: scale(1); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  95.615% { transform: scale(0); }
+  100% { transform: scale(0); }
+}
+  .lit0 { animation: lit0 9.6s linear infinite; }
+@keyframes lit1 {
+  0% { transform: scale(0); }
+  17.917% { transform: scale(0); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  19.375% { transform: scale(1.3); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  20.625% { transform: scale(1); }
+  94.329% { transform: scale(1); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  95.37% { transform: scale(0); }
+  100% { transform: scale(0); }
+}
+  .lit1 { animation: lit1 9.6s linear infinite; }
+@keyframes lit2 {
+  0% { transform: scale(0); }
+  21.875% { transform: scale(0); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  23.333% { transform: scale(1.3); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  24.583% { transform: scale(1); }
+  94.084% { transform: scale(1); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  95.126% { transform: scale(0); }
+  100% { transform: scale(0); }
+}
+  .lit2 { animation: lit2 9.6s linear infinite; }
+@keyframes lit3 {
+  0% { transform: scale(0); }
+  25.833% { transform: scale(0); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  27.292% { transform: scale(1.3); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  28.542% { transform: scale(1); }
+  93.84% { transform: scale(1); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  94.882% { transform: scale(0); }
+  100% { transform: scale(0); }
+}
+  .lit3 { animation: lit3 9.6s linear infinite; }
+@keyframes lit4 {
+  0% { transform: scale(0); }
+  32.917% { transform: scale(0); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  34.375% { transform: scale(1.3); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  35.625% { transform: scale(1); }
+  93.596% { transform: scale(1); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  94.637% { transform: scale(0); }
+  100% { transform: scale(0); }
+}
+  .lit4 { animation: lit4 9.6s linear infinite; }
+@keyframes lit5 {
+  0% { transform: scale(0); }
+  36.875% { transform: scale(0); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  38.333% { transform: scale(1.3); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  39.583% { transform: scale(1); }
+  93.351% { transform: scale(1); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  94.393% { transform: scale(0); }
+  100% { transform: scale(0); }
+}
+  .lit5 { animation: lit5 9.6s linear infinite; }
+@keyframes lit6 {
+  0% { transform: scale(0); }
+  40.833% { transform: scale(0); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  42.292% { transform: scale(1.3); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  43.542% { transform: scale(1); }
+  93.107% { transform: scale(1); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  94.149% { transform: scale(0); }
+  100% { transform: scale(0); }
+}
+  .lit6 { animation: lit6 9.6s linear infinite; }
+@keyframes lit7 {
+  0% { transform: scale(0); }
+  44.792% { transform: scale(0); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  46.25% { transform: scale(1.3); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  47.5% { transform: scale(1); }
+  92.863% { transform: scale(1); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  93.904% { transform: scale(0); }
+  100% { transform: scale(0); }
+}
+  .lit7 { animation: lit7 9.6s linear infinite; }
+@keyframes lit8 {
+  0% { transform: scale(0); }
+  48.75% { transform: scale(0); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  50.208% { transform: scale(1.3); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  51.458% { transform: scale(1); }
+  92.618% { transform: scale(1); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  93.66% { transform: scale(0); }
+  100% { transform: scale(0); }
+}
+  .lit8 { animation: lit8 9.6s linear infinite; }
+@keyframes lit9 {
+  0% { transform: scale(0); }
+  52.708% { transform: scale(0); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  54.167% { transform: scale(1.3); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  55.417% { transform: scale(1); }
+  92.374% { transform: scale(1); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  93.416% { transform: scale(0); }
+  100% { transform: scale(0); }
+}
+  .lit9 { animation: lit9 9.6s linear infinite; }
+@keyframes lit10 {
+  0% { transform: scale(0); }
+  56.667% { transform: scale(0); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  58.125% { transform: scale(1.3); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  59.375% { transform: scale(1); }
+  92.13% { transform: scale(1); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  93.171% { transform: scale(0); }
+  100% { transform: scale(0); }
+}
+  .lit10 { animation: lit10 9.6s linear infinite; }
+@keyframes lit11 {
+  0% { transform: scale(0); }
+  60.625% { transform: scale(0); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  62.083% { transform: scale(1.3); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  63.333% { transform: scale(1); }
+  91.885% { transform: scale(1); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  92.927% { transform: scale(0); }
+  100% { transform: scale(0); }
+}
+  .lit11 { animation: lit11 9.6s linear infinite; }
+@keyframes pop {
+  0% { transform: scale(0); }
+  64.167% { transform: scale(0); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  66.25% { transform: scale(1.12); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  67.917% { transform: scale(1); }
+  92.083% { transform: scale(1); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  94.167% { transform: scale(0); }
+  100% { transform: scale(0); }
+}
+  .pop { animation: pop 9.6s linear infinite; }
+@keyframes ck {
+  0% { stroke-dashoffset: 100; }
+  66.042% { stroke-dashoffset: 100; animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  69.167% { stroke-dashoffset: 0; }
+  94.167% { stroke-dashoffset: 0; }
+  94.271% { stroke-dashoffset: 100; }
+  100% { stroke-dashoffset: 100; }
+}
+  .ck { animation: ck 9.6s linear infinite; stroke-dasharray: 100 200 }
+@keyframes pb {
+  0% { transform: translate(0px, 0px) scale(1, 1); }
+  8.958% { transform: translate(0px, 0px) scale(1, 1); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  10.833% { transform: translate(0px, 0px) scale(1.05, 0.93); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  12.708% { transform: translate(0px, 0px) scale(0.98, 1.04); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  14.583% { transform: translate(0px, 0px) scale(1, 1); }
+  65.417% { transform: translate(0px, 0px) scale(1, 1); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  67.5% { transform: translate(0px, -18px) scale(1, 1); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  69.583% { transform: translate(0px, 0px) scale(1, 1); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  70.625% { transform: translate(0px, 0px) scale(1.04, 0.95); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  72.083% { transform: translate(0px, 0px) scale(1, 1); }
+  100% { transform: translate(0px, 0px) scale(1, 1); }
+}
+  .pb { animation: pb 9.6s linear infinite; }
+@keyframes shd {
+  0% { transform: scale(1); }
+  65.417% { transform: scale(1); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  67.5% { transform: scale(0.8); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  69.583% { transform: scale(1); }
+  100% { transform: scale(1); }
+}
+  .shd { animation: shd 9.6s linear infinite; }
+@keyframes pbN {
+  0% { opacity: 1; }
+  65.312% { opacity: 1; }
+  65.417% { opacity: 0; }
+  94.167% { opacity: 0; }
+  94.271% { opacity: 1; }
+  100% { opacity: 1; }
+}
+  .pbN { animation: pbN 9.6s linear infinite; opacity: 0 }
+@keyframes pbH {
+  0% { opacity: 0; }
+  65.312% { opacity: 0; }
+  65.417% { opacity: 1; }
+  94.167% { opacity: 1; }
+  94.271% { opacity: 0; }
+  100% { opacity: 0; }
+}
+  .pbH { animation: pbH 9.6s linear infinite; }
+@keyframes sp0 {
+  0% { transform: scale(0) rotate(-60deg); }
+  67.917% { transform: scale(0) rotate(-60deg); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  70.208% { transform: scale(1) rotate(0deg); }
+  91.667% { transform: scale(1) rotate(0deg); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  92.917% { transform: scale(0) rotate(30deg); }
+  100% { transform: scale(0) rotate(30deg); }
+}
+  .sp0 { animation: sp0 9.6s linear infinite; }
+@keyframes sp1 {
+  0% { transform: scale(0) rotate(-60deg); }
+  68.75% { transform: scale(0) rotate(-60deg); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  71.042% { transform: scale(1) rotate(0deg); }
+  91.667% { transform: scale(1) rotate(0deg); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  92.917% { transform: scale(0) rotate(30deg); }
+  100% { transform: scale(0) rotate(30deg); }
+}
+  .sp1 { animation: sp1 9.6s linear infinite; }
+@keyframes sp2 {
+  0% { transform: scale(0) rotate(-60deg); }
+  69.583% { transform: scale(0) rotate(-60deg); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  71.875% { transform: scale(1) rotate(0deg); }
+  91.667% { transform: scale(1) rotate(0deg); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  92.917% { transform: scale(0) rotate(30deg); }
+  100% { transform: scale(0) rotate(30deg); }
+}
+  .sp2 { animation: sp2 9.6s linear infinite; }
+@keyframes ping0 {
+  0% { transform: scale(1); }
+  37.5% { transform: scale(1); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  38.542% { transform: scale(1.14); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  40.625% { transform: scale(1); }
+  100% { transform: scale(1); }
+}
+  .ping0 { animation: ping0 9.6s linear infinite; }
+@keyframes ping1 {
+  0% { transform: scale(1); }
+  26.458% { transform: scale(1); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  27.5% { transform: scale(1.14); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  29.583% { transform: scale(1); }
+  100% { transform: scale(1); }
+}
+  .ping1 { animation: ping1 9.6s linear infinite; }
+@keyframes ping2 {
+  0% { transform: scale(1); }
+  26.458% { transform: scale(1); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  27.5% { transform: scale(1.14); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  29.583% { transform: scale(1); }
+  100% { transform: scale(1); }
+}
+  .ping2 { animation: ping2 9.6s linear infinite; }
+@keyframes ping3 {
+  0% { transform: scale(1); }
+  37.5% { transform: scale(1); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  38.542% { transform: scale(1.14); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  40.625% { transform: scale(1); }
+  100% { transform: scale(1); }
+}
+  .ping3 { animation: ping3 9.6s linear infinite; }
+@keyframes ping4 {
+  0% { transform: scale(1); }
+  45.417% { transform: scale(1); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  46.458% { transform: scale(1.14); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  48.542% { transform: scale(1); }
+  100% { transform: scale(1); }
+}
+  .ping4 { animation: ping4 9.6s linear infinite; }
+@keyframes ping5 {
+  0% { transform: scale(1); }
+  45.417% { transform: scale(1); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  46.458% { transform: scale(1.14); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  48.542% { transform: scale(1); }
+  100% { transform: scale(1); }
+}
+  .ping5 { animation: ping5 9.6s linear infinite; }
+@keyframes ping6 {
+  0% { transform: scale(1); }
+  53.333% { transform: scale(1); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  54.375% { transform: scale(1.14); animation-timing-function: cubic-bezier(.7,0,.2,1); }
+  56.458% { transform: scale(1); }
+  100% { transform: scale(1); }
+}
+  .ping6 { animation: ping6 9.6s linear infinite; }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
 </style>
 <defs>
   <path id="pb-body" d="M48 -36C47.8 -32.1 47.2 -25 46.6 -21.5C46.1 -18 45.5 -16.8 44.7 -14.9C43.9 -13 42.9 -11.5 41.8 -10C40.6 -8.6 39.3 -7.4 37.8 -6.3C36.3 -5.2 34.6 -4.3 32.7 -3.5C30.7 -2.7 28.7 -2.1 26.1 -1.5C23.5 -1 21.9 -0.6 17.2 -0.4C12.5 -0.1 4.2 0 -2.2 0C-8.5 0 -16.2 -0.1 -20.7 -0.4C-25.2 -0.6 -26.6 -1 -29 -1.5C-31.5 -2.1 -33.4 -2.7 -35.1 -3.5C-36.9 -4.3 -38.4 -5.2 -39.7 -6.3C-41 -7.4 -42.1 -8.6 -43.1 -10C-44 -11.5 -44.7 -13 -45.3 -14.9C-45.8 -16.8 -46.3 -18 -46.4 -21.5C-46.5 -25 -46.3 -32.1 -46 -36C-45.7 -39.9 -45.4 -42.1 -44.7 -44.7C-44 -47.3 -43.1 -49.5 -42 -51.6C-40.9 -53.8 -39.5 -55.8 -37.9 -57.6C-36.3 -59.4 -34.5 -61.1 -32.4 -62.6C-30.4 -64.1 -28.2 -65.5 -25.8 -66.7C-23.3 -67.8 -20.7 -68.8 -17.9 -69.6C-15.1 -70.4 -12.3 -71 -9 -71.4C-5.6 -71.8 -1.6 -72 2.2 -72C5.9 -72 10.3 -71.8 13.7 -71.4C17.2 -71 20 -70.4 22.8 -69.6C25.7 -68.8 28.3 -67.8 30.6 -66.7C33 -65.5 35.2 -64.1 37.1 -62.6C39 -61.1 40.7 -59.4 42.2 -57.6C43.6 -55.8 44.8 -53.8 45.7 -51.6C46.7 -49.5 47.3 -47.3 47.7 -44.7C48.1 -42.1 48.2 -39.9 48 -36Z"/>
@@ -58,45 +431,90 @@
     <use href="#pb-body" transform="translate(-7 -6)" fill="#000"/>
   </mask>
 </defs>
-<clipPath id="card"><rect width="1280" height="440" rx="28"/></clipPath>
+<clipPath id="card"><rect width="1280" height="560" rx="28"/></clipPath>
 <g clip-path="url(#card)">
-<rect class="card" width="1280" height="440"/>
-<rect class="soft" x="104" y="84" width="150" height="38" rx="19"/>
-<rect class="soft" x="146" y="62" width="78" height="40" rx="20"/>
-<rect class="soft" x="986" y="116" width="132" height="34" rx="17"/>
-<rect class="soft" x="1024" y="98" width="62" height="34" rx="17"/>
-<path class="soft" d="M0 305.7L40 301.9L80 298.1L120 294.3L160 290.5L200 286.9L240 283.4L280 280.1L320 277L360 274.2L400 271.7L440 269.5L480 267.6L520 266.1L560 265L600 264.3L640 264L680 264.1L720 264.6L760 265.5L800 266.8L840 268.5L880 270.5L920 272.9L960 275.6L1000 278.5L1040 281.7L1080 285.1L1120 288.7L1160 292.4L1200 296.2L1240 300L1280 303.8V440H0Z"/>
-<path class="soft2" d="M0 388.3L40 386.5L80 385L120 383.7L160 382.8L200 382.2L240 382L280 382.2L320 382.8L360 383.7L400 385L440 386.5L480 388.3L520 390.4L560 392.6L600 394.8L640 397.2L680 399.4L720 401.6L760 403.7L800 405.5L840 407L880 408.3L920 409.2L960 409.8L1000 410L1040 409.8L1080 409.2L1120 408.3L1160 407L1200 405.5L1240 403.7L1280 401.6V440H0Z"/>
-<path class="track" d="M80 332.1L100 330.2L120 328.3L140 326.4L160 324.5L180 322.7L200 320.9L220 319.1L240 317.4L260 315.7L280 314.1L300 312.5L320 311L340 309.6L360 308.2L380 306.9L400 305.7L420 304.5L440 303.5L460 302.5L480 301.6L500 300.8L520 300.1L540 299.5L560 299L580 298.6L600 298.3L620 298.1L640 298L660 298L680 298.1L700 298.3L720 298.6L740 299L760 299.5L780 300.1L800 300.8L820 301.6L840 302.5L860 303.5L880 304.5L900 305.7L920 306.9L940 308.2L960 309.6L980 311L1000 312.5L1020 314.1L1040 315.7L1060 317.4L1080 319.1L1100 320.9L1120 322.7"/>
-<circle class="stop" cx="140" cy="326.4" r="7"/>
-<circle class="stop" cx="232" cy="318.1" r="7"/>
-<circle class="stop" cx="324" cy="310.7" r="7"/>
-<circle class="stop" cx="416" cy="304.8" r="7"/>
-<circle class="stop" cx="508" cy="300.5" r="7"/>
-<circle class="stop" cx="692" cy="298.2" r="7"/>
-<circle class="stop" cx="784" cy="300.3" r="7"/>
-<circle class="stop" cx="876" cy="304.3" r="7"/>
-<circle class="stop" cx="968" cy="310.1" r="7"/>
-<circle class="stop" cx="1060" cy="317.4" r="7"/>
-<rect class="done" x="1118" y="257.5" width="64" height="64" rx="19.2"/><path class="doneL" d="M1135.9 290.1L1146.8 301L1165.4 279.2"/>
-<path class="spark" d="M772 98Q776.5 107.5 786 112Q776.5 116.5 772 126Q767.5 116.5 758 112Q767.5 107.5 772 98Z"/>
-<path class="spark2" d="M842 163Q844.2 167.8 849 170Q844.2 172.2 842 177Q839.8 172.2 835 170Q839.8 167.8 842 163Z"/>
-<path class="spark2" d="M352 120Q354.6 125.4 360 128Q354.6 130.6 352 136Q349.4 130.6 344 128Q349.4 125.4 352 120Z"/>
-<path class="trackD" d="M420 290.8Q456 180.3 504 232.3"/>
-<ellipse class="shadow" cx="600" cy="301" rx="81.6" ry="13.9"/>
-<g transform="translate(600 292.6) rotate(4) scale(1.9)">
-<path class="stalk" d="M9.5 -69Q9.2 -79 9.2 -87.7"/>
-<circle class="tip" cx="9.2" cy="-87.7" r="4.6"/>
-<circle class="tipL" cx="7.7" cy="-89.2" r="1.3"/>
+<rect class="card" width="1280" height="560"/>
+<rect class="soft" x="84" y="74" width="176" height="42" rx="21"/>
+<rect class="soft" x="128" y="50" width="86" height="44" rx="22"/>
+<rect class="soft" x="1124" y="134" width="118" height="34" rx="17"/>
+<rect class="soft" x="1156" y="116" width="58" height="34" rx="17"/>
+<path class="soft" d="M0 451.5L40 451.2L80 450.7L120 449.9L160 448.9L200 447.3L240 445.2L280 442.5L320 439.1L360 435L400 430.1L440 424.7L480 419L520 413.2L560 407.7L600 402.9L640 399.2L680 396.8L720 396L760 396.8L800 399.2L840 402.9L880 407.7L920 413.2L960 419L1000 424.7L1040 430.1L1080 435L1120 439.1L1160 442.5L1200 445.2L1240 447.3L1280 448.9V560H0Z"/>
+<path class="soft2" d="M0 495.4L20 494.3L40 493.1L60 491.9L80 490.7L100 489.4L120 488.3L140 487.2L160 486.2L180 485.4L200 484.7L220 484.3L240 484L260 484L280 484.3L300 484.7L320 485.4L340 486.2L360 487.2L380 488.3L400 489.4L420 490.7L440 491.9L460 493.1L480 494.3L500 495.4L520 496.4L540 497.3L560 498.1L580 498.8L600 499.4L620 499.9L640 500.3L660 500.7L680 500.9L700 501L720 501L740 500.8L760 500.6L780 500.1L800 499.4L820 498.5L840 497.3L860 495.8L880 493.9L900 491.6L920 489L940 486.1L960 483L980 479.8L1000 476.6L1020 473.5L1040 470.8L1060 468.6L1080 467L1100 466.1L1120 466.1L1140 466.8L1160 468.2L1180 470.3L1200 473L1220 475.9L1240 479.1L1260 482.4L1280 485.5V560H0Z"/>
+<path class="edge" d="M740 318L586 254"/>
+<path class="edge" d="M740 318L598 400"/>
+<path class="edge" d="M740 318L742 190"/>
+<path class="edge" d="M740 318L892 250"/>
+<path class="edge" d="M740 318L900 398"/>
+<path class="edge" d="M892 250L1008 324"/>
+<g class="fb ping0"><g transform="translate(740 318)"><rect class="shadow" x="-46" y="-30" width="92" height="70" rx="20"/><rect class="pill" x="-46" y="-35" width="92" height="70" rx="20"/><rect class="gN" x="-20" y="-14" width="40" height="28" rx="5"/><path class="gN" d="M-20 -4H20M-20 5H20M-6 -4V14"/></g></g>
+<g class="fb ping1"><g transform="translate(586 254)"><rect class="shadow" x="-29" y="-24" width="58" height="58" rx="17"/><rect class="pill" x="-29" y="-29" width="58" height="58" rx="17"/><path class="gR" d="M7.5 -7.5C5.5 -10.5 -7.5 -11 -7.5 -4.5C-7.5 1.5 7.5 -1.5 7.5 5C7.5 11 -5 11 -8 7.5M0 -14V14"/></g></g>
+<g class="fb ping2"><g transform="translate(598 400)"><rect class="shadow" x="-29" y="-24" width="58" height="58" rx="17"/><rect class="pill" x="-29" y="-29" width="58" height="58" rx="17"/><path class="gC" d="M8 -10L-8 10"/><circle class="gC" cx="-6" cy="-7" r="3.6"/><circle class="gC" cx="6" cy="7" r="3.6"/></g></g>
+<g class="fb ping3"><g transform="translate(742 190)"><rect class="shadow" x="-29" y="-24" width="58" height="58" rx="17"/><rect class="pill" x="-29" y="-29" width="58" height="58" rx="17"/><circle class="gC" r="11"/><path class="gC" d="M0 -6V0L5 3"/></g></g>
+<g class="fb ping4"><g transform="translate(892 250)"><rect class="shadow" x="-29" y="-24" width="58" height="58" rx="17"/><rect class="pill" x="-29" y="-29" width="58" height="58" rx="17"/><path class="gC" d="M-8 12V-12M-8 -11H8L4 -5L8 1H-8"/></g></g>
+<g class="fb ping5"><g transform="translate(900 398)"><rect class="shadow" x="-29" y="-24" width="58" height="58" rx="17"/><rect class="pill" x="-29" y="-29" width="58" height="58" rx="17"/><g transform="rotate(-45)"><rect class="gC" x="-13" y="-5" width="15" height="10" rx="5"/><rect class="gC" x="-2" y="-5" width="15" height="10" rx="5"/></g></g></g>
+<g class="fb ping6"><g transform="translate(1008 324)"><rect class="shadow" x="-29" y="-24" width="58" height="58" rx="17"/><rect class="pill" x="-29" y="-29" width="58" height="58" rx="17"/><circle class="gR" cx="0" cy="-6" r="5"/><path class="gR" d="M-10 12C-10 3 10 3 10 12"/></g></g>
+<rect class="pad" x="1059" y="363" width="106" height="106" rx="32"/>
+<path class="rail" d="M388 352C500 46 1040 22 1112 356"/>
+<path class="prog grow" pathLength="1000" d="M388 352C500 46 1040 22 1112 356"/>
+<circle class="stop" cx="416.7" cy="293.2" r="7"/>
+<circle class="stop" cx="461.9" cy="236" r="7"/>
+<circle class="stop" cx="517.9" cy="189.5" r="7"/>
+<circle class="stop" cx="581.6" cy="154.1" r="7"/>
+<circle class="stop" cx="650.4" cy="129.9" r="7"/>
+<circle class="stop" cx="722.3" cy="116.6" r="7"/>
+<circle class="stop" cx="795.2" cy="114.5" r="7"/>
+<circle class="stop" cx="867.4" cy="124.1" r="7"/>
+<circle class="stop" cx="936.8" cy="146.3" r="7"/>
+<circle class="stop" cx="1000.1" cy="182.3" r="7"/>
+<circle class="stop" cx="1053.3" cy="232.4" r="7"/>
+<circle class="stop" cx="1091.8" cy="294.2" r="7"/>
+<g class="fb lit0"><circle class="done" cx="416.7" cy="293.2" r="10.5"/><circle class="card" cx="416.7" cy="293.2" r="4"/></g>
+<g class="fb lit1"><circle class="done" cx="461.9" cy="236" r="10.5"/><circle class="card" cx="461.9" cy="236" r="4"/></g>
+<g class="fb lit2"><circle class="done" cx="517.9" cy="189.5" r="10.5"/><circle class="card" cx="517.9" cy="189.5" r="4"/></g>
+<g class="fb lit3"><circle class="proof" cx="581.6" cy="154.1" r="10.5"/><circle class="card" cx="581.6" cy="154.1" r="4"/></g>
+<g class="fb lit4"><circle class="done" cx="650.4" cy="129.9" r="10.5"/><circle class="card" cx="650.4" cy="129.9" r="4"/></g>
+<g class="fb lit5"><circle class="done" cx="722.3" cy="116.6" r="10.5"/><circle class="card" cx="722.3" cy="116.6" r="4"/></g>
+<g class="fb lit6"><circle class="done" cx="795.2" cy="114.5" r="10.5"/><circle class="card" cx="795.2" cy="114.5" r="4"/></g>
+<g class="fb lit7"><circle class="done" cx="867.4" cy="124.1" r="10.5"/><circle class="card" cx="867.4" cy="124.1" r="4"/></g>
+<g class="fb lit8"><circle class="done" cx="936.8" cy="146.3" r="10.5"/><circle class="card" cx="936.8" cy="146.3" r="4"/></g>
+<g class="fb lit9"><circle class="done" cx="1000.1" cy="182.3" r="10.5"/><circle class="card" cx="1000.1" cy="182.3" r="4"/></g>
+<g class="fb lit10"><circle class="done" cx="1053.3" cy="232.4" r="10.5"/><circle class="card" cx="1053.3" cy="232.4" r="4"/></g>
+<g class="fb lit11"><circle class="done" cx="1091.8" cy="294.2" r="10.5"/><circle class="card" cx="1091.8" cy="294.2" r="4"/></g>
+<g class="fly"><g><rect class="shadow" x="-33" y="-21" width="72" height="52" rx="10"/><rect class="paper" x="-36" y="-26" width="72" height="52" rx="10"/><rect class="tag" x="-25" y="-15" width="21" height="9" rx="4.5"/><rect class="paperL" x="-25" y="1" width="48" height="5.5" rx="2.75"/><rect class="paperL" x="-25" y="12" width="34" height="5.5" rx="2.75"/></g></g>
+<g class="fb pop"><rect class="done" x="1066" y="370" width="92" height="92" rx="28"/><path class="doneL ck" style="stroke-width:8.5" pathLength="100" d="M1091.8 416.9L1107.4 432.6L1134.1 401.3"/></g>
+<g class="fb sp0"><path class="spark" d="M1190 334Q1195.1 344.9 1206 350Q1195.1 355.1 1190 366Q1184.9 355.1 1174 350Q1184.9 344.9 1190 334Z"/></g>
+<g class="fb sp1"><path class="spark2" d="M1046 327Q1048.9 333.1 1055 336Q1048.9 338.9 1046 345Q1043.1 338.9 1037 336Q1043.1 333.1 1046 327Z"/></g>
+<g class="fb sp2"><path class="spark2" d="M1196 444Q1198.6 449.4 1204 452Q1198.6 454.6 1196 460Q1193.4 454.6 1188 452Q1193.4 449.4 1196 444Z"/></g>
+<ellipse class="shadow fb shd" cx="250" cy="486.9" rx="92.4" ry="15.8"/>
+<g class="pb">
+<g class="pbN"><g transform="translate(250 484) rotate(-3) scale(2.1)">
+<path class="stalk" d="M9.5 -69Q9 -79 8.3 -87.6"/>
+<circle class="tip" cx="8.3" cy="-87.6" r="4.6"/>
+<circle class="tipL" cx="6.8" cy="-89.1" r="1.3"/>
 <use href="#pb-body" class="body"/>
 <use href="#pb-body" class="shade" mask="url(#pb-m)"/>
 <path class="shine" d="M-37 -45Q-35 -58 -24 -64"/>
-<ellipse class="eye" cx="-5.1" cy="-44" rx="3.6" ry="4.4"/>
-<ellipse class="eye" cx="16.9" cy="-44" rx="3.6" ry="4.4"/>
-<path class="line" d="M10.3 -34.3A5.8 5.8 0 0 1 1.4 -34.3"/>
-<ellipse class="hand" cx="-50.2" cy="-27.7" rx="7.4" ry="6.2" transform="rotate(-15.8 -50.2 -27.7)"/>
-<g transform="translate(48.6 -48.9)"><g transform="rotate(-8) translate(-6 -38)"><rect class="paper" width="64" height="46" rx="8"/><rect class="tag" x="9" y="9" width="18" height="8" rx="4"/><rect class="paperL" x="9" y="22" width="44" height="5" rx="2.5"/><rect class="paperL" x="9" y="32" width="34" height="5" rx="2.5"/></g></g>
+<g class="eyeN">
+<ellipse class="eye" cx="-2" cy="-47" rx="3.6" ry="4.4"/>
+<ellipse class="eye" cx="20" cy="-47" rx="3.6" ry="4.4"/>
+<path class="line" d="M13.5 -37.3A5.8 5.8 0 0 1 4.6 -37.3"/>
+</g>
+<ellipse class="hand" cx="-50.8" cy="-28.8" rx="7.4" ry="6.2" transform="rotate(-12.9 -50.8 -28.8)"/>
+<ellipse class="hand" cx="46.4" cy="-50.4" rx="7.4" ry="6.2" transform="rotate(-34.4 46.4 -50.4)"/>
+</g></g>
+<g class="pbH"><g transform="translate(250 484) rotate(-3) scale(2.1)">
+<path class="stalk" d="M9.5 -69Q11.2 -78.9 16.5 -86.3"/>
+<circle class="tip" cx="16.5" cy="-86.3" r="4.6"/>
+<circle class="tipL" cx="15" cy="-87.8" r="1.3"/>
+<use href="#pb-body" class="body"/>
+<use href="#pb-body" class="shade" mask="url(#pb-m)"/>
+<path class="shine" d="M-37 -45Q-35 -58 -24 -64"/>
+<path class="line" d="M-7.8 -44.9A4 4 0 0 1 -0.2 -44.9"/>
+<path class="line" d="M14.2 -44.9A4 4 0 0 1 21.8 -44.9"/>
+<path class="line" d="M13.4 -36.2A7.4 7.4 0 0 1 0.6 -36.2"/>
+<ellipse class="hand" cx="-48.6" cy="-48.9" rx="7.4" ry="6.2" transform="rotate(30.1 -48.6 -48.9)"/>
 <ellipse class="hand" cx="48.6" cy="-48.9" rx="7.4" ry="6.2" transform="rotate(-30.1 48.6 -48.9)"/>
+</g></g>
 </g>
 </g>
 </svg>
