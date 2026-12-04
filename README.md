@@ -1,21 +1,38 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.svg">
-    <img src="docs/assets/hero-light.svg" alt="A small yellow robot carries a GitHub issue along a track toward a check mark." width="100%">
+    <img src="docs/assets/hero-light.svg" alt="A small yellow robot sends a GitHub issue along a rail of twelve stops, over a small ontology graph. Each stop lights up as the issue passes, and the issue lands as a check mark." width="100%">
   </picture>
 </p>
 
 <h1 align="center">ontofactory</h1>
 
-<p align="center"><b>From GitHub issue to deployed change, with checks sized to the risk.</b></p>
+<h3 align="center">Ship at agent speed. Keep the receipts.</h3>
+
+<p align="center">
+  A software factory for enterprise apps. Hand it a GitHub issue, and it takes the issue from intake to a merged pull request, then deploys and smoke-tests it with your commands. Claude Code agents on Microsoft Foundry write the plan, the code and the fixes. The router picks a lane from the issue text: tests for an ordinary change, an executable spec for money and permissions logic, or a person's decision first.
+</p>
+
+<p align="center">
+  <a href="https://github.com/shyamsridhar123/ontofactory/actions/workflows/ci.yml"><img src="https://github.com/shyamsridhar123/ontofactory/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
+</p>
+
+<p align="center">
+  <code>12 stages</code> <code>3 lanes</code> <code>Frappe, Django, SQL</code> <code>hash-chained log</code> <code>no required Python deps</code>
+</p>
+
+<p align="center">
+  <b>New:</b>
+  <a href="#one-ontology-for-frappe-django-and-sql">Django and SQL adapters</a> &middot;
+  <a href="#auto-ontology-certified-by-a-person">Auto Ontology harvests</a> &middot;
+  <a href="#standard-rdf-out">RDF, OWL and SHACL export</a>
+</p>
 
 <p align="center">
   <a href="docs/getting-started.md">Getting started</a> &middot;
   <a href="docs/how-it-works.md">How it works</a> &middot;
   <a href="docs/commands.md">Commands</a>
 </p>
-
-ontofactory takes a GitHub issue through twelve stages, from intake to a merged, deployed and smoke-tested change. Claude Code agents on Microsoft Foundry write the plan, the code and the fixes. Each issue gets a lane, and the lane sets how much proof its change needs: tests, a formal spec, or a person's decision.
 
 ## How it works
 
@@ -53,10 +70,6 @@ A test-lane item can still move to the proof lane. A test-lane agent can send it
 
 Microsoft Decision-1.1 answers three questions about each issue: its work type, its lane, and whether it touches money or access. It reads the issue's title, body and labels, and no code. A keyword rule sets the floor, so by default the router can raise a lane but not lower it.
 
-### Two maps brief the agents and feed the checks
-
-ontofactory builds an AST code graph of the app with graphify, or with Python's `ast` module. It also builds an ontology of the app: its entities, fields and roles, its lifecycle events, and the requirements and contracts in its specs. The ontology names no framework. An adapter reads one framework's declarations into it. The Frappe adapter reads DocTypes, custom fields and `hooks.py`. The Django adapter reads models, signals, transitions, URL names and role maps with Python's `ast` module, without Django installed. The SQL adapter reads a committed catalog snapshot of a database: its tables, columns, keys, triggers and grants. Each field gets a semantic type, such as money, and personal data gets a category from NVIDIA Auto Ontology's PII rules. Terms, descriptions and joins that Auto Ontology infers from a database reach the ontology only when a person certifies them, or when a measured join passes a value test. `ontology export` writes the ontology as N-Triples, the schema as OWL and the SHACL shapes, with the standard library. The optional `semantica` extra adds Turtle, JSON-LD and `ontology shacl`, which checks the ontology with Semantica and pySHACL. Every agent gets a brief from the ontology. The agents that plan, implement and fix, and the over-promise reviewer, also get an impact list from both maps. The seven `ontofactory check` rules read the maps and the diff at the end of verify. By default they only log what they find.
-
 ### Proof-Driven Development for risky changes
 
 The proof lane follows Proof-Driven Development as GitHub Next and Microsoft Research describe it for PDD Kit. Agents write decision cards and an executable spec, `specs/<item-id>/contracts.py`, before any code exists. Verify checks each clause, runs a mutation check on each `ensures` clause, and runs the trusted-boundary tests. The pull request carries a receipt that labels each requirement proved, checked, trusted, uncovered or refuted.
@@ -64,6 +77,32 @@ The proof lane follows Proof-Driven Development as GitHub Next and Microsoft Res
 ### A log you can replay
 
 The runner appends a line to `factory-runs/attempts.jsonl` for each stage attempt, route decision, agent call, human action, push and CI round. Each line holds the sha256 of the line before it, and the runner posts each line's sha256 to GitHub as a commit status. `ontofactory replay` recomputes the decision lines from the log and git objects, without calling GitHub or Decision-1.1. It prints `match` or `MISMATCH` for each line.
+
+## The ontology
+
+ontofactory builds two maps of an app. The first is an AST code graph, from graphify or from Python's `ast` module. The second is an ontology: the app's entities, fields and roles, its lifecycle events, and the requirements and contracts in its specs. Every agent gets a brief from the ontology. The agents that plan, implement and fix, and the over-promise reviewer, also get an impact list from both maps. The seven `ontofactory check` rules read the maps and the diff at the end of verify. By default they only log what they find.
+
+### One ontology for Frappe, Django and SQL
+
+The ontology names no framework. An adapter reads one framework's declarations into it.
+
+| Adapter | What it reads |
+| --- | --- |
+| Frappe | DocTypes, custom fields, controllers and `hooks.py` |
+| Django | Models, signals, `save`, `delete` and `clean` overrides, `django_fsm` transitions, URL names and role maps |
+| SQL | A catalog snapshot from `catalog dump`: tables, views, columns, keys, triggers and grants |
+
+An adapter reads files only. It never imports or runs the app's code, and it opens no database connection. The Django adapter reads Python with the `ast` module, so you do not install Django. Each field gets one of 13 semantic types, such as money, status or reference. NVIDIA Auto Ontology's PII rules give personal data one of 14 categories. These rules run in every build, and they read names only, never values.
+
+### Auto Ontology, certified by a person
+
+NVIDIA Auto Ontology proposes business terms, descriptions and joins for a database. [tools/autoontology](tools/autoontology/README.md) runs it in Docker, on a network with no route out. The one way out is a gateway that forwards only to two model deployments on one Azure resource. The gateway logs token counts and the sha256 of each body, never the body.
+
+A term or a description goes into the ontology only after a person certifies it with `infer certify`. A join also goes in when a measured value test passes. A person's decision lapses when a later harvest changes the fact. The ontology build itself never calls a model. The harvest reads SQLite databases only. Auto Ontology sends up to 5 sample values per column to the model, so run a harvest only on fictitious or masked data.
+
+### Standard RDF out
+
+`ontology export` writes the ontology graph as N-Triples, and its OWL schema and SHACL shapes as Turtle, with the standard library. The optional `semantica` extra adds the graph as Turtle and JSON-LD. It also adds `ontology shacl`, which checks the ontology against the shapes with Semantica and pySHACL. To install the extra, run `uv sync --extra semantica`.
 
 ## Quickstart
 
@@ -124,6 +163,7 @@ ontofactory is at version 0.2.0. Its test bed is [larkspur-erp](https://github.c
 | [How it works](docs/how-it-works.md) | Follow an issue through the stages, the routing policy, the lanes, verify and the factory log |
 | [Configuration](docs/configuration.md) | Set up `.ontofactory/config.toml`, the adapters, the rule modes and the environment variables |
 | [Commands](docs/commands.md) | Look up each command's options, with an example |
+| [Auto Ontology harvest](tools/autoontology/README.md) | Run NVIDIA Auto Ontology on a database, then review what it found |
 | [Design](docs/DESIGN.md) | Change ontofactory itself: package layout, ontology schema, router, PDD engine, factory log and replay |
 
 ## Notice

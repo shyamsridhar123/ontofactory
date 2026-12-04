@@ -19,7 +19,7 @@ ontofactory needs Python 3.11 or later and [uv](https://docs.astral.sh/uv/). The
    uv sync
    ```
 
-3. Check that the command runs. It lists the eleven commands.
+3. Check that the command runs. It lists the thirteen commands.
 
    ```bash
    uv run ontofactory --help
