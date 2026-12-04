@@ -89,7 +89,7 @@ With `trusted_command` set, verify refuses a run at the base until `reset_comman
 
 The ontology names no framework. An adapter reads one framework's declarations into it: entities, fields, roles, events and entry points. Each adapter owns some `[ontology]` keys, and setting one of them turns that adapter on. The Larkspur config sets `doctype_sources`, so it uses the Frappe adapter with no `adapters` key.
 
-The adapter also gives the words that agents read. With the Frappe adapter, the brief says DocTypes, the impact text names `DocType:` ids, and a check finding says submittable, `no_copy` and `allow_on_submit`. With the Django adapter, the brief says Models and the impact text names `Model:` ids. With no adapter, the text uses neutral words such as Entities and lockable.
+The adapter also gives the words that agents read. With the Frappe adapter, the brief says DocTypes, the impact text names `DocType:` ids, and a check finding says submittable, `no_copy` and `allow_on_submit`. With the Django adapter, the brief says Models and the impact text names `Model:` ids. With no adapter, or with the SQL adapter alone, the text uses neutral words such as Entities and lockable.
 
 | Adapter | Keys it owns | Reads |
 | --- | --- | --- |

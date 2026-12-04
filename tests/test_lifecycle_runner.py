@@ -2846,8 +2846,8 @@ def test_every_word_placeholder_in_the_prompts_has_a_neutral_and_a_frappe_text()
     assert {"entities_word", "entity_word", "metadata_files", "framework_imports", "framework", "framework_names",
             "guard_forms", "glue_forms", "boundaries", "boundary_kinds", "test_site", "copy_rule",
             "worked_example"} == words
-    for adapter in adapters.available().values():
-        assert words <= set(adapter.words), adapter.name
+    for adapter in adapters.available().values():  # an adapter with no words, such as sql, takes the neutral ones
+        assert not adapter.words or words <= set(adapter.words), adapter.name
     for name in sorted(p.stem for p in PROMPTS_DIR.glob("*.md")):
         prompt, _ = render_template(name, dict(NEUTRAL_WORDS))
         assert not any("{" + w + "}" in prompt for w in words), name
