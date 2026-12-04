@@ -1,6 +1,7 @@
 """Claude Code adapter (scratch/engine-claude-design.md, revision 4): the argv and child environment every recorded
 probe call ran with, the checks that start nothing, and parse_stream on recorded streams. Expected readings are the
-frozen mission gate's own reading of the same bytes (scratch/gate-v2-evidence/harness.py --read)."""
+frozen mission gate's own reading of the same bytes (scratch/gate-v2-evidence/harness.py --read). The R1, R2 and A1
+streams differ from those bytes only in the init line's cwd, which parse_stream does not read."""
 
 import contextlib
 import hashlib
@@ -495,7 +496,8 @@ def test_a_descendant_holding_stdout_open_does_not_hold_up_a_finished_call(child
 def test_parse_stream_reads_version_model_tokens_cost_and_route():
     """R1's stdout as the gate reads it: CLI 2.1.295, model claude-opus-5, 4/9071/876/88 tokens, 0.0122305 USD, and
     credential source none, provider foundry, cost basis list."""
-    assert hashlib.sha256(OK).hexdigest() == "aca4d993207b771607df973b03bd2ab9a65ceaa3b17fdeae817f86f74df037c1"
+    # R1 as recorded, except the init line's cwd is now C:\work\clone; the recorded bytes hashed to aca4d993207b...
+    assert hashlib.sha256(OK).hexdigest() == "bd0afafc4d1d17143df3941fa06648f5b440fc4fd94bffd7e0964346b8decfe1"
     result = parse_stream(OK, 0, "")
     assert (result.cli, result.model, result.usage, result.cost_usd) == ("2.1.295", MODEL, R1_TOKENS, 0.0122305)
     assert result.route == ("none", ("foundry",), ("list",))
@@ -511,7 +513,8 @@ def test_parse_stream_skips_synthetic_and_names_every_other_model():
     assert result.usage == {"input": 14, "cache_read": 9071, "cache_write": 1076, "output": 118}
     assert result.cost_usd == 0.0125805 and counted(result)
     unreachable = fixture("unreachable")  # R2: only Claude Code's own <synthetic> message
-    assert hashlib.sha256(unreachable).hexdigest() == "182cb0386503db9f71430487874230d043f9c00e007045c6b457b35d5120b5b3"
+    # R2 as recorded, except the init line's cwd is now C:\work\clone; the recorded bytes hashed to 182cb0386503...
+    assert hashlib.sha256(unreachable).hexdigest() == "6a92e6852fef4f75b1238b67880afa22dcca0cb947480c600199261837328e58"
     assert parse_stream(unreachable, 1, "").model is None
 
 
@@ -552,7 +555,8 @@ def test_parse_stream_splits_on_lf_only():
 
 def test_parse_stream_reads_a_token_failure_as_a_failed_call():
     data = fixture("token_failure")  # A1: az could not sign in, no request reached Foundry
-    assert hashlib.sha256(data).hexdigest() == "c6892839d7b0ad41f748008106a82d95cdaf073a9ecc74af31faae84316e9576"
+    # A1 as recorded, except the init line's cwd is now C:\work\clone; the recorded bytes hashed to c6892839d7b0...
+    assert hashlib.sha256(data).hexdigest() == "e27114dbfed7aab3aa45a7e541ff586bc9c2a1329c58ef04b39717e2e50f826e"
     result = parse_stream(data, 1, "")
     assert (result.cli, result.model, result.usage, result.cost_usd, result.ok) == ("2.1.295", None, {}, None, False)
     assert "terminal_reason api_error" in result.error and "az login" in result.error and not counted(result)
