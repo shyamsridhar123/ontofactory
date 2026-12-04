@@ -195,6 +195,8 @@ Every agent prompt gets the brief. A prompt with no slot for it, such as `fix.md
 
 `ontology/inferred.py` keeps the facts that NVIDIA Auto Ontology infers from a database. A harvest, an operator step outside the package, runs Auto Ontology. The build never calls a harvest or a model. It reads only the files that a harvest commits under `.ontofactory/inferred/`.
 
+The harvest is `tools/autoontology/harvest.py`, outside the package. It runs Auto Ontology at d5217e0 in Docker, on a network with no route out. A stdlib gateway is the one path out. It forwards only to one Azure resource's `gpt-4.1` and `text-embedding-3-small` deployments, and it logs each call's token usage and no body. Before any model call, the harvest checks that the Auto Ontology container is on the internal network alone and cannot reach integrate.api.nvidia.com, pypi.org or Docker Desktop's proxy. It then writes the export, the join evidence and the gateway log, and runs `infer normalize`. [tools/autoontology/README.md](../tools/autoontology/README.md) gives the steps and the data rules.
+
 `ontofactory infer normalize` maps Auto Ontology's table and column names to entity and field ids through the catalog snapshot. It writes `autoontology.json` with one fact per line, sorted by key. A key is `<kind>|<target id>|<normalized value>`, so a key survives a harvest in which Auto Ontology's own ids change. The snapshot holds four kinds of fact:
 
 | Kind | From | Status in the snapshot | Reaches the graph |

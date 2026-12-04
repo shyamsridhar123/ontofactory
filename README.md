@@ -101,7 +101,7 @@ Command | What it does
 `index` | Builds the code graph of `[ontology] graph_paths`
 `ontology build` | Builds the ontology; `ontology stats` and `ontology validate` read the saved file; `ontology migrate` writes a saved version 1 ontology as version 2; `ontology export` writes it as RDF; `ontology shacl` checks it with SHACL
 `catalog dump` | Writes a database's tables, columns, keys, triggers and grants to a catalog snapshot, which the SQL adapter reads
-`infer normalize` | Writes the snapshot of an Auto Ontology harvest; `infer certify` and `infer reject` record a person's decision on one fact
+`infer normalize` | Writes the snapshot of an Auto Ontology harvest, which [tools/autoontology](tools/autoontology/README.md) runs; `infer certify` and `infer reject` record a person's decision on one fact
 `brief` | Prints the ontology brief that an agent prompt gets for a text
 `route` | Routes an issue text as the factory would, from the text alone
 `plan` | Runs intake, route and plan for an item, then prints its spec landscape and decision cards
