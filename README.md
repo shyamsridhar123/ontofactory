@@ -10,11 +10,18 @@
 <h3 align="center">Ship at agent speed. Keep the receipts.</h3>
 
 <p align="center">
-  A software factory for enterprise apps. Hand it a GitHub issue, and it takes the issue from intake to a merged pull request, then deploys and smoke-tests it with your commands. Claude Code agents write the plan, the code and the fixes, with Claude models deployed in Microsoft Foundry. The router picks a lane from the issue text: tests for an ordinary change, an executable spec for money and permissions logic, or a person's decision first.
+  A software factory for enterprise apps. Hand it a GitHub issue, and it takes the issue from intake to a merged pull request, then deploys and smoke-tests it with your commands. Claude Code agents write the plan, the code and the fixes, with Claude models deployed in Microsoft Foundry. The router picks a lane from the issue text: tests for an ordinary change, an executable spec for finance and policy logic, or a human decision first.
 </p>
 
 <p align="center">
-  <a href="https://github.com/shyamsridhar123/ontofactory/actions/workflows/ci.yml"><img src="https://github.com/shyamsridhar123/ontofactory/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
+  <a href="#one-ontology-for-frappe-django-and-sql"><img src="https://img.shields.io/badge/Django-2E5DAA" alt="Django"></a>
+  <a href="#the-ontology"><img src="https://img.shields.io/badge/Ontology-2E5DAA" alt="Ontology"></a>
+  <a href="#standard-rdf-out"><img src="https://img.shields.io/badge/RDF-2E5DAA" alt="RDF"></a>
+  <a href="#standard-rdf-out"><img src="https://img.shields.io/badge/OWL-2E5DAA" alt="OWL"></a>
+  <a href="#standard-rdf-out"><img src="https://img.shields.io/badge/SHACL-2E5DAA" alt="SHACL"></a>
+  <a href="#one-ontology-for-frappe-django-and-sql"><img src="https://img.shields.io/badge/SQL-2E5DAA" alt="SQL"></a>
+  <a href="#routing-reads-the-issue-text"><img src="https://img.shields.io/badge/Microsoft--Decision--1.1-2E5DAA" alt="Microsoft-Decision-1.1"></a>
+  <a href="docs/how-it-works.md#the-engine"><img src="https://img.shields.io/badge/Microsoft_Foundry-2E5DAA" alt="Microsoft Foundry"></a>
 </p>
 
 <p align="center">
