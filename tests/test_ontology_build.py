@@ -404,7 +404,7 @@ def test_missing_sources_and_broken_files_are_warnings_not_crashes(tmp_path):
     assert warnings[0] == f"doctype source {(tmp_path / 'no_such_dir').as_posix()} does not exist"
     assert warnings[1].startswith("broken_app/fixtures/custom_field.json: unreadable custom_field fixture")
     assert warnings[2].startswith("broken_app/hooks.py: cannot parse")
-    assert warnings[3] == f"specs dir {(tmp_path / 'specs').as_posix()} does not exist"
+    assert warnings[3] == "specs dir specs does not exist"  # no path: copies of a repo build the same bytes
     assert onto.stats()["nodes"] == 0
 
 

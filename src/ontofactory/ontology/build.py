@@ -459,8 +459,8 @@ class Emit:
 
     # ---------------------------------------------------------------- specs (proposed until evidence)
     def specs(self, specs_dir: Path) -> None:
-        if not specs_dir.is_dir():
-            self.warn(f"specs dir {specs_dir.as_posix()} does not exist")
+        if not specs_dir.is_dir():  # named from its parent, as spec refs are, so copies of a repo build the same bytes
+            self.warn(f"specs dir {specs_dir.name} does not exist")
             return
         for item_dir in sorted(p for p in specs_dir.iterdir() if p.is_dir()):
             reqs = self.requirements(item_dir, specs_dir.parent)
