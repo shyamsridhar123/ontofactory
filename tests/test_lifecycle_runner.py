@@ -29,7 +29,7 @@ from ontofactory.lifecycle.runner import (
 ENGINE_FIXTURES = Path(__file__).parent / "fixtures" / "engine"
 STREAM = (ENGINE_FIXTURES / "claude_stream_ok.jsonl").read_bytes()  # R1, a real Claude Code call on Foundry
 R1_TOKENS = {"input": 4, "cache_read": 9071, "cache_write": 876, "output": 88}
-RESOURCE, TENANT = "aihubeastus26267492086", "16b3c013-d300-468d-ac64-7eda0820b6d3"
+RESOURCE, TENANT = "example-foundry", "abcdef00-0000-4000-8000-000000000001"
 DEFAULT_COMMIT = runner_mod._default_commit  # before the autouse fixture below replaces it
 COMMIT = "0123456789abcdef0123456789abcdef01234567"  # the ontofactory commit the log lines name
 ISSUE = "https://github.com/o/r/issues/1"

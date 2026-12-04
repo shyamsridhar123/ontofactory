@@ -22,7 +22,7 @@ from ontofactory.lifecycle.metrics import counted
 from ontofactory.lifecycle.runner import CHECK_REVIEW_TOOLS, CODE_TOOLS, PLAN_TOOLS, REVIEW_TOOLS
 
 FIXTURES = Path(__file__).parent / "fixtures" / "engine"
-MODEL, RESOURCE, TENANT = "claude-opus-5", "aihubeastus26267492086", "16b3c013-d300-468d-ac64-7eda0820b6d3"
+MODEL, RESOURCE, TENANT = "claude-opus-5", "example-foundry", "abcdef00-0000-4000-8000-000000000001"
 OK = (FIXTURES / "claude_stream_ok.jsonl").read_bytes()  # R1, a real call on the Foundry deployment
 R1_TOKENS = {"input": 4, "cache_read": 9071, "cache_write": 876, "output": 88}
 SETTINGS = '{"permissions":{"blockReadsOutsideWorkingDirectories":true}}'
@@ -215,8 +215,8 @@ def test_a_credential_or_gateway_variable_refuses_to_start(ready, popen, monkeyp
     assert refused(proc, result) and name in result.error and "value-in-the-factory-shell" not in result.error
 
 
-@pytest.mark.parametrize("value", [None, "", "https://aihubeastus26267492086.services.ai.azure.com",
-                                   "aihubeastus26267492086.services.ai.azure.com", "a", "-aihub", "x" * 65])
+@pytest.mark.parametrize("value", [None, "", f"https://{RESOURCE}.services.ai.azure.com",
+                                   f"{RESOURCE}.services.ai.azure.com", "a", "-aihub", "x" * 65])
 def test_a_missing_or_malformed_foundry_resource_refuses_to_start(ready, popen, monkeypatch, value):
     if value is None:
         monkeypatch.delenv("ANTHROPIC_FOUNDRY_RESOURCE")
