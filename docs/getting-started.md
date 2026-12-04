@@ -165,7 +165,7 @@ LFS-1, a discount approval rule, went through the proof lane. Its spec is `specs
 
 ## Run the whole factory
 
-A full run needs the sandbox site, the pinned Claude Code build, a Decision-1.1 deployment, and sign-in to Azure and GitHub. The agents run on Microsoft Foundry.
+A full run needs the sandbox site, the pinned Claude Code build, a Decision-1.1 deployment, and sign-in to Azure and GitHub. Claude Code runs on your machine and uses Claude models deployed in Microsoft Foundry.
 
 1. Start the sandbox. The first run builds the image, creates the site and sets up the firm.
 

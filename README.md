@@ -10,15 +10,11 @@
 <h3 align="center">Ship at agent speed. Keep the receipts.</h3>
 
 <p align="center">
-  A software factory for enterprise apps. Hand it a GitHub issue, and it takes the issue from intake to a merged pull request, then deploys and smoke-tests it with your commands. Claude Code agents on Microsoft Foundry write the plan, the code and the fixes. The router picks a lane from the issue text: tests for an ordinary change, an executable spec for money and permissions logic, or a person's decision first.
+  A software factory for enterprise apps. Hand it a GitHub issue, and it takes the issue from intake to a merged pull request, then deploys and smoke-tests it with your commands. Claude Code agents write the plan, the code and the fixes, with Claude models deployed in Microsoft Foundry. The router picks a lane from the issue text: tests for an ordinary change, an executable spec for money and permissions logic, or a person's decision first.
 </p>
 
 <p align="center">
   <a href="https://github.com/shyamsridhar123/ontofactory/actions/workflows/ci.yml"><img src="https://github.com/shyamsridhar123/ontofactory/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
-</p>
-
-<p align="center">
-  <code>12 stages</code> <code>3 lanes</code> <code>Frappe, Django, SQL</code> <code>hash-chained log</code> <code>no required Python deps</code>
 </p>
 
 <p align="center">
