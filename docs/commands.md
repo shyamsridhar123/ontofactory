@@ -44,6 +44,37 @@ ontofactory ontology export --format owl --out ontofactory.owl.ttl
 ontofactory ontology shacl --repo ../larkspur-erp
 ```
 
+## catalog
+
+`catalog dump --name N --dsn D` writes `.ontofactory/catalog/N.json`: the tables, views, columns, keys, triggers and grants of a database. The SQL adapter builds from this file. The dump runs SELECTs only, and the file holds no row, sample value or row count. It records the server version. `--tables` takes comma-separated globs over `<table>` or `<schema>.<table>`. The DSN has one of three forms:
+
+- `sqlite:<path>` reads the file through Python's `sqlite3`, opened read-only.
+- `docker-postgres:<container>/<db>?user=<role>` runs `psql` in the container through `docker exec`, in a read-only session.
+- `docker-mysql:<container>/<db>?user=<role>` runs `mariadb`, or else `mysql`, in the container the same way.
+
+A password comes from `ONTOFACTORY_DB_PASSWORD`. It reaches the container through docker's environment, never on a command line.
+
+```bash
+ontofactory catalog dump --repo ../shop --name shop --dsn sqlite:../shop/data/shop.sqlite
+ontofactory catalog dump --repo ../shop --name sales --dsn "docker-postgres:shop-db-1/shop?user=reader" --tables "sales.*"
+```
+
+## infer
+
+`infer` works on the facts that NVIDIA Auto Ontology inferred from a database (docs/DESIGN.md, "Auto Ontology's inferred facts").
+
+- `infer normalize --name N` reads the files a harvest wrote under `.ontofactory/inferred/` with the catalog `N.json`. It writes `.ontofactory/inferred/autoontology.json`, one fact per line. The same files always give the same bytes.
+- `infer certify KEY --by NAME [--note TEXT]` records that a person certified the fact KEY. A certified term, description, join or pii fact reaches the ontology.
+- `infer reject KEY --by NAME --reason TEXT` records that a person rejected it. The build lists a rejected fact in its drop report.
+
+Both decisions go to `.ontofactory/inferred/decisions.jsonl` with the sha256 of the fact's record. When `[approval] card_approvers` is set, NAME must be one of the names. A decision lapses when a new harvest changes its fact: the build warns `certification lapsed: KEY`, and the fact needs a new decision.
+
+```bash
+ontofactory infer normalize --repo ../shop --name shop
+ontofactory infer certify "term|Entity:ORD_HDR|Sales Order" --repo ../shop --by "Pat Lee"
+ontofactory infer reject "join|Field:ORD_HDR.APPR_BY|Field:EMP.EMP_ID" --repo ../shop --by "Pat Lee" --reason "too few approvers to tell"
+```
+
 ## brief
 
 `brief` prints the ontology brief an agent prompt gets for a text, at most `--max-tokens` (default 400, estimated as characters / 4). A link or an image tag in the text names no concept: an http or https URL, the target of a markdown link or image, or a whole HTML `<img>` tag.

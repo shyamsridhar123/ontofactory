@@ -59,10 +59,13 @@ crosshair = "../ontofactory/.tools/verify/Scripts/crosshair.exe"
 | | `money_fields` | empty | `"Entity.fieldname"` of fields R-MONEY treats as money besides fields of semtype money or percent |
 | | `framework_packages` | empty | Top-level packages that B1 and R-ACCESS count as the framework, besides the adapters' own |
 | | `access_calls` | empty | Dotted functions that check access; R-ACCESS flags a changed function that calls one |
+| | `inferred` | empty | Snapshots of Auto Ontology's facts that `infer normalize` writes; the build applies them with the decisions in `.ontofactory/inferred/decisions.jsonl` |
 | | `doctype_sources` | empty | Frappe adapter: folders with `*/doctype/<name>/<name>.json`, or single DocType files |
 | | `modules` | empty (all) | Frappe adapter: the Frappe modules to keep |
 | | `role_maps` | empty | Django adapter: `module:function` or `module:NAME` entries whose value is a dict literal of role to table names |
 | | `transition_decorators` | empty | Django adapter: dotted decorators that mark a state transition, besides `django_fsm.transition` |
+| | `catalogs` | empty | SQL adapter: catalog snapshots that `catalog dump` writes, such as `.ontofactory/catalog/shop.json` |
+| | `tables` | empty (all) | SQL adapter: globs over `<table>` or `<schema>.<table>`; only matching tables and views become entities |
 | `[router]` | `backend` | `auto` | `auto`, `md1`, `local` or `rule` |
 | | `act_threshold` | 0.70 | A choice question is decided at this top probability |
 | | `noul_yes`, `noul_no` | 0.80, 0.20 | A yes or no question is decided at or beyond these |
@@ -92,6 +95,7 @@ The adapter also gives the words that agents read. With the Frappe adapter, the 
 | --- | --- | --- |
 | `frappe` | `doctype_sources`, `modules` | DocType JSON, `fixtures/custom_field.json`, literal `create_custom_fields` calls under `code_paths`, `hooks.py` doc_events and controllers |
 | `django` | `role_maps`, `transition_decorators` | Model classes, their fields and Meta, signal receivers, `save`, `delete` and `clean` overrides, transitions, URL names, router basenames and role maps, all under `code_paths` |
+| `sql` | `catalogs`, `tables` | The tables, views, columns, keys, triggers and grants of committed catalog snapshots |
 
 The Django adapter reads Python with `ast`. It never imports Django or the project, so the factory needs neither installed. This config reads InvenTree 1.7.5, whose source root is `src/backend/InvenTree`:
 
@@ -107,6 +111,17 @@ transition_decorators = ["generic.states.inventree_transition"]
 ```
 
 A Django model is an entity keyed `<app_label>.<Model>`, such as `order.SalesOrder`. Its table is `Meta.db_table`, else `<app_label>_<model>`. A field's semtype comes from its field class, followed through the project's own field classes: a djmoney `MoneyField` is money and adds a `<name>_currency` field, and a field that a transition names in `field=` is a status. Each name in a role map grants `canRead` and `canWrite` on the entity whose table, or `<app_label>_<model>` name, it is. A statement that changes the role map after the dict is built is skipped with a warning.
+
+The SQL adapter reads a database through a catalog snapshot, never through a connection. Run `ontofactory catalog dump` to write the snapshot, and commit it. This config reads the fictitious Cedar Ridge database of the tests, and applies the Auto Ontology facts that a harvest found in it:
+
+```toml
+[ontology]
+adapters = ["sql"]
+catalogs = [".ontofactory/catalog/cedar_ridge.json"]
+inferred = [".ontofactory/inferred/autoontology.json"]
+```
+
+A table is an entity keyed by its name, such as `ORD_HDR`. A declared foreign key links its column to the table it references. A trigger is an Event such as `ORD_HDR.before_update`. With a code adapter also on, list `sql` after it: a table attaches to the entity whose `table` prop names it, and the build warns of each column with no field and each field with no column.
 
 ## Rules
 
@@ -131,6 +146,7 @@ A Django model is an entity keyed `<app_label>.<Model>`, such as `order.SalesOrd
 | `ONTOFACTORY_DECISION_TENANT` | Decision-1.1, optional: the tenant for `az account get-access-token --tenant` |
 | `ONTOFACTORY_DECISION_API_KEY` | Decision-1.1, optional: an `api-key` header in place of an az token |
 | `ONTOFACTORY_DECISION_TIMEOUT` | Decision-1.1, optional: the request timeout in seconds (default 20) |
+| `ONTOFACTORY_DB_PASSWORD` | `catalog dump` with a `docker-postgres` or `docker-mysql` DSN, optional: the database password, which reaches the container as `PGPASSWORD` or `MYSQL_PWD` and is never printed |
 
 ## Commits and commands
 

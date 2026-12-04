@@ -1,0 +1,9 @@
+# Cedar Ridge Supply (SPEC.md section 6.3): a fictitious database-first target for the sql adapter and the Auto
+# Ontology harvest. ../../make_db.py writes the SQLite database, which is not committed.
+[project]
+name = "cedar-ridge"
+
+[ontology]
+adapters = ["sql"]
+catalogs = [".ontofactory/catalog/cedar_ridge.json"]
+inferred = [".ontofactory/inferred/autoontology.json"]

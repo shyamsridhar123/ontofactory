@@ -50,6 +50,12 @@ def planted(faulty: bool) -> Ontology:
 
 def fixture_apps() -> dict[str, Ontology]:
     frappe, django = FIXTURES / "frappe_app", FIXTURES / "django_app"
+    cedar = build_ontology({"adapters": ["sql"]}, root=FIXTURES / "cedar_ridge" / "repo",
+                           catalogs=[".ontofactory/catalog/cedar_ridge.json"])
+    prov = {"source": "autoontology", "ref": "term|Entity:ORD_HDR|Sales Order", "approver": "test-person"}
+    cedar.add_node("Term:Sales Order", props={"name": "Sales Order"}, prov=prov, status="certified")
+    cedar.add_edge("Term:Sales Order", "denotes", "Entity:ORD_HDR", prov=prov, status="certified")
+    cedar.nodes["Entity:ORD_HDR"]["props"]["synonyms"] = ["Sales Order"]  # as a certified term leaves it
     return {
         "frappe": build_ontology({"doctype_sources": [frappe], "specs_dir": frappe / "specs"},
                                  code_graph=build_code_graph([frappe], "pyast")),
@@ -57,6 +63,7 @@ def fixture_apps() -> dict[str, Ontology]:
                                  role_maps=["shop.roles:role_tables"],
                                  transition_decorators=["shop.states.shop_transition"],
                                  code_graph=build_code_graph([django], "pyast")),
+        "sql": cedar,
     }
 
 
@@ -146,6 +153,7 @@ def test_the_owl_closure_types_nothing_wrongly_on_a_valid_graph():
     assert (len(kinds["Class"]), len(kinds["ObjectProperty"])) == (len(CLASSES), len(RELATIONS))
     assert rdf_extra.owl_wrong_types(rdf.to_ntriples(planted(False)), owl) == 0
     assert rdf_extra.owl_wrong_types(rdf.to_ntriples(fixture_apps()["django"]), owl) == 0
+    assert rdf_extra.owl_wrong_types(rdf.to_ntriples(fixture_apps()["sql"]), owl) == 0  # a Term denotes an Entity
     # hasField's one domain is Entity, so (Role, hasField, Field) types the role an Entity
     assert rdf_extra.owl_wrong_types(rdf.to_ntriples(planted(True)), owl) == 1
 

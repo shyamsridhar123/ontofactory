@@ -1,0 +1,336 @@
+{
+  "dialect": "sqlite",
+  "format": 1,
+  "schemas": [
+    {
+      "name": "main",
+      "tables": [
+        {
+          "columns": [
+            {
+              "name": "CUST_ID",
+              "not_null": false,
+              "position": 1,
+              "type": "INTEGER"
+            },
+            {
+              "name": "CUST_NM",
+              "not_null": true,
+              "position": 2,
+              "type": "VARCHAR(60)"
+            },
+            {
+              "name": "EMAIL_ADDR",
+              "not_null": false,
+              "position": 3,
+              "type": "VARCHAR(80)"
+            },
+            {
+              "name": "PHONE_NO",
+              "not_null": false,
+              "position": 4,
+              "type": "VARCHAR(20)"
+            },
+            {
+              "name": "TAX_ID",
+              "not_null": false,
+              "position": 5,
+              "type": "CHAR(10)"
+            },
+            {
+              "default": "'A'",
+              "name": "STS_CD",
+              "not_null": true,
+              "position": 6,
+              "type": "CHAR(1)"
+            }
+          ],
+          "foreign_keys": [],
+          "grants": [],
+          "name": "CUST_MSTR",
+          "primary_key": [
+            "CUST_ID"
+          ],
+          "triggers": [],
+          "type": "table",
+          "unique_keys": []
+        },
+        {
+          "columns": [
+            {
+              "name": "CUST_ID",
+              "not_null": false,
+              "position": 1,
+              "type": "INTEGER"
+            },
+            {
+              "name": "CREDIT_LMT",
+              "not_null": false,
+              "position": 2,
+              "type": "NUMERIC(12,2)"
+            },
+            {
+              "default": "'USD'",
+              "name": "CURR_CD",
+              "not_null": true,
+              "position": 3,
+              "type": "CHAR(3)"
+            }
+          ],
+          "foreign_keys": [],
+          "grants": [],
+          "name": "CUST_X",
+          "primary_key": [
+            "CUST_ID"
+          ],
+          "triggers": [],
+          "type": "table",
+          "unique_keys": []
+        },
+        {
+          "columns": [
+            {
+              "name": "EMP_ID",
+              "not_null": false,
+              "position": 1,
+              "type": "INTEGER"
+            },
+            {
+              "name": "EMP_NM",
+              "not_null": true,
+              "position": 2,
+              "type": "VARCHAR(60)"
+            },
+            {
+              "name": "EMAIL_ADDR",
+              "not_null": false,
+              "position": 3,
+              "type": "VARCHAR(80)"
+            }
+          ],
+          "foreign_keys": [],
+          "grants": [],
+          "name": "EMP",
+          "primary_key": [
+            "EMP_ID"
+          ],
+          "triggers": [],
+          "type": "table",
+          "unique_keys": []
+        },
+        {
+          "columns": [
+            {
+              "name": "ITEM_CD",
+              "not_null": false,
+              "position": 1,
+              "type": "VARCHAR(8)"
+            },
+            {
+              "name": "ITEM_DESC",
+              "not_null": true,
+              "position": 2,
+              "type": "VARCHAR(80)"
+            },
+            {
+              "name": "LIST_PRC",
+              "not_null": true,
+              "position": 3,
+              "type": "NUMERIC(12,2)"
+            }
+          ],
+          "foreign_keys": [],
+          "grants": [],
+          "name": "ITEM",
+          "primary_key": [
+            "ITEM_CD"
+          ],
+          "triggers": [],
+          "type": "table",
+          "unique_keys": []
+        },
+        {
+          "columns": [
+            {
+              "name": "ORD_NO",
+              "not_null": false,
+              "position": 1,
+              "type": "INTEGER"
+            },
+            {
+              "name": "CUST_REF",
+              "not_null": true,
+              "position": 2,
+              "type": "INTEGER"
+            },
+            {
+              "name": "APPR_BY",
+              "not_null": false,
+              "position": 3,
+              "type": "INTEGER"
+            },
+            {
+              "name": "ORD_DT",
+              "not_null": true,
+              "position": 4,
+              "type": "DATE"
+            },
+            {
+              "default": "'OP'",
+              "name": "STS_CD",
+              "not_null": true,
+              "position": 5,
+              "type": "CHAR(2)"
+            },
+            {
+              "default": "0",
+              "name": "TOT_AMT",
+              "not_null": true,
+              "position": 6,
+              "type": "NUMERIC(12,2)"
+            },
+            {
+              "name": "CURR_CD",
+              "not_null": true,
+              "position": 7,
+              "type": "CHAR(3)"
+            }
+          ],
+          "foreign_keys": [],
+          "grants": [],
+          "name": "ORD_HDR",
+          "primary_key": [
+            "ORD_NO"
+          ],
+          "triggers": [
+            {
+              "event": "UPDATE",
+              "name": "ORD_HDR_BU",
+              "routine": "main.ORD_HDR_BU",
+              "timing": "BEFORE"
+            }
+          ],
+          "type": "table",
+          "unique_keys": []
+        },
+        {
+          "columns": [
+            {
+              "name": "ORD_NO",
+              "not_null": true,
+              "position": 1,
+              "type": "INTEGER"
+            },
+            {
+              "name": "LN_NO",
+              "not_null": true,
+              "position": 2,
+              "type": "INTEGER"
+            },
+            {
+              "name": "ITEM_CD",
+              "not_null": true,
+              "position": 3,
+              "type": "VARCHAR(8)"
+            },
+            {
+              "name": "QTY",
+              "not_null": true,
+              "position": 4,
+              "type": "INTEGER"
+            },
+            {
+              "name": "UNIT_PRC",
+              "not_null": true,
+              "position": 5,
+              "type": "NUMERIC(12,2)"
+            }
+          ],
+          "foreign_keys": [
+            {
+              "columns": [
+                "ORD_NO"
+              ],
+              "on_delete": "NO ACTION",
+              "on_update": "NO ACTION",
+              "references": {
+                "columns": [
+                  "ORD_NO"
+                ],
+                "schema": "main",
+                "table": "ORD_HDR"
+              }
+            }
+          ],
+          "grants": [],
+          "name": "ORD_LN",
+          "primary_key": [
+            "ORD_NO",
+            "LN_NO"
+          ],
+          "triggers": [],
+          "type": "table",
+          "unique_keys": []
+        },
+        {
+          "columns": [
+            {
+              "name": "ORD_NO",
+              "not_null": true,
+              "position": 1,
+              "type": "INTEGER"
+            },
+            {
+              "name": "PROMO_ID",
+              "not_null": true,
+              "position": 2,
+              "type": "INTEGER"
+            }
+          ],
+          "foreign_keys": [],
+          "grants": [],
+          "name": "ORD_PROMO",
+          "primary_key": [
+            "ORD_NO",
+            "PROMO_ID"
+          ],
+          "triggers": [],
+          "type": "table",
+          "unique_keys": []
+        },
+        {
+          "columns": [
+            {
+              "name": "PROMO_ID",
+              "not_null": false,
+              "position": 1,
+              "type": "INTEGER"
+            },
+            {
+              "name": "PROMO_NM",
+              "not_null": true,
+              "position": 2,
+              "type": "VARCHAR(40)"
+            },
+            {
+              "name": "DISC_PCT",
+              "not_null": true,
+              "position": 3,
+              "type": "NUMERIC(5,2)"
+            }
+          ],
+          "foreign_keys": [],
+          "grants": [],
+          "name": "PROMO",
+          "primary_key": [
+            "PROMO_ID"
+          ],
+          "triggers": [],
+          "type": "table",
+          "unique_keys": []
+        }
+      ]
+    }
+  ],
+  "server_version": "3.50.4"
+}
