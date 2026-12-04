@@ -24,7 +24,8 @@ from ontofactory.router.contract import Answer, RoutingDecision
 
 APP = Path(__file__).parent / "fixtures" / "frappe_app"
 STREAM = (Path(__file__).parent / "fixtures" / "engine" / "claude_stream_ok.jsonl").read_bytes()  # R1, a counted call
-COMMANDS = ("index", "ontology", "route", "plan", "prove", "receipt", "brief", "run", "metrics", "check")
+COMMANDS = ("index", "ontology", "catalog", "infer", "route", "plan", "prove", "receipt", "brief", "run", "metrics",
+            "check")
 APPROVER = "sandbox-operator (simulated Larkspur approver)"
 
 
@@ -86,6 +87,7 @@ def test_the_readme_documents_every_command():
 @pytest.mark.parametrize("argv", [
     ["index"], ["ontology", "stats"], ["route", "x"], ["plan", "LFS-1"], ["prove", "LFS-1"],
     ["receipt", "LFS-1"], ["brief", "x"], ["run", "LFS-1"], ["metrics"],
+    ["catalog", "dump", "--name", "n", "--dsn", "sqlite:x"], ["infer", "normalize", "--name", "n"],
 ])
 def test_every_command_takes_repo(argv):
     args = parser().parse_args([*argv, "--repo", "some/repo"])

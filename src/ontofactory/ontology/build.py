@@ -3,7 +3,9 @@
 Framework declarations come through adapters (ontofactory.adapters): each enabled adapter reads its framework's
 files and writes through Emit, the build's one writer. The build runs in this order: the code graph merged and its
 inferred edges confirmed or dropped; each adapter's read(), in config order; field flow from the seeds the adapters
-planted; pii from NVIDIA Auto Ontology's rules (ontology/autoontology); specs and their evidence; promote_evidenced.
+planted; pii from NVIDIA Auto Ontology's rules (ontology/autoontology); the [ontology] inferred snapshots and the
+decisions on them (ontology/inferred.py); specs and their evidence; promote_evidenced. onto.meta["inputs"] holds the
+sha256 of each committed catalog, snapshot and decision file the build read.
 
 Status rule (NVIDIA Auto Ontology, docs/DESIGN.md): facts an adapter reads from declarations are confirmed. Edges
 that come from name matching (a handler's dotted path, a naming convention, attribute access on a handler's record,
@@ -18,6 +20,7 @@ Source is read with ontofactory.pyast and never imported.
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -82,10 +85,13 @@ def build_ontology(config: object = None, *, root: str | Path | None = None, spe
 
     The enabled adapters (adapters.enabled) read in config order. `code_graph` is an ast_index.CodeGraph or an
     Ontology, merged first; a handler whose Symbol it confirms resolves even without source. onto.meta names each
-    enabled adapter's VERSION.
+    enabled adapter's VERSION. `inferred` (in settings or the config) lists the snapshots ontology/inferred.py applies.
     """
     from ontofactory import adapters as registry
 
+    from .inferred import apply as apply_inferred
+
+    inferred = settings.pop("inferred", None)
     settings = {key: value for key, value in settings.items() if value is not None}
     base = Path(root or _setting(config, "root") or ".")
     specs = specs_dir if specs_dir is not None else _setting(config, "specs_dir")
@@ -106,6 +112,7 @@ def build_ontology(config: object = None, *, root: str | Path | None = None, spe
         adapter.read(emit, values, base)
     emit.flow()
     fill_pii(onto.nodes.values())
+    apply_inferred(emit, [str(p) for p in _pick(inferred, config, "inferred")], base)
     if specs:
         emit.specs(_abs(specs, base))
     promote_evidenced(onto)
@@ -242,6 +249,11 @@ class Emit:
     def warn(self, message: str) -> None:
         self.onto.report["warnings"].append(message)
 
+    def input(self, path: str, data: bytes) -> None:
+        """Record the sha256 of a committed file the build read (a catalog, a snapshot, a decision file) in
+        meta["inputs"], keyed by the path as the config names it. Line ends count as LF, as git commits them."""
+        self.onto.meta.setdefault("inputs", {})[path] = hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest()
+
     # ---------------------------------------------------------------- code graph (checked)
     def code_edges(self) -> None:
         """Confirm-or-drop for code-graph edges the indexer only inferred (graphify INFERRED or
@@ -277,7 +289,7 @@ class Emit:
 
     # ---------------------------------------------------------------- declarations (confirmed)
     def entity(self, key: str, *, prov: dict, label: str = "", module: str = "", child: bool | None = None,
-               lockable: bool | None = None, table: str = "", stub: bool = False) -> str:
+               lockable: bool | None = None, table: str = "", stub: bool = False, description: str = "") -> str:
         """An entity whose declaration the adapter read; stub=True for one it only saw named."""
         if stub:
             return self.stub(key, prov=prov)
@@ -285,6 +297,7 @@ class Emit:
         props |= {"child": child} if child is not None else {}
         props |= {"lockable": lockable} if lockable is not None else {}
         props |= {"table": table} if table else {}
+        props |= {"description": description} if description else {}
         node = self.onto.add_node(f"Entity:{key}", label=label or key, props=props, prov=prov)
         node["props"].pop("stub", None)
         return node["id"]
@@ -298,7 +311,7 @@ class Emit:
 
     def field(self, entity: str, fieldname: str, *, prov: dict, fieldtype: str, semtype: str, label: str = "",
               options: str = "", target: str = "", column: str = "", custom: bool = False, pii: str = "",
-              alias_of: str = "", **flags: object) -> str:
+              alias_of: str = "", description: str = "", **flags: object) -> str:
         """A field of entity, owned through hasField. A reference with a target links to it (a stub when it was not
         read). pii is the adapter's declaration (pii_from declared). flags: FIELD_FLAGS the source states."""
         if semtype not in SEMTYPES:
@@ -308,7 +321,7 @@ class Emit:
         fid = f"Field:{entity}.{fieldname}"
         props = {"entity": entity, "fieldname": fieldname, "fieldtype": fieldtype, "semtype": semtype}
         props |= {k: v for k, v in (("options", options), ("target", target), ("column", column),
-                                    ("alias_of", alias_of)) if v}
+                                    ("alias_of", alias_of), ("description", description)) if v}
         props |= {"custom": True} if custom else {}
         props |= {"pii": pii, "pii_from": "declared"} if pii else {}
         self.onto.add_node(fid, label=label or fieldname, props=props | flags, prov=prov)
@@ -346,14 +359,21 @@ class Emit:
         self.symbol(sym, "class", module, f"{ref}:{found.lineno}")
         self.onto.add_edge(sym, "implements", eid, prov=prov)
 
-    def event(self, entity: str, event: str, handler: str, *, prov: dict) -> pyast.FunctionFacts | None:
+    def event(self, entity: str, event: str, handler: str, *, prov: dict,
+              routine: bool = False) -> pyast.FunctionFacts | None:
         """Event entity.event ("*": every entity), handled by the function or method at the dotted path handler.
         The handles edge is dropped when the handler resolves nowhere: not in source, not in the code graph. Returns
-        the handler's facts when its source was read."""
+        the handler's facts when its source was read. routine=True: the handler is a database routine that a catalog
+        declares (sql.<schema>.<name>), a Symbol of kind routine kept with no source check."""
         ev, sym = f"Event:{entity}.{event}", f"Symbol:{handler}"
         self.onto.add_node(ev, label=f"{entity}.{event}", props={"entity": entity, "event": event}, prov=prov)
         if entity != "*":
             self.onto.add_edge(ev, "on", f"Entity:{entity}", prov=prov)
+        if routine:
+            self.onto.add_node(sym, label=handler, props={"kind": "routine", "module": handler.rpartition(".")[0]},
+                               prov=prov)
+            self.onto.add_edge(sym, "handles", ev, prov=prov)
+            return None
         module, _, name = handler.rpartition(".")  # a module path, then one attribute
         facts, ref, reason = self.code.facts(module)
         fn = next((f for f in facts.functions if f.name == name), None) if facts else None
@@ -459,8 +479,8 @@ class Emit:
 
     # ---------------------------------------------------------------- specs (proposed until evidence)
     def specs(self, specs_dir: Path) -> None:
-        if not specs_dir.is_dir():
-            self.warn(f"specs dir {specs_dir.as_posix()} does not exist")
+        if not specs_dir.is_dir():  # named from its parent, as spec refs are, so copies of a repo build the same bytes
+            self.warn(f"specs dir {specs_dir.name} does not exist")
             return
         for item_dir in sorted(p for p in specs_dir.iterdir() if p.is_dir()):
             reqs = self.requirements(item_dir, specs_dir.parent)

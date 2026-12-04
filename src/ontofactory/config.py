@@ -54,6 +54,8 @@ class OntologyConfig:
     money_fields: list[str] = field(default_factory=list)
     framework_packages: list[str] = field(default_factory=list)  # top-level packages B1 counts as the framework too
     access_calls: list[str] = field(default_factory=list)  # dotted functions that check access (R-ACCESS)
+    # repo-relative inferred snapshots (`ontofactory infer normalize`) the build applies with their decisions
+    inferred: list[str] = field(default_factory=list)
     # the keys an adapter owns (adapters.owned_keys), as the file sets them; not a key of the file itself
     settings: dict[str, list[str]] = field(default_factory=dict)
 

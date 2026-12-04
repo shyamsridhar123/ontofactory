@@ -1,0 +1,52 @@
+{
+ "format": 1,
+ "joins": [
+  {
+   "containment": 1.0,
+   "joined_rows": 368,
+   "source_column": "APPR_BY",
+   "source_distinct": 3,
+   "source_table": "ORD_HDR",
+   "source_values_sha256": "74cf867b5fafa78bace09189d09d9bfdc47bef723d523d828c07a1b8db4dca67",
+   "target_column": "EMP_ID",
+   "target_distinct": 8,
+   "target_table": "EMP",
+   "target_values_sha256": "daa8dc23175b914659c4b02419fe94b9629909ca478d9f905b16636c259fd154"
+  },
+  {
+   "containment": 1.0,
+   "joined_rows": 1200,
+   "source_column": "ITEM_CD",
+   "source_distinct": 25,
+   "source_table": "ORD_LN",
+   "source_values_sha256": "81694a933f4d0e18a171f7011050bdad6e865b54b64cc44364a88eb05d727d55",
+   "target_column": "ITEM_CD",
+   "target_distinct": 25,
+   "target_table": "ITEM",
+   "target_values_sha256": "81694a933f4d0e18a171f7011050bdad6e865b54b64cc44364a88eb05d727d55"
+  },
+  {
+   "containment": 1.0,
+   "joined_rows": 1200,
+   "source_column": "ORD_NO",
+   "source_distinct": 400,
+   "source_table": "ORD_LN",
+   "source_values_sha256": "aa3468c4516d81f18209e632fbfdd90f7d630898fc78522c4e5762dbbafc28db",
+   "target_column": "ORD_NO",
+   "target_distinct": 400,
+   "target_table": "ORD_HDR",
+   "target_values_sha256": "aa3468c4516d81f18209e632fbfdd90f7d630898fc78522c4e5762dbbafc28db"
+  }
+ ],
+ "provenance": {
+  "ao_commit": "d5217e0dc3326d1e8cb816068284c2fc561a5d88",
+  "data": "fictitious",
+  "deployments": {
+   "chat": "gpt-4.1",
+   "embeddings": "text-embedding-3-small"
+  },
+  "egress_probe": "blocked",
+  "harvested_on": "2026-12-04",
+  "image_digest": "sha256:b639b7f45625d0fa54241002bbb97d61c1d02e464ecc00b99d90b2bb7513ba2d"
+ }
+}

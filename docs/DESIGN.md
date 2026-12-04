@@ -41,7 +41,7 @@ Python 3.11 or later. The core runtime has no third-party dependency.
 
 ```
 src/ontofactory/
-  cli.py              argparse entry: index | ontology | route | plan | prove | receipt | brief | run | metrics | replay | check
+  cli.py              argparse entry: index | ontology | catalog | infer | route | plan | prove | receipt | brief | run | metrics | replay | check
   config.py           load <repo>/.ontofactory/config.toml (tomllib) into a Config dataclass
   pyast.py            stdlib ast facts for Python files
   ast_index.py        code graph: graphify adapter (subprocess, optional) with a pyast fallback
@@ -51,6 +51,7 @@ src/ontofactory/
     build.py          code graph + adapters + specs to ontology; Emit, the confirm-or-drop rule, pii
     words.py          the neutral display words and prompt passages
     autoontology/     NVIDIA Auto Ontology's PII rules (models.py, rules.py), vendored with its Apache-2.0 LICENSE
+    inferred.py       Auto Ontology's facts: normalize a harvest, decisions with lapse, and the build's apply step
     query.py          concepts_for_text, impact(symbol), trace(requirement), neighbors
     brief.py          a brief of at most N tokens for an agent prompt; the impact text
     rdf.py            canonical N-Triples out and back in, the schema as OWL, SHACL shapes (stdlib)
@@ -60,6 +61,7 @@ src/ontofactory/
     frappe/           Frappe DocType JSON, custom fields, hooks.py and controllers; check helpers; words
     django/           Django models, fields, signals, overrides, transitions (models.py); URL names, routers,
                       role maps and permission declarations (web.py); check helpers; words
+    sql.py            committed catalog snapshots of a database; `catalog dump` through sqlite3 or docker exec
   router/
     contract.py       typed questions (choice, noul), answers with probabilities, thresholds, abstention
     features.py       text features and the keyword rule's word lists
@@ -104,9 +106,9 @@ Node: `{"id": str, "cls": str, "label": str, "props": dict, "prov": {"source": s
 
 Edge: `{"src": str, "rel": str, "dst": str, "prov": {...}, "status": ..., "confidence": float}`
 
-Classes: `Entity, Field, Role, Module, Symbol, Event, EntryPoint, WorkItem, Requirement, DecisionCard, Contract, Trusted, Test, Verification, Mutant, Receipt, RoutingDecision, PullRequest, Deployment, Incident`.
+Classes: `Entity, Field, Role, Module, Symbol, Event, EntryPoint, Term, WorkItem, Requirement, DecisionCard, Contract, Trusted, Test, Verification, Mutant, Receipt, RoutingDecision, PullRequest, Deployment, Incident`.
 
-The classes name no framework. An Entity is a type of business record; in a Frappe app it is a DocType. An Event is a point in an entity's lifecycle, such as a doc_events entry. An EntryPoint is a named way in from outside, such as a URL name. In a Django app an Entity is a concrete model, an Event is a signal for a sender, a `save`, `delete` or `clean` override or a state transition, and an EntryPoint is a URL name. The Frappe adapter reads no EntryPoint.
+The classes name no framework. An Entity is a type of business record; in a Frappe app it is a DocType. An Event is a point in an entity's lifecycle, such as a doc_events entry. An EntryPoint is a named way in from outside, such as a URL name. In a Django app an Entity is a concrete model, an Event is a signal for a sender, a `save`, `delete` or `clean` override or a state transition, and an EntryPoint is a URL name. The Frappe adapter reads no EntryPoint. A Term is a business term that a person certified from Auto Ontology's facts. It denotes the Entities and Fields it names.
 
 Allowed triples. Anything else fails `validate()`.
 
@@ -116,6 +118,7 @@ Role canRead Entity             Role canWrite Entity           Role canSubmit En
 Module defines Symbol           Symbol calls Symbol            Module imports Module
 Symbol implements Entity        Symbol handles Event           Event on Entity
 Symbol readsField Field         Symbol writesField Field       Symbol serves EntryPoint
+Term denotes Entity             Term denotes Field
 WorkItem states Requirement     DecisionCard resolves Requirement
 Requirement refinedBy Contract  Contract constrains Symbol     Requirement concerns Entity
 Requirement concerns Field      Trusted guards Symbol          Test verifies Contract
@@ -151,7 +154,8 @@ A saved ontology is version 2: `{"version": 2, "meta": {"adapters": {name: VERSI
 2. Run each enabled adapter's `read()`, in config order. An adapter writes through `build.Emit`, the build's one writer.
 3. Follow field flow from the seeds the adapters planted.
 4. Fill `pii` from Auto Ontology's rules.
-5. Read specs and their evidence, then run `promote_evidenced`.
+5. Apply the `[ontology] inferred` snapshots and the decisions on them.
+6. Read specs and their evidence, then run `promote_evidenced`.
 
 An adapter reads files only. It never imports or runs target code, and it opens no socket, database or subprocess.
 
@@ -168,6 +172,15 @@ The Django adapter (`adapters/django/`) reads Python with `ast` and never import
 
 `web.py` reads `path()` and `re_path()` with a literal `name=` as EntryPoints, and `<router>.register(prefix, ViewSet, basename=b)` as `b-list` and `b-detail`. It reads the role maps that `role_maps` names. It owns `role_maps` and `transition_decorators`. For the check rules it gives Django's `test*.py` pattern, the models, `"app.Model"` strings and URL names a test module mentions, and what Django runs by itself: `AppConfig.ready` and the functions passed to `RunPython`. For R-ACCESS it gives the role maps, `Meta.permissions`, `permission_classes` and `role_required` that changed, and the `has_permission` and `has_object_permission` methods of permission classes. A permission class subclasses one of the eight permission classes that DRF ships. Its project base classes count too, so the hook of a mixin that every permission class shares is a permission hook.
 
+The SQL adapter (`adapters/sql.py`) reads the catalog snapshots that `catalogs` lists. `ontofactory catalog dump` writes them, and the build never reads a live database. It reads these facts:
+
+- Entities. A table or a view is an entity. Its key is the table name, or `<schema>.<table>` when the catalog has more than one schema. The `tables` globs limit which tables count.
+- Fields. A column is a field, and `fieldtype` is the declared type. A column of a declared foreign key is a reference. A primary key column or a one-column unique key is an identifier. Any other column takes its semtype from the type: `MONEY` is money, and numeric, date, boolean and JSON types give number, temporal, boolean and other. `NOT NULL` gives `required`, and a declared default gives `default`. A comment on a table or a column becomes its `description` prop.
+- Relations. A declared foreign key links its columns to the referenced table, confirmed.
+- Roles. An explicit grant, other than the owner's, gives `canRead` for SELECT and `canWrite` for INSERT, UPDATE and DELETE.
+- Events. A trigger gives the Event `<entity>.<timing>_<event>`, such as `ORD_HDR.before_update`. The Symbol `sql.<schema>.<routine>`, of kind `routine`, handles it.
+- Drift. A table whose name another adapter's entity holds in its `table` prop attaches to that entity. A column with no field, and a field with no column, are warnings.
+
 The Django adapter does not read writes through querysets, such as `Model.objects.filter(...).update(f=x)`. It also does not read models built at run time, swappable models other than the user model, or `apps.get_model` with a computed name. The build reports a drop or a warning where it sees one of these.
 
 Display words. Ids and props are neutral. The text that agents and people read takes its words from the first enabled adapter (`adapters.words`, over `ontology.words.NEUTRAL_WORDS`). With the Frappe words, an entity is a DocType and an event a DocEvent in the brief, the impact text, the check findings and the prompts. With the Django words, an entity is a Model. The prompts hold placeholders, such as `{entities_word}` and `{worked_example}`, that the words fill.
@@ -177,6 +190,27 @@ Display words. Ids and props are neutral. The text that agents and people read t
 `brief.py`: `brief(onto, work_item_text, max_tokens=400, words=None) -> str`, with tokens estimated as characters / 4. Sections in priority order: entities (DocTypes with the Frappe words), Fields, Roles, Handlers, Contracts, Tests, Requirements. Lines are taken round-robin, so a tight budget still shows a little of each section. `impact_text(onto, text, max_tokens=400, words=None)` gives the impact of the three best matches, one line each.
 
 Every agent prompt gets the brief. A prompt with no slot for it, such as `fix.md` and `review_check.md`, gets it appended as a section of its own. The impact text lists the code-graph and ontology neighbours of the matched concepts, ordered by hop count and cut to 400 tokens. When the cut shortens a list, the concept's own ids come first: its entity, that entity's child entities and their fields. A Django mixin method that serves every model puts each of those models at the queried model's hop. In id order, the queried model can then fall past the cut. The impact text goes to the plan, plan_test, plan_checks, implement, implement_test, over-promise review and fix prompts. The intent reviewer and the check reviewer do not get it. `[rules] brief-impact` in `shadow` or `off` gives agents neither.
+
+### Auto Ontology's inferred facts
+
+`ontology/inferred.py` keeps the facts that NVIDIA Auto Ontology infers from a database. A harvest, an operator step outside the package, runs Auto Ontology. The build never calls a harvest or a model. It reads only the files that a harvest commits under `.ontofactory/inferred/`.
+
+The harvest is `tools/autoontology/harvest.py`, outside the package. It runs Auto Ontology at d5217e0 in Docker, on a network with no route out. A stdlib gateway is the one path out. It forwards only to one Azure resource's `gpt-4.1` and `text-embedding-3-small` deployments, and it logs each call's token usage and no body. Before any model call, the harvest checks that the Auto Ontology container is on the internal network alone and cannot reach integrate.api.nvidia.com, pypi.org or Docker Desktop's proxy. It then writes the export, the join evidence and the gateway log, and runs `infer normalize`. [tools/autoontology/README.md](../tools/autoontology/README.md) gives the steps and the data rules.
+
+`ontofactory infer normalize` maps Auto Ontology's table and column names to entity and field ids through the catalog snapshot. It writes `autoontology.json` with one fact per line, sorted by key. A key is `<kind>|<target id>|<normalized value>`, so a key survives a harvest in which Auto Ontology's own ids change. The snapshot holds four kinds of fact:
+
+| Kind | From | Status in the snapshot | Reaches the graph |
+| --- | --- | --- | --- |
+| term | a table term or a column attribute, with its description and synonyms | proposed | when certified |
+| description | a table or column description | proposed | when certified |
+| join | a semantic foreign key, with its measured evidence | confirmed when it passes the value test, else proposed | when confirmed or certified |
+| pii | the vendored rules at confidence 0.9 or more, else the model | confirmed from the rules, proposed from the model | when confirmed or certified |
+
+A join passes the value test when its containment is 0.9 or more, the join returns a row, each side has 5 or more distinct values, and the two declared types are compatible. The harvest measures each join with read-only SELECTs. Auto Ontology's export keeps no evidence for its joins.
+
+`infer certify` and `infer reject` append a decision to `.ontofactory/inferred/decisions.jsonl`. The decision holds the sha256 of the fact's record. It applies only while that hash matches the fact's current record. When a new harvest changes the record, the build warns `certification lapsed: KEY` and the fact goes back to the queue.
+
+The build applies the facts after `pii`. A certified term becomes a certified Term node with its approver. The Term denotes its target, and its name joins the target's `synonyms` prop, which `concepts_for_text` reads. A certified description becomes a `description` prop. A confirmed or certified join becomes a `linksTo` edge with its evidence in `prov`. A certified pii fact sets `pii` with `pii_from` `autoontology.certified`. A rejected fact goes to the drop report. A proposed fact with no decision stays in the snapshot. Model-proposed aliases lowered held-out hit@3 from 74.2% to 66.0% in the research, so only a person's decision lets one reach the brief. No fact changes a semtype, and no check rule reads these facts. `meta.inputs` holds the sha256 of each catalog, snapshot and decision file that the build read.
 
 ### RDF export
 

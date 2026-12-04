@@ -1,0 +1,76 @@
+# The Auto Ontology harvest (SPEC.md section 3.3). harvest.py starts it with the variables below and stops it at the
+# end; see README.md. Only the gateway joins a network with a route out, and it forwards only to the two Azure
+# deployments.
+name: ontofactory-ao
+
+services:
+  ao-store:  # Auto Ontology's catalog, semantic layer and vectors; on tmpfs, so each harvest starts empty
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: ao
+      POSTGRES_PASSWORD: ${AO_STORE_PASSWORD:?}
+      POSTGRES_DB: auto_ontology
+    tmpfs:
+      - /var/lib/postgresql/data
+    networks: [ao-internal]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "ao", "-d", "auto_ontology"]
+      interval: 2s
+      retries: 30
+
+  gateway:
+    image: python:3.12-slim
+    command: ["python", "-I", "/gateway/gateway.py"]
+    environment:
+      AO_GATEWAY_ENDPOINT: ${AO_ENDPOINT:?}
+      AO_GATEWAY_CHAT: ${AO_CHAT:?}
+      AO_GATEWAY_EMBED: ${AO_EMBED:?}
+      AO_GATEWAY_TOKEN_FILE: /run/ao-secret/token
+      AO_GATEWAY_LOG_FILE: /run/ao-log/gateway.jsonl
+      AO_GATEWAY_BUDGET_USD: ${AO_BUDGET_USD:?}
+    volumes:
+      - {type: bind, source: ./gateway.py, target: /gateway/gateway.py, read_only: true}
+      - {type: bind, source: "${AO_SECRET_DIR:?}", target: /run/ao-secret, read_only: true}
+      - {type: bind, source: "${AO_LOG_DIR:?}", target: /run/ao-log}
+    networks: [ao-internal, ao-egress]
+
+  ao:
+    image: ${AO_IMAGE:?}
+    command: ["sleep", "infinity"]  # harvest.py runs the egress probe, then driver.py, through docker compose exec
+    depends_on:
+      ao-store: {condition: service_healthy}
+      gateway: {condition: service_started}
+    environment:
+      POSTGRES_HOST: ao-store
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: ao
+      POSTGRES_PASSWORD: ${AO_STORE_PASSWORD:?}
+      POSTGRES_DATABASE: auto_ontology
+      CONNECTION_STRINGS: sqlite:////data/${AO_NAME:?}.sqlite
+      # Every model setting points at the gateway: a field left unset falls back to an NVIDIA-hosted endpoint
+      # (utils/model_config.py). The key is a placeholder; the gateway sends its own token.
+      DEFAULT_MODELS_ENDPOINT: http://gateway:8080/openai/v1
+      DEFAULT_MODELS_MODEL: azure/${AO_CHAT:?}
+      DEFAULT_MODELS_API_KEY: gateway
+      REASONING_ENDPOINT: http://gateway:8080/openai/v1
+      REASONING_MODEL: azure/${AO_CHAT:?}
+      REASONING_API_KEY: gateway
+      NON_REASONING_ENDPOINT: http://gateway:8080/openai/v1
+      NON_REASONING_MODEL: azure/${AO_CHAT:?}
+      NON_REASONING_API_KEY: gateway
+      EMBED_ENDPOINT: http://gateway:8080/openai/v1
+      EMBED_MODEL: azure/${AO_EMBED:?}
+      EMBED_API_KEY: gateway
+      RERANK_ENDPOINT: http://gateway:8080/openai/v1/rerank
+      RERANK_MODEL: azure/${AO_EMBED:?}
+      RERANK_API_KEY: gateway
+    volumes:
+      - {type: bind, source: "${AO_DB:?}", target: "/data/${AO_NAME:?}.sqlite", read_only: true}
+      - {type: bind, source: ./driver.py, target: /tools/driver.py, read_only: true}
+      - {type: bind, source: "${AO_OUT_DIR:?}", target: /out}
+    networks: [ao-internal]
+
+networks:
+  ao-internal:
+    internal: true  # no route out: the store, Auto Ontology and the gateway's inside
+  ao-egress: {}     # the gateway's way to the Azure resource

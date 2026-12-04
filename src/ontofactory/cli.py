@@ -86,6 +86,28 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--check", action="store_true", help="export: read the N-Triples back and compare the nodes "
                                                         "and edges with the source")
 
+    p = command("catalog", cmd_catalog, "write .ontofactory/catalog/<name>.json: the tables, views, columns, keys, "
+                                        "triggers and grants of a database, read with SELECTs only; the sql adapter "
+                                        "builds from it")
+    p.add_argument("action", choices=("dump",))
+    p.add_argument("--name", required=True, help="the catalog's name: the file is .ontofactory/catalog/<name>.json")
+    p.add_argument("--dsn", required=True, help="sqlite:<path>, docker-postgres:<container>/<db>?user=<role> or "
+                                                "docker-mysql:<container>/<db>?user=<role>; a password comes from "
+                                                "ONTOFACTORY_DB_PASSWORD")
+    p.add_argument("--tables", default="", metavar="GLOBS", help="comma-separated globs over <table> or "
+                                                                 "<schema>.<table> (default: every table and view)")
+
+    p = command("infer", cmd_infer, "Auto Ontology's facts: normalize a harvest into "
+                                    ".ontofactory/inferred/autoontology.json, or certify or reject one fact in "
+                                    ".ontofactory/inferred/decisions.jsonl")
+    p.add_argument("action", choices=("normalize", "certify", "reject"))
+    p.add_argument("key", nargs="?", help="certify and reject: the fact's key, <kind>|<target id>|<value>")
+    p.add_argument("--name", help="normalize: the catalog the harvest read, .ontofactory/catalog/<name>.json")
+    p.add_argument("--by", help="certify and reject: the person who decides (one of [approval] card_approvers "
+                                "when it is set)")
+    p.add_argument("--note", default="", help="certify: a note for the decision")
+    p.add_argument("--reason", default="", help="reject: why (required)")
+
     p = command("route", cmd_route, "route a work item: the lane the factory would take, and the work type")
     p.add_argument("title", nargs="+", help="the issue title, or its whole text")
     p.add_argument("--body", default="", help="the issue body")
@@ -279,6 +301,44 @@ def _saved_ontology(repo: Path, source: str | None = None):
     if not path.is_file():
         raise CliError(f"no {path.as_posix()}: run `ontofactory ontology build` first")
     return Ontology.load(path)
+
+
+def cmd_catalog(args, repo: Path, config) -> int:
+    """`catalog dump`: the sql adapter's catalog snapshot of a database."""
+    from .adapters import sql
+
+    if not sql.NAME.fullmatch(args.name):
+        raise CliError(f"--name {args.name!r} is not a plain name (letters, digits, '.', '_' and '-')")
+    catalog = sql.dump(args.dsn, [glob.strip() for glob in args.tables.split(",") if glob.strip()])
+    path = sql.write_catalog(repo, args.name, catalog)
+    tables = [t for s in catalog["schemas"] for t in s["tables"]]
+    print(f"wrote {path.as_posix()}: {len(tables)} tables and views, {sum(len(t['columns']) for t in tables)} "
+          f"columns, {catalog['dialect']} {catalog['server_version']}")
+    return 0
+
+
+def cmd_infer(args, repo: Path, config) -> int:
+    """`infer normalize` writes the snapshot of a harvest; `infer certify` and `infer reject` append a decision."""
+    from .ontology import inferred
+
+    if args.action == "normalize":
+        if not args.name:
+            raise CliError("normalize needs --name, the catalog the harvest read")
+        path, facts = inferred.normalize(repo, args.name)
+        kinds = Counter(f["kind"] for f in facts)
+        print(f"wrote {path.as_posix()}: {len(facts)} facts, "
+              + ", ".join(f"{kinds[kind]} {kind}" for kind in inferred.KINDS))
+        return 0
+    if not (args.key and args.by):
+        raise CliError(f"{args.action} needs a fact KEY and --by NAME")
+    certify = args.action == "certify"
+    if args.reason if certify else args.note:
+        raise CliError("--note goes with certify, and --reason with reject")
+    line = inferred.decide(repo, config.ontology.inferred, args.key, "certified" if certify else "rejected", args.by,
+                           args.note if certify else args.reason, config.approval.card_approvers)
+    print(f"{line['verdict']} {line['key']} by {line['by']} on {line['on']}: "
+          f"{inferred.DECISIONS.as_posix()}")
+    return 0
 
 
 def _ontology(repo: Path, config):

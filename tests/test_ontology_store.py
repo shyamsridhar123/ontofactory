@@ -27,7 +27,7 @@ def test_schema_is_exactly_the_design_doc():
     block = text.split("Allowed triples", 1)[1].split("```", 2)[1]
     words = block.split()
     assert set(zip(*[iter(words)] * 3)) == ALLOWED
-    assert len(ALLOWED) == 34
+    assert len(ALLOWED) == 36
     classes = re.search(r"Classes: `([^`]+)`", text)[1]
     assert tuple(c.strip() for c in classes.split(",")) == CLASSES
     assert set(REQUIRED_PROPS) == set(CLASSES)
