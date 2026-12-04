@@ -1,0 +1,938 @@
+{
+ "data_layer": {
+  "databases": [
+   {
+    "dialect": "sqlite",
+    "id": "50e03e48-550f-403a-8fa1-900be24d94af",
+    "schemas": [
+     {
+      "database_name": "cedar_ridge",
+      "id": "f3ad74ef-3a1d-4b20-b7c9-53c26148d93a",
+      "name": "main",
+      "tables": [
+       {
+        "columns": [
+         {
+          "description": "CUST_ID is the unique numeric identifier assigned to each customer.",
+          "id": "e3b06f42-59e9-4527-94cd-3d481bc5730a",
+          "is_nullable": true,
+          "is_unique": false,
+          "name": "CUST_ID",
+          "type": "INTEGER"
+         },
+         {
+          "description": "CUST_NM stores the full name of the customer.",
+          "id": "8ccb7fe9-7ebd-4a14-8422-70822ffb0c73",
+          "is_nullable": false,
+          "is_unique": false,
+          "name": "CUST_NM",
+          "type": "VARCHAR(60)"
+         },
+         {
+          "description": "EMAIL_ADDR contains the email address associated with the customer.",
+          "id": "87c50268-1414-4aec-a758-8dfb4cb466a5",
+          "is_nullable": true,
+          "is_unique": false,
+          "name": "EMAIL_ADDR",
+          "type": "VARCHAR(80)"
+         },
+         {
+          "description": "PHONE_NO records the customer's phone number.",
+          "id": "75a71eab-2dce-4a26-8e30-2cf09b0717c1",
+          "is_nullable": true,
+          "is_unique": false,
+          "name": "PHONE_NO",
+          "type": "VARCHAR(20)"
+         },
+         {
+          "description": "TAX_ID holds the customer's tax identification number.",
+          "id": "7d8e9550-2505-4acb-8245-65da6f8952b3",
+          "is_nullable": true,
+          "is_unique": false,
+          "name": "TAX_ID",
+          "type": "CHAR(10)"
+         },
+         {
+          "description": "STS_CD indicates the customer's status code, such as Active (A), Inactive (I), or Hold (H).",
+          "id": "4baec568-f883-4189-a226-a7c44c779ffb",
+          "is_nullable": false,
+          "is_unique": false,
+          "name": "STS_CD",
+          "type": "CHAR(1)"
+         }
+        ],
+        "description": "",
+        "id": "0e19f11c-8183-44fd-b3de-5b9f18971aec",
+        "name": "CUST_MSTR",
+        "pk": [
+         "CUST_ID"
+        ],
+        "type": "base table"
+       },
+       {
+        "columns": [
+         {
+          "description": "CUST_ID is the unique identifier assigned to each customer.",
+          "id": "fe597fa5-f919-41b6-841b-93297b4c4d4c",
+          "is_nullable": true,
+          "is_unique": false,
+          "name": "CUST_ID",
+          "type": "INTEGER"
+         },
+         {
+          "description": "CREDIT_LMT specifies the maximum credit amount allocated to a customer.",
+          "id": "b1178c91-3485-4272-bfe1-c3d105e43a5f",
+          "is_nullable": true,
+          "is_unique": false,
+          "name": "CREDIT_LMT",
+          "type": "NUMERIC(12,2)"
+         },
+         {
+          "description": "CURR_CD indicates the currency code in which the customer's credit limit is denominated.",
+          "id": "701fa831-ddbd-4fca-b3b5-a227095499e4",
+          "is_nullable": false,
+          "is_unique": false,
+          "name": "CURR_CD",
+          "type": "CHAR(3)"
+         }
+        ],
+        "description": "",
+        "id": "6e3e62f3-87c1-4275-957d-de6b3eb1e033",
+        "name": "CUST_X",
+        "pk": [
+         "CUST_ID"
+        ],
+        "type": "base table"
+       },
+       {
+        "columns": [
+         {
+          "description": "EMP_ID is the unique numeric identifier assigned to each employee.",
+          "id": "bb6aa6bf-16fb-4454-ba5b-f3b7f2c77781",
+          "is_nullable": true,
+          "is_unique": true,
+          "name": "EMP_ID",
+          "type": "INTEGER"
+         },
+         {
+          "description": "EMP_NM contains the full name of the employee.",
+          "id": "1eb3ab73-f91f-4d13-a422-903164bb949a",
+          "is_nullable": false,
+          "is_unique": false,
+          "name": "EMP_NM",
+          "type": "VARCHAR(60)"
+         },
+         {
+          "description": "EMAIL_ADDR stores the email address associated with each employee.",
+          "id": "9ec652e3-84e7-450c-9868-ffbf5345ce8a",
+          "is_nullable": true,
+          "is_unique": false,
+          "name": "EMAIL_ADDR",
+          "type": "VARCHAR(80)"
+         }
+        ],
+        "description": "",
+        "id": "374bb880-48a7-486b-8b5b-3d2799e4726d",
+        "name": "EMP",
+        "pk": [
+         "EMP_ID"
+        ],
+        "type": "base table"
+       },
+       {
+        "columns": [
+         {
+          "description": "ITEM_CD is a unique code identifying each product item.",
+          "id": "c27d935f-84b2-4876-a96e-8641ae5691bf",
+          "is_nullable": true,
+          "is_unique": true,
+          "name": "ITEM_CD",
+          "type": "VARCHAR(8)"
+         },
+         {
+          "description": "ITEM_DESC provides a descriptive name for each product item, including type and packaging.",
+          "id": "e17f2b2c-081e-4cfb-a88a-1a24573d53bd",
+          "is_nullable": false,
+          "is_unique": true,
+          "name": "ITEM_DESC",
+          "type": "VARCHAR(80)"
+         },
+         {
+          "description": "LIST_PRC shows the standard list price for each product item.",
+          "id": "798a2ef1-30b4-4949-b289-d709ae18cfe1",
+          "is_nullable": false,
+          "is_unique": true,
+          "name": "LIST_PRC",
+          "type": "NUMERIC(12,2)"
+         }
+        ],
+        "description": "",
+        "id": "bd5c63b4-449b-45cf-934f-d53d8189ab14",
+        "name": "ITEM",
+        "pk": [
+         "ITEM_CD"
+        ],
+        "type": "base table"
+       },
+       {
+        "columns": [
+         {
+          "description": "ORD_NO is the unique identifier assigned to each order.",
+          "id": "a8986254-3a54-4a0a-a523-2942b16d013c",
+          "is_nullable": true,
+          "is_unique": true,
+          "name": "ORD_NO",
+          "type": "INTEGER"
+         },
+         {
+          "description": "CUST_REF is a unique numeric identifier assigned to each customer in the system.",
+          "id": "3397b6c6-4199-428a-8dd3-ef4fc5490ebc",
+          "is_nullable": false,
+          "is_unique": false,
+          "name": "CUST_REF",
+          "type": "INTEGER"
+         },
+         {
+          "description": "",
+          "id": "5907dc52-fff7-4f97-8cb0-3b142b6fe9c4",
+          "is_nullable": true,
+          "is_unique": false,
+          "name": "APPR_BY",
+          "type": "INTEGER"
+         },
+         {
+          "description": "ORD_DT records the date on which the order was placed.",
+          "id": "b095bd35-a56c-4f27-8102-5eb4fb3b47d5",
+          "is_nullable": false,
+          "is_unique": false,
+          "name": "ORD_DT",
+          "type": "DATE"
+         },
+         {
+          "description": "STS_CD indicates the current status of the order, such as closed, shipped, open, or cancelled.",
+          "id": "65b2565e-17d7-449f-af78-a640b656abe8",
+          "is_nullable": false,
+          "is_unique": false,
+          "name": "STS_CD",
+          "type": "CHAR(2)"
+         },
+         {
+          "description": "TOT_AMT represents the total monetary value of the order.",
+          "id": "9fb45dd3-d531-4a0b-853a-2323079b3dcb",
+          "is_nullable": false,
+          "is_unique": true,
+          "name": "TOT_AMT",
+          "type": "NUMERIC(12,2)"
+         },
+         {
+          "description": "CURR_CD specifies the currency code used for the order's total amount.",
+          "id": "15afda3c-b059-4355-b54d-2eb00946ea9e",
+          "is_nullable": false,
+          "is_unique": false,
+          "name": "CURR_CD",
+          "type": "CHAR(3)"
+         }
+        ],
+        "description": "",
+        "id": "09c5b48a-0225-4b7e-9b7c-16eabe669022",
+        "name": "ORD_HDR",
+        "pk": [
+         "ORD_NO"
+        ],
+        "type": "base table"
+       },
+       {
+        "columns": [
+         {
+          "description": "",
+          "id": "5fa0c712-6172-4a04-9734-7ef19a9871fd",
+          "is_nullable": false,
+          "is_unique": false,
+          "name": "ORD_NO",
+          "type": "INTEGER"
+         },
+         {
+          "description": "LN_NO is the sequential line number assigned to each item in a transaction or order.",
+          "id": "375929e5-f05b-4bb6-b973-a0a28eaf2811",
+          "is_nullable": false,
+          "is_unique": false,
+          "name": "LN_NO",
+          "type": "INTEGER"
+         },
+         {
+          "description": "",
+          "id": "d67552e4-9603-42e7-9f84-40ec8eb57004",
+          "is_nullable": false,
+          "is_unique": false,
+          "name": "ITEM_CD",
+          "type": "VARCHAR(8)"
+         },
+         {
+          "description": "QTY represents the quantity of units ordered or sold for each line item.",
+          "id": "05bb3f27-48e2-4386-aed1-841501ab7b25",
+          "is_nullable": false,
+          "is_unique": false,
+          "name": "QTY",
+          "type": "INTEGER"
+         },
+         {
+          "description": "UNIT_PRC indicates the price per unit for each item in the transaction or order.",
+          "id": "83e9e72e-c398-453b-b97d-c8966735073d",
+          "is_nullable": false,
+          "is_unique": false,
+          "name": "UNIT_PRC",
+          "type": "NUMERIC(12,2)"
+         }
+        ],
+        "description": "",
+        "id": "2ee4ec11-ec66-4471-b0f5-94caf70c7e98",
+        "name": "ORD_LN",
+        "pk": [
+         "ORD_NO",
+         "LN_NO"
+        ],
+        "type": "base table"
+       },
+       {
+        "columns": [
+         {
+          "description": "ORD_NO is the unique identifier assigned to each order in the system.",
+          "id": "080ed846-912f-4cb5-b9f3-1fa04c421c0b",
+          "is_nullable": false,
+          "is_unique": true,
+          "name": "ORD_NO",
+          "type": "INTEGER"
+         },
+         {
+          "description": "PROMO_ID represents the identifier for the promotion associated with an order.",
+          "id": "6dbc8cb2-bc0a-4979-9b6b-53128a14b14a",
+          "is_nullable": false,
+          "is_unique": false,
+          "name": "PROMO_ID",
+          "type": "INTEGER"
+         }
+        ],
+        "description": "",
+        "id": "a44dfcb0-cfe0-4a85-b1d6-338c637e6902",
+        "name": "ORD_PROMO",
+        "pk": [
+         "ORD_NO",
+         "PROMO_ID"
+        ],
+        "type": "base table"
+       },
+       {
+        "columns": [
+         {
+          "description": "PROMO_ID is the unique numeric identifier assigned to each promotion.",
+          "id": "50a03e2b-d918-41cf-8381-4efe93756f4d",
+          "is_nullable": true,
+          "is_unique": true,
+          "name": "PROMO_ID",
+          "type": "INTEGER"
+         },
+         {
+          "description": "PROMO_NM is the name of the promotion as displayed to customers.",
+          "id": "31c153a8-bcf7-444a-a300-8ad8729fc16d",
+          "is_nullable": false,
+          "is_unique": true,
+          "name": "PROMO_NM",
+          "type": "VARCHAR(40)"
+         },
+         {
+          "description": "DISC_PCT represents the percentage discount offered for the promotion.",
+          "id": "15c1a875-0098-422d-adbe-f4d34a2b85ac",
+          "is_nullable": false,
+          "is_unique": false,
+          "name": "DISC_PCT",
+          "type": "NUMERIC(5,2)"
+         }
+        ],
+        "description": "",
+        "id": "4b841c94-0de7-4256-8c8a-56332d46939d",
+        "name": "PROMO",
+        "pk": [
+         "PROMO_ID"
+        ],
+        "type": "base table"
+       }
+      ]
+     }
+    ]
+   }
+  ],
+  "foreign_keys": [
+   {
+    "source_column_id": "5fa0c712-6172-4a04-9734-7ef19a9871fd",
+    "target_column_id": "a8986254-3a54-4a0a-a523-2942b16d013c"
+   }
+  ],
+  "joins": []
+ },
+ "pii": {
+  "already_tagged": 0,
+  "decisions": [
+   {
+    "category": "customer_id",
+    "column_name": "CUST_ID",
+    "confidence": 0.9,
+    "source": "llm",
+    "status": "pii",
+    "table_name": "CUST_MSTR"
+   },
+   {
+    "category": "name",
+    "column_name": "CUST_NM",
+    "confidence": 0.95,
+    "source": "llm",
+    "status": "pii",
+    "table_name": "CUST_MSTR"
+   },
+   {
+    "category": "email_address",
+    "column_name": "EMAIL_ADDR",
+    "confidence": 1.0,
+    "source": "llm",
+    "status": "pii",
+    "table_name": "CUST_MSTR"
+   },
+   {
+    "category": "phone_number",
+    "column_name": "PHONE_NO",
+    "confidence": 0.95,
+    "source": "llm",
+    "status": "pii",
+    "table_name": "CUST_MSTR"
+   },
+   {
+    "category": "other",
+    "column_name": "STS_CD",
+    "confidence": 0.7,
+    "source": "llm",
+    "status": "pii",
+    "table_name": "CUST_MSTR"
+   },
+   {
+    "category": "government_id",
+    "column_name": "TAX_ID",
+    "confidence": 0.99,
+    "source": "rules",
+    "status": "pii",
+    "table_name": "CUST_MSTR"
+   },
+   {
+    "category": "financial_information",
+    "column_name": "CREDIT_LMT",
+    "confidence": 0.7,
+    "source": "llm",
+    "status": "pii",
+    "table_name": "CUST_X"
+   },
+   {
+    "category": null,
+    "column_name": "CURR_CD",
+    "confidence": 1.0,
+    "source": "llm",
+    "status": "not_pii",
+    "table_name": "CUST_X"
+   },
+   {
+    "category": "customer_id",
+    "column_name": "CUST_ID",
+    "confidence": 0.9,
+    "source": "llm",
+    "status": "pii",
+    "table_name": "CUST_X"
+   },
+   {
+    "category": "email_address",
+    "column_name": "EMAIL_ADDR",
+    "confidence": 0.95,
+    "source": "llm",
+    "status": "pii",
+    "table_name": "EMP"
+   },
+   {
+    "category": "employee_id",
+    "column_name": "EMP_ID",
+    "confidence": 0.8,
+    "source": "llm",
+    "status": "pii",
+    "table_name": "EMP"
+   },
+   {
+    "category": "name",
+    "column_name": "EMP_NM",
+    "confidence": 0.95,
+    "source": "llm",
+    "status": "pii",
+    "table_name": "EMP"
+   },
+   {
+    "category": null,
+    "column_name": "ITEM_CD",
+    "confidence": 0.95,
+    "source": "llm",
+    "status": "not_pii",
+    "table_name": "ITEM"
+   },
+   {
+    "category": null,
+    "column_name": "ITEM_DESC",
+    "confidence": 0.99,
+    "source": "llm",
+    "status": "not_pii",
+    "table_name": "ITEM"
+   },
+   {
+    "category": null,
+    "column_name": "LIST_PRC",
+    "confidence": 1.0,
+    "source": "llm",
+    "status": "not_pii",
+    "table_name": "ITEM"
+   },
+   {
+    "category": "user_identifier",
+    "column_name": "APPR_BY",
+    "confidence": 0.7,
+    "source": "llm",
+    "status": "pii",
+    "table_name": "ORD_HDR"
+   },
+   {
+    "category": null,
+    "column_name": "CURR_CD",
+    "confidence": 1.0,
+    "source": "llm",
+    "status": "not_pii",
+    "table_name": "ORD_HDR"
+   },
+   {
+    "category": "customer_reference",
+    "column_name": "CUST_REF",
+    "confidence": 0.7,
+    "source": "llm",
+    "status": "pii",
+    "table_name": "ORD_HDR"
+   },
+   {
+    "category": null,
+    "column_name": "ORD_DT",
+    "confidence": 0.9,
+    "source": "llm",
+    "status": "not_pii",
+    "table_name": "ORD_HDR"
+   },
+   {
+    "category": null,
+    "column_name": "ORD_NO",
+    "confidence": 0.95,
+    "source": "llm",
+    "status": "not_pii",
+    "table_name": "ORD_HDR"
+   },
+   {
+    "category": "other",
+    "column_name": "STS_CD",
+    "confidence": 0.5,
+    "source": "llm",
+    "status": "pii",
+    "table_name": "ORD_HDR"
+   },
+   {
+    "category": null,
+    "column_name": "TOT_AMT",
+    "confidence": 0.99,
+    "source": "llm",
+    "status": "not_pii",
+    "table_name": "ORD_HDR"
+   },
+   {
+    "category": null,
+    "column_name": "ITEM_CD",
+    "confidence": 0.98,
+    "source": "llm",
+    "status": "not_pii",
+    "table_name": "ORD_LN"
+   },
+   {
+    "category": null,
+    "column_name": "LN_NO",
+    "confidence": 0.95,
+    "source": "llm",
+    "status": "not_pii",
+    "table_name": "ORD_LN"
+   },
+   {
+    "category": "other",
+    "column_name": "ORD_NO",
+    "confidence": 0.7,
+    "source": "llm",
+    "status": "pii",
+    "table_name": "ORD_LN"
+   },
+   {
+    "category": null,
+    "column_name": "QTY",
+    "confidence": 1.0,
+    "source": "llm",
+    "status": "not_pii",
+    "table_name": "ORD_LN"
+   },
+   {
+    "category": null,
+    "column_name": "UNIT_PRC",
+    "confidence": 0.99,
+    "source": "llm",
+    "status": "not_pii",
+    "table_name": "ORD_LN"
+   },
+   {
+    "category": "other",
+    "column_name": "ORD_NO",
+    "confidence": 0.7,
+    "source": "llm",
+    "status": "pii",
+    "table_name": "ORD_PROMO"
+   },
+   {
+    "category": null,
+    "column_name": "PROMO_ID",
+    "confidence": 0.99,
+    "source": "llm",
+    "status": "not_pii",
+    "table_name": "ORD_PROMO"
+   },
+   {
+    "category": null,
+    "column_name": "DISC_PCT",
+    "confidence": 0.99,
+    "source": "llm",
+    "status": "not_pii",
+    "table_name": "PROMO"
+   },
+   {
+    "category": null,
+    "column_name": "PROMO_ID",
+    "confidence": 0.95,
+    "source": "llm",
+    "status": "not_pii",
+    "table_name": "PROMO"
+   },
+   {
+    "category": null,
+    "column_name": "PROMO_NM",
+    "confidence": 0.99,
+    "source": "llm",
+    "status": "not_pii",
+    "table_name": "PROMO"
+   }
+  ],
+  "llm_decided": 31,
+  "processed": 32,
+  "review": 0,
+  "rules_decided": 1,
+  "scanned": 32,
+  "tagged": 8
+ },
+ "semantic_layer": {
+  "custom_analyses": [],
+  "semantic_fks": [
+   {
+    "column_attribute_id": "08e5ec12-473b-4e6b-979c-d019583235a0",
+    "column_id": "5fa0c712-6172-4a04-9734-7ef19a9871fd",
+    "use_in_join_paths": true
+   },
+   {
+    "column_attribute_id": "9bdd98f5-75be-40d5-9c6f-eb1551eb278b",
+    "column_id": "5907dc52-fff7-4f97-8cb0-3b142b6fe9c4",
+    "use_in_join_paths": true
+   },
+   {
+    "column_attribute_id": "8db8676e-6a99-4710-a383-f43d185c8765",
+    "column_id": "d67552e4-9603-42e7-9f84-40ec8eb57004",
+    "use_in_join_paths": true
+   }
+  ],
+  "sql_attributes": {
+   "bridge_table": [],
+   "manual": [],
+   "sql": [],
+   "table": []
+  },
+  "terms": [
+   {
+    "columns_attributes": [
+     {
+      "column_id": "7d8e9550-2505-4acb-8245-65da6f8952b3",
+      "description": "TAX_ID represents the customer's tax identification number, formatted as a 10-character code.",
+      "id": "27a0eae3-e3dd-4a64-a61e-45e475ffc749",
+      "name": "Tax Identification Number"
+     },
+     {
+      "column_id": "75a71eab-2dce-4a26-8e30-2cf09b0717c1",
+      "description": "PHONE_NO captures the customer's contact phone number.",
+      "id": "566f7b9b-8656-423f-8fa7-6a937326ba9d",
+      "name": "Phone Number"
+     },
+     {
+      "column_id": "e3b06f42-59e9-4527-94cd-3d481bc5730a",
+      "description": "CUST_ID uniquely identifies each customer in the business system.",
+      "id": "b2176187-9fb8-41a2-a15f-df1845fb19f9",
+      "name": "Customer ID"
+     },
+     {
+      "column_id": "87c50268-1414-4aec-a758-8dfb4cb466a5",
+      "description": "EMAIL_ADDR stores the customer's email address for communication and notifications.",
+      "id": "b81682f3-eeaa-4fe9-a63f-d65807d8d57e",
+      "name": "Email Address"
+     },
+     {
+      "column_id": "4baec568-f883-4189-a226-a7c44c779ffb",
+      "description": "STS_CD shows the customer's current status, with values A for Active, I for Inactive, or H for Hold.",
+      "id": "d44de4da-cef4-4095-98df-e6a7aaf3b270",
+      "name": "Status Code"
+     },
+     {
+      "column_id": "8ccb7fe9-7ebd-4a14-8422-70822ffb0c73",
+      "description": "CUST_NM records the full legal name of the customer.",
+      "id": "f48d702c-4028-4e56-b883-fa5ca649022c",
+      "name": "Customer Name"
+     }
+    ],
+    "description": "A person or organization that purchases goods or services from the business.",
+    "generation_note": null,
+    "generation_status": "generated",
+    "id": "eafa564e-29fd-42b3-8fe3-78d6bceaebb0",
+    "name": "Customer",
+    "represents": [
+     "0e19f11c-8183-44fd-b3de-5b9f18971aec"
+    ]
+   },
+   {
+    "columns_attributes": [
+     {
+      "column_id": "b1178c91-3485-4272-bfe1-c3d105e43a5f",
+      "description": "CREDIT_LMT shows the highest amount of credit a customer can use, formatted as a number with two decimal places.",
+      "id": "0dc5814b-adf6-435f-88be-04c23c7a85ca",
+      "name": "Credit Limit"
+     },
+     {
+      "column_id": "fe597fa5-f919-41b6-841b-93297b4c4d4c",
+      "description": "CUST_ID uniquely identifies each customer for business transactions and credit management.",
+      "id": "24de9954-e12a-4d97-b858-9730ba9a0ea1",
+      "name": "Customer ID"
+     },
+     {
+      "column_id": "701fa831-ddbd-4fca-b3b5-a227095499e4",
+      "description": "CURR_CD specifies the three-character currency code for the customer's credit limit, such as USD or CAD.",
+      "id": "6f943dde-7d65-4aa7-b811-877364584764",
+      "name": "Currency Code"
+     }
+    ],
+    "description": "A person or organization to whom goods or services are sold and who is assigned a credit limit.",
+    "generation_note": null,
+    "generation_status": "generated",
+    "id": "3cc013b1-f0f1-4bc8-a2a7-c84aa6122e94",
+    "name": "Customer (cedar_ridge.main.CUST_X)",
+    "represents": [
+     "6e3e62f3-87c1-4275-957d-de6b3eb1e033"
+    ]
+   },
+   {
+    "columns_attributes": [
+     {
+      "column_id": "9ec652e3-84e7-450c-9868-ffbf5345ce8a",
+      "description": "EMAIL_ADDR provides the employee's email address for business correspondence and notifications.",
+      "id": "93bc232a-8caf-4853-a819-2adfe13c1e4e",
+      "name": "Email Address"
+     },
+     {
+      "column_id": "bb6aa6bf-16fb-4454-ba5b-f3b7f2c77781",
+      "description": "EMP_ID uniquely identifies each employee and is used to indicate which employee approved an order.",
+      "id": "9bdd98f5-75be-40d5-9c6f-eb1551eb278b",
+      "name": "Employee ID"
+     },
+     {
+      "column_id": "1eb3ab73-f91f-4d13-a422-903164bb949a",
+      "description": "EMP_NM records the full name of the employee for identification and communication purposes.",
+      "id": "a32f7f63-633d-4e4c-a9fa-dd170f1e58a7",
+      "name": "Employee Name"
+     }
+    ],
+    "description": "An individual who works for the organization and is uniquely identified by an employee ID.",
+    "generation_note": null,
+    "generation_status": "generated",
+    "id": "0282cdcb-9109-480b-89ab-727efb8c580d",
+    "name": "Employee",
+    "represents": [
+     "374bb880-48a7-486b-8b5b-3d2799e4726d"
+    ]
+   },
+   {
+    "columns_attributes": [
+     {
+      "column_id": "a8986254-3a54-4a0a-a523-2942b16d013c",
+      "description": "ORD_NO uniquely identifies each customer order and is referenced by order line items to associate them with the correct order.",
+      "id": "08e5ec12-473b-4e6b-979c-d019583235a0",
+      "name": "Order Number"
+     },
+     {
+      "column_id": "65b2565e-17d7-449f-af78-a640b656abe8",
+      "description": "STS_CD shows the current status of the order, such as closed, shipped, open, or cancelled, using a two-character code.",
+      "id": "0ded1b41-1318-4483-90cd-0d357c8a4d7a",
+      "name": "Order Status Code"
+     },
+     {
+      "column_id": "3397b6c6-4199-428a-8dd3-ef4fc5490ebc",
+      "description": "CUST_REF identifies the customer who placed the order, linking the order to a specific customer in the system.",
+      "id": "693ec45e-15b3-4da6-b912-9190005b0f0b",
+      "name": "custRef"
+     },
+     {
+      "column_id": "9fb45dd3-d531-4a0b-853a-2323079b3dcb",
+      "description": "TOT_AMT is the total monetary value of the order, recorded as a numeric amount with two decimal places.",
+      "id": "908233fb-b77c-4e5c-a936-460452a7bf07",
+      "name": "Total Amount"
+     },
+     {
+      "column_id": "b095bd35-a56c-4f27-8102-5eb4fb3b47d5",
+      "description": "ORD_DT records the date the order was placed, formatted as YYYY-MM-DD.",
+      "id": "bad0c390-f526-4b5e-a181-1f93b8c6a63a",
+      "name": "Order Date"
+     },
+     {
+      "column_id": "15afda3c-b059-4355-b54d-2eb00946ea9e",
+      "description": "CURR_CD indicates the three-character currency code used for the order's total amount, such as USD or CAD.",
+      "id": "cc9f3d86-bd67-4621-a3f6-5f601782a4f8",
+      "name": "Currency Code"
+     }
+    ],
+    "description": "Represents the main details of a customer order, including its unique identifier, date, status, total amount, and currency.",
+    "generation_note": null,
+    "generation_status": "generated",
+    "id": "4fa61283-1df2-4b00-8880-5513b0e2ca8f",
+    "name": "Order Header",
+    "represents": [
+     "09c5b48a-0225-4b7e-9b7c-16eabe669022"
+    ]
+   },
+   {
+    "columns_attributes": [
+     {
+      "column_id": "05bb3f27-48e2-4386-aed1-841501ab7b25",
+      "description": "QTY records the number of units purchased for each specific item listed in an order line.",
+      "id": "40f11c17-160d-4aaa-bbbb-d2b4aaac50a1",
+      "name": "Quantity"
+     },
+     {
+      "column_id": "375929e5-f05b-4bb6-b973-a0a28eaf2811",
+      "description": "LN_NO shows the position of an item within an order, with each item assigned a sequential line number starting from 1.",
+      "id": "8d5820d9-ba3f-48d3-add9-486b16d021ed",
+      "name": "Line Number"
+     },
+     {
+      "column_id": "83e9e72e-c398-453b-b97d-c8966735073d",
+      "description": "UNIT_PRC displays the price charged for a single unit of the item, formatted as a numeric value with two decimal places.",
+      "id": "93ca164a-f534-4ac4-adc6-013fce6ee78e",
+      "name": "Unit Price"
+     }
+    ],
+    "description": "A specific item or product listed within an order, detailing its quantity and unit price.",
+    "generation_note": null,
+    "generation_status": "generated",
+    "id": "f77a3f35-4ba9-40e5-96d8-11495b01714b",
+    "name": "Order Line Item",
+    "represents": [
+     "2ee4ec11-ec66-4471-b0f5-94caf70c7e98"
+    ]
+   },
+   {
+    "columns_attributes": [
+     {
+      "column_id": "6dbc8cb2-bc0a-4979-9b6b-53128a14b14a",
+      "description": "Indicates the unique promotion assigned to an order, referencing the promotion's identifier as an integer.",
+      "id": "41f2b753-bc85-4549-bc76-0eb8eb52bf35",
+      "name": "Promotion Identifier"
+     },
+     {
+      "column_id": "080ed846-912f-4cb5-b9f3-1fa04c421c0b",
+      "description": "Identifies the specific order to which a promotion has been applied, using a unique integer value.",
+      "id": "a37c9556-1a22-42b7-9f5c-d9f1e6c7a1f6",
+      "name": "Order Number"
+     }
+    ],
+    "description": "Represents the association between an order and a promotion applied to it.",
+    "generation_note": null,
+    "generation_status": "generated",
+    "id": "d08bcfa0-2b7e-41ab-be35-0e75e7bd40aa",
+    "name": "Order Promotion Assignment",
+    "represents": [
+     "a44dfcb0-cfe0-4a85-b1d6-338c637e6902"
+    ]
+   },
+   {
+    "columns_attributes": [
+     {
+      "column_id": "c27d935f-84b2-4876-a96e-8641ae5691bf",
+      "description": "ITEM_CD uniquely identifies each product item and is used to reference products in sales order lines.",
+      "id": "8db8676e-6a99-4710-a383-f43d185c8765",
+      "name": "Item Code"
+     },
+     {
+      "column_id": "e17f2b2c-081e-4cfb-a88a-1a24573d53bd",
+      "description": "ITEM_DESC provides the full descriptive name, including type and packaging, for each product item.",
+      "id": "96f5d3b7-4d63-4436-a7ef-c5a854e890e4",
+      "name": "Item Description"
+     },
+     {
+      "column_id": "798a2ef1-30b4-4949-b289-d709ae18cfe1",
+      "description": "LIST_PRC displays the standard list price for each product item, formatted as a numeric value with two decimal places.",
+      "id": "ba644cd1-01be-4d16-ad61-7e82a5506d10",
+      "name": "List Price"
+     }
+    ],
+    "description": "A distinct product available for sale, identified by a unique code, description, and standard list price.",
+    "generation_note": null,
+    "generation_status": "generated",
+    "id": "e271e761-ac83-4ecd-9c95-69b3374dfd4c",
+    "name": "Product Item",
+    "represents": [
+     "bd5c63b4-449b-45cf-934f-d53d8189ab14"
+    ]
+   },
+   {
+    "columns_attributes": [
+     {
+      "column_id": "31c153a8-bcf7-444a-a300-8ad8729fc16d",
+      "description": "PROMO_NM displays the promotion's name as seen by customers.",
+      "id": "115ff2ec-c7f4-445c-b57b-693786d25e84",
+      "name": "Promotion Name"
+     },
+     {
+      "column_id": "50a03e2b-d918-41cf-8381-4efe93756f4d",
+      "description": "PROMO_ID uniquely identifies each promotion offered to customers.",
+      "id": "b67093b9-7a14-4b55-be8e-72fd3995cc6d",
+      "name": "Promotion ID"
+     },
+     {
+      "column_id": "15c1a875-0098-422d-adbe-f4d34a2b85ac",
+      "description": "DISC_PCT shows the percentage discount applied to purchases during the promotion, formatted as a number with up to two decimal places.",
+      "id": "f658f874-fbcb-4709-b9a8-3e26a220d6d2",
+      "name": "Discount Percentage"
+     }
+    ],
+    "description": "A marketing offer providing a discount to customers.",
+    "generation_note": null,
+    "generation_status": "generated",
+    "id": "1f4c5d0d-70bd-458d-b57a-bd99c67f1a36",
+    "name": "Promotion",
+    "represents": [
+     "4b841c94-0de7-4256-8c8a-56332d46939d"
+    ]
+   }
+  ]
+ },
+ "zones": []
+}
