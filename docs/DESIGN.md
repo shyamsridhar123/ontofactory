@@ -104,9 +104,9 @@ Node: `{"id": str, "cls": str, "label": str, "props": dict, "prov": {"source": s
 
 Edge: `{"src": str, "rel": str, "dst": str, "prov": {...}, "status": ..., "confidence": float}`
 
-Classes: `Entity, Field, Role, Module, Symbol, Event, EntryPoint, WorkItem, Requirement, DecisionCard, Contract, Trusted, Test, Verification, Mutant, Receipt, RoutingDecision, PullRequest, Deployment, Incident`.
+Classes: `Entity, Field, Role, Module, Symbol, Event, EntryPoint, Term, WorkItem, Requirement, DecisionCard, Contract, Trusted, Test, Verification, Mutant, Receipt, RoutingDecision, PullRequest, Deployment, Incident`.
 
-The classes name no framework. An Entity is a type of business record; in a Frappe app it is a DocType. An Event is a point in an entity's lifecycle, such as a doc_events entry. An EntryPoint is a named way in from outside, such as a URL name. In a Django app an Entity is a concrete model, an Event is a signal for a sender, a `save`, `delete` or `clean` override or a state transition, and an EntryPoint is a URL name. The Frappe adapter reads no EntryPoint.
+The classes name no framework. An Entity is a type of business record; in a Frappe app it is a DocType. An Event is a point in an entity's lifecycle, such as a doc_events entry. An EntryPoint is a named way in from outside, such as a URL name. In a Django app an Entity is a concrete model, an Event is a signal for a sender, a `save`, `delete` or `clean` override or a state transition, and an EntryPoint is a URL name. The Frappe adapter reads no EntryPoint. A Term is a business term that a person certified from Auto Ontology's facts. It denotes the Entities and Fields it names.
 
 Allowed triples. Anything else fails `validate()`.
 
@@ -116,6 +116,7 @@ Role canRead Entity             Role canWrite Entity           Role canSubmit En
 Module defines Symbol           Symbol calls Symbol            Module imports Module
 Symbol implements Entity        Symbol handles Event           Event on Entity
 Symbol readsField Field         Symbol writesField Field       Symbol serves EntryPoint
+Term denotes Entity             Term denotes Field
 WorkItem states Requirement     DecisionCard resolves Requirement
 Requirement refinedBy Contract  Contract constrains Symbol     Requirement concerns Entity
 Requirement concerns Field      Trusted guards Symbol          Test verifies Contract

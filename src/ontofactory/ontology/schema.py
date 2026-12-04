@@ -1,7 +1,8 @@
 """Lifecycle ontology schema: classes, relations, allowed triples, required props, semantic types (docs/DESIGN.md).
 
 The classes name no framework. An Entity is a type of business record and an Event a point in its lifecycle; an
-adapter (ontofactory.adapters) reads them from one framework's declarations.
+adapter (ontofactory.adapters) reads them from one framework's declarations. A Term is a business term that a person
+certified (ontology/inferred.py); it denotes the Entities and Fields it names.
 """
 
 from __future__ import annotations
@@ -9,7 +10,7 @@ from __future__ import annotations
 SCHEMA_VERSION = 2  # a saved file of an older version migrates on load (Ontology.load, adapters.migrate)
 
 CLASSES: tuple[str, ...] = (
-    "Entity", "Field", "Role", "Module", "Symbol", "Event", "EntryPoint", "WorkItem", "Requirement",
+    "Entity", "Field", "Role", "Module", "Symbol", "Event", "EntryPoint", "Term", "WorkItem", "Requirement",
     "DecisionCard", "Contract", "Trusted", "Test", "Verification", "Mutant", "Receipt",
     "RoutingDecision", "PullRequest", "Deployment", "Incident",
 )
@@ -31,6 +32,8 @@ ALLOWED: frozenset[tuple[str, str, str]] = frozenset({
     ("Symbol", "readsField", "Field"),
     ("Symbol", "writesField", "Field"),
     ("Symbol", "serves", "EntryPoint"),
+    ("Term", "denotes", "Entity"),
+    ("Term", "denotes", "Field"),
     ("WorkItem", "states", "Requirement"),
     ("DecisionCard", "resolves", "Requirement"),
     ("Requirement", "refinedBy", "Contract"),
