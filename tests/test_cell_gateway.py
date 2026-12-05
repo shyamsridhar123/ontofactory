@@ -103,11 +103,26 @@ def test_a_messages_call_for_the_deployment_goes_upstream_with_the_gateways_toke
     assert line["response_bytes"] == len(b"".join(SSE))
 
 
-@pytest.mark.parametrize("model", ["claude-sonnet-5", "", "azure/claude-opus-5", None])
+@pytest.mark.parametrize("model", ["claude-sonnet-5", "", "azure/claude-opus-5", None, [DEPLOYMENT]])
 def test_another_deployment_is_refused_and_never_goes_upstream(cell, model):
     base, upstream, gw, _ = cell
     status, _, _ = call(f"{base}/anthropic/v1/messages", messages(model))
-    assert status == 403 and upstream.requests == []
+    assert status == 403 and upstream.requests == [] and logged(gw)[-1]["status"] == 403
+
+
+@pytest.mark.parametrize("length", ["-1", "abc"])
+def test_a_content_length_that_is_not_a_byte_count_is_refused_and_logged(cell, length):
+    """A negative length would read the body to the end of the stream, past the MAX_BODY limit."""
+    import socket
+
+    base, upstream, gw, _ = cell
+    body = json.dumps(messages()).encode()
+    with socket.create_connection(("127.0.0.1", int(base.rsplit(":", 1)[1])), timeout=30) as sock:
+        sock.sendall(b"POST /anthropic/v1/messages HTTP/1.0\r\nContent-Type: application/json\r\n"
+                     + f"Content-Length: {length}\r\n\r\n".encode() + body)
+        sock.shutdown(socket.SHUT_WR)
+        reply = sock.recv(200)
+    assert reply.startswith(b"HTTP/1.0 400") and upstream.requests == [] and logged(gw)[-1]["status"] == 400
 
 
 @pytest.mark.parametrize("path", ["/anthropic/v1/models", "/v1/messages", "/anthropic/v1/messages/count_tokens",

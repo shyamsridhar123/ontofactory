@@ -1568,6 +1568,14 @@ def test_a_failing_smoke_rolls_back_to_the_last_good_release_and_smokes_it(f):
         f.runner()._smoke(item)
     assert calls.read_text().split() == ["smoke", "broken"]
 
+    calls = release_guard(f, "bad")  # a rollback that cannot start still reports the smoke failure
+    f.config.deploy.rollback_command = "no-such-program-for-the-guard"
+    with pytest.raises(runner_mod.StageError) as failed:
+        f.runner()._smoke(item)
+    assert "smoke on the bad release" in str(failed.value) and calls.read_text().split() == ["smoke"]
+    assert "the rollback to the last good release failed: `no-such-program-for-the-guard` could not start" in str(
+        failed.value)
+
 
 def test_a_passing_smoke_marks_the_last_good_release_and_no_rollback_command_keeps_the_old_failure(f):
     from ontofactory.lifecycle.model import Item
@@ -2797,6 +2805,21 @@ def test_a_changed_git_config_or_hook_stops_the_run(f, path):
     assert [c.name for c in f.engine.calls] == ["plan"] and len(agent_calls(f)) == 1
 
 
+@pytest.mark.parametrize("cell", [True, False])
+def test_a_ref_moved_in_the_cell_stops_the_run(f, cell):
+    """The cell mounts .git read-only, but on Windows .GIT or GIT~1 reaches the same folder through the writable
+    checkout, so in the cell a change anywhere in .git stops the run. On the host the agent may run git."""
+    f.config.engine.cell = cell
+    f.engine.actions["plan"] = lambda root, spec: git(root, "update-ref", "refs/heads/planted", "HEAD")
+    item = f.runner().run("LFS-1", issue=1)
+    evidence = item.stage("plan").evidence or ""
+    if cell:
+        assert statuses(item)[-1] == ("plan", "failed") and evidence.startswith("systemic: ")
+        assert ".git/refs/heads/planted" in evidence and [c.name for c in f.engine.calls] == ["plan"]
+    else:
+        assert "systemic" not in evidence and ("plan", "passed") in statuses(item)
+
+
 def test_a_credential_shape_in_a_stream_is_stored_and_stops_the_run(f):
     """A stream holding a credential shape is still stored, since the gate recounts the call from it, and the run
     stops naming the line and the shape's kind, never the match, so the secret is rotated before anything else runs."""
@@ -2976,7 +2999,8 @@ def test_every_word_placeholder_in_the_prompts_has_a_neutral_and_a_frappe_text()
 
 CI_SCRIPT = ("import json, os, pathlib, subprocess, sys\n"
              "head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()\n"
-             "pathlib.Path(sys.argv[1]).write_text(json.dumps({'cwd': os.getcwd(), 'head': head}))\n"
+             "secret = os.environ.get('ONTOFACTORY_DECISION_API_KEY')\n"
+             "pathlib.Path(sys.argv[1]).write_text(json.dumps({'cwd': os.getcwd(), 'head': head, 'secret': secret}))\n"
              "print('4 passed in 0.12s' if sys.argv[2] == '0' else '1 failed, 3 passed in 0.12s')\n"
              "sys.exit(int(sys.argv[2]))\n")
 
@@ -2994,13 +3018,14 @@ def check_cell(f, exit_code):
     return trace
 
 
-def test_the_check_cell_tests_a_clean_checkout_of_the_pushed_head_and_posts_the_apps_check_run(f):
+def test_the_check_cell_tests_a_clean_checkout_of_the_pushed_head_and_posts_the_apps_check_run(f, monkeypatch):
+    monkeypatch.setenv("ONTOFACTORY_DECISION_API_KEY", "planted-operator-secret")  # as operator.env sets in a shift
     trace = check_cell(f, 0)
     item = f.runner().run("LFS-1", issue=1)
     assert statuses(item)[-1] == ("smoke", "passed")
     pushed = [r["head"] for r, _ in log_lines(f) if r["kind"] == "push"][-1]
     ran = json.loads((f.tmp / "ci.json").read_text())
-    assert ran["head"] == pushed and Path(ran["cwd"]).resolve() != f.repo.resolve()
+    assert ran["head"] == pushed and Path(ran["cwd"]).resolve() != f.repo.resolve() and ran["secret"] is None
     assert not Path(ran["cwd"]).exists() and git(f.repo, "worktree", "list", "--porcelain").count("worktree ") == 1
     (posted,) = f.github.named("check_run")
     assert posted[1:3] == (pushed, "success") and "4 passed" in posted[4]
@@ -3079,3 +3104,5 @@ def test_the_check_runs_summary_names_no_home_folder(monkeypatch):
         monkeypatch.setenv(name, "C:\\Users\\someone")
     text = "at C:\\Users\\someone\\x, C:/Users/someone/y, /c/Users/someone/z and c:\\users\\SOMEONE\\w"
     assert runner_mod._scrub_home(text) == "at ~\\x, ~/y, ~/z and ~\\w"
+    monkeypatch.setattr(runner_mod, "_short_path", lambda path: "C:\\Users\\SOMEON~1")  # the 8.3 name of the home
+    assert runner_mod._scrub_home("in C:\\Users\\SOMEON~1\\AppData\\Local\\Temp") == "in ~\\AppData\\Local\\Temp"

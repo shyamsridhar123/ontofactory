@@ -934,14 +934,18 @@ class Runner:
 
     def _check_cell(self, head: str) -> tuple[bool, str]:
         """[ci] command on a clean checkout of head, a detached worktree, so only the pushed commit counts; its result
-        goes on head as the App's factory-ci check run. Returns whether it passed and what the stage says."""
+        goes on head as the App's factory-ci check run. Returns whether it passed and what the stage says. The command
+        gets the KEEP environment only: its output goes into the public check run, and a shift's environment holds
+        operator.env."""
+        from ontofactory.engine.claude import host_env
+
         command = self.config.ci.command
         work = Path(tempfile.mkdtemp(prefix="ontofactory-ci-"))
         try:
             self._git("worktree", "add", "--detach", str(work), head)
             try:
                 proc = subprocess.run(command_argv(command), cwd=work, capture_output=True, encoding="utf-8",
-                                      errors="replace", timeout=self.timeout_s)
+                                      errors="replace", timeout=self.timeout_s, env=host_env())
                 passed, tail = proc.returncode == 0, _tail(proc.stdout + proc.stderr)
             except subprocess.TimeoutExpired:
                 passed, tail = False, f"timed out after {self.timeout_s:g} s"
@@ -1533,6 +1537,7 @@ class Runner:
         if moved := _changed(self._git_seen, git_before):  # agent-written code ran outside a call: prove, the tests
             self._stop = (None, f"systemic: {_git_moved(moved, 'outside any agent call since the run started')}")
             raise StageError(self._stop[1])
+        tree_before = self._git_tree() if self.config.engine.cell else None
         result = self.engine.run(prompt, cwd=str(self.repo), allowed_tools=tools,
                                  max_turns=self.config.engine.max_turns, timeout=self.timeout_s)
         add_engine_result(item.metrics, result)
@@ -1545,6 +1550,11 @@ class Runner:
                        "credential shape: rotate the secret before anything else runs")
         if changed := _changed(git_before, git_after):
             why.append(_git_moved(changed, "during the call"))
+        if tree_before is not None and (tampered := [p for p in _changed(tree_before, self._git_tree())
+                                                     if p not in changed]):
+            why.append(f".git changed during the call ({', '.join(tampered)}), though the agent cell mounts it "
+                       "read-only: another name for the folder reached it, so the clone's history or index may be "
+                       "altered; compare the clone with origin first")
         if why and self._stop is None:
             self._stop = (result, "; ".join(why))
         return result
@@ -1556,6 +1566,21 @@ class Runner:
         git_dir = self.repo / ".git"
         files = [git_dir / "config", *(p for p in (git_dir / "hooks").rglob("*") if p.is_file())]
         return {p.relative_to(self.repo).as_posix(): _state_bytes(p) for p in files}
+
+    def _git_tree(self) -> dict[str, bytes | None]:
+        """What an agent call in the cell may not change: every file under .git but logs/ and the index file, and the
+        index's staged entries (a stat refresh rewrites the file alone). The cell mounts .git read-only, but on
+        Windows a case variant or the 8.3 short name of .git reaches the same folder through the writable checkout
+        (2026-12-05, Docker Desktop), so a write by any name shows here. Each file is kept as its sha256, so a large
+        pack is not held in memory. A worktree's .git is a file naming its folder."""
+        git_dir = self.repo / ".git"
+        if not git_dir.is_dir():
+            return {".git": _state_bytes(git_dir)}
+        skip = ("logs", "index")
+        state = {p.relative_to(self.repo).as_posix(): hashlib.sha256(_state_bytes(p) or b"").digest()
+                 for p in git_dir.rglob("*") if p.is_file() and p.relative_to(git_dir).parts[0] not in skip}
+        state[".git/index (staged entries)"] = self._git_proc("ls-files", "--stage", "-z").stdout.encode()
+        return state
 
     def _spec_dir(self, item: Item) -> Path:
         return self.repo / self.config.pdd.specs_dir / item.id
@@ -1647,6 +1672,8 @@ class Runner:
                                   capture_output=True, encoding="utf-8", errors="replace", timeout=self.timeout_s)
         except subprocess.TimeoutExpired as exc:
             raise StageError(f"`{command}` timed out after {self.timeout_s:g} s") from exc
+        except OSError as exc:  # no such program, say; the callers, the release guard among them, catch StageError
+            raise StageError(f"`{command}` could not start: {exc}") from exc
         tail = _tail(proc.stdout + proc.stderr)
         if proc.returncode != 0:
             raise StageError(f"`{command}` exited {proc.returncode}: {tail}")
@@ -1846,11 +1873,23 @@ def _tail(text: str, lines: int = 5) -> str:
 
 
 def _scrub_home(text: str) -> str:
-    """text with the operator's home folder as ~, in each form a Windows tool prints it."""
-    home = str(Path.home())
-    for form in {home, home.replace("\\", "/"), "/" + home[:1].lower() + home[2:].replace("\\", "/")}:
-        text = re.sub(re.escape(form), "~", text, flags=re.IGNORECASE)
+    """text with the operator's home folder as ~, in each form a Windows tool prints it, its 8.3 short form among
+    them: TEMP is often C:\\Users\\ABCDEF~1\\AppData\\Local\\Temp."""
+    for home in {str(Path.home()), _short_path(str(Path.home()))}:
+        for form in {home, home.replace("\\", "/"), "/" + home[:1].lower() + home[2:].replace("\\", "/")}:
+            text = re.sub(re.escape(form), "~", text, flags=re.IGNORECASE)
     return text
+
+
+def _short_path(path: str) -> str:
+    """path's 8.3 short form on Windows; path itself elsewhere, or when the file system has no short name for it."""
+    if os.name != "nt":
+        return path
+    import ctypes
+
+    buf = ctypes.create_unicode_buffer(32768)
+    n = ctypes.windll.kernel32.GetShortPathNameW(path, buf, len(buf))
+    return buf.value if 0 < n < len(buf) else path
 
 
 def _clip(text: str, limit: int) -> str:

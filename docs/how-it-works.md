@@ -130,7 +130,7 @@ The engine refuses to start when:
 - managed settings would apply;
 - az's default account is in another tenant than `ONTOFACTORY_ENGINE_TENANT`.
 
-Three events stop the run: a call without an accounting record, a call whose events hold a credential shape, and a change to `.git/config` or `.git/hooks/`. Nothing such a call changed is committed.
+Three events stop the run: a call without an accounting record, a call whose events hold a credential shape, and a change to `.git/config` or `.git/hooks/`. In the agent cell, a change to any other file under `.git` also stops the run, because the cell mounts `.git` read-only. Nothing such a call changed is committed.
 
 The runner fences paths too. The planning agents may change only `specs/<item-id>/`. Implement and fix may change nothing under `specs/` (except to append a card to their own item's `decision-cards.md`), `.ontofactory/`, `.claude/`, `.github/`, `.gitattributes`, `.gitmodules`, `factory-runs/` or `[project] protected_paths`. A stage that changes anything else fails, and the runner restores those paths. Only a person answers a card: the runner empties any answer or approver an agent writes on a new card. The runner's own git never runs repository hooks. `gh` makes every GitHub API call: issues, labels, comments, pull requests, checks, merges and commit statuses. git pushes and pulls.
 

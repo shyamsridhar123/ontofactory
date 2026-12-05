@@ -376,7 +376,8 @@ A call that stops the run:
 
 - a call that is not counted (`metrics.counted`: no accounting record with all four token counts, a cost and raw events), because a lost sign-in or network would fail every later call the same way;
 - a call whose raw events hold a credential shape (each JSON escape of a line break or tab is read as a space, so a token at the start of a line is seen);
-- a call during which `.git/config` or a file under `.git/hooks/` changed.
+- a call during which `.git/config` or a file under `.git/hooks/` changed;
+- with `[engine] cell` on, a call during which any other file under `.git` changed, except the reflogs under `.git/logs/` and an index rewrite that keeps the staged entries. The cell mounts `.git` read-only, but on Windows a case variant such as `.GIT`, or the 8.3 name `GIT~1`, reaches the same folder through the writable checkout.
 
 Each of these stops the run as systemic. No other agent call starts, nothing the call changed is committed (a fix attempt included), and the stage fails with evidence that starts `systemic:`. Agent-written code also runs outside agent calls, as the operator (prove, the test runs, deploy and smoke). So `.git/config` and `.git/hooks/` must stay as `run()` found them: a change seen before a call refuses the call, and one seen when a stage ends fails the stage, both as systemic. Once an item's calls cost the spend ceiling (60 USD of Claude Code's estimates), the next call is refused.
 

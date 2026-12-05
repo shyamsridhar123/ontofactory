@@ -82,7 +82,7 @@ crosshair = "../ontofactory/.tools/verify/Scripts/crosshair.exe"
 | | `max_turns` | 60 | Turns per agent call |
 | | `cell` | `false` | Each agent call runs in the agent cell: a Linux container with no credential, on a network whose one route out is the model gateway |
 | | `day_cap_usd` | 0 (no cap) | An agent call starts only while the agent calls of the UTC day cost less than this, by Claude Code's estimates. The shift needs it |
-| `[ci]` | `command` | empty (Actions) | The check cell. It runs on a clean checkout of the head that an item pushed, the App posts the result as the `factory-ci` check run, and the ci stage decides on it alone. It needs `[project] github_app` |
+| `[ci]` | `command` | empty (Actions) | The check cell. It runs on a clean checkout of the head that an item pushed, the App posts the result as the `factory-ci` check run, and the ci stage decides on it alone. It needs `[project] github_app`. The command gets only the system variables that the engine keeps, such as `PATH`, `TEMP` and the home folder, because its output is public |
 | `[deploy]` | `command` | empty (skipped) | The deploy command |
 | | `good_command` | empty | The release guard. After smoke passes, it marks the running release as the last good one |
 | | `rollback_command` | empty (no guard) | The release guard. After smoke fails, it deploys the last good release again, and smoke runs on it. The smoke stage still fails |

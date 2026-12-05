@@ -137,6 +137,8 @@ def main(argv: list[str] | None = None) -> int:
             work = scratch(repo, good)
             try:
                 print(f"release_drill: {runner(work, config)._shell(config.deploy.command, ITEM)}")
+                if good_command:  # a planted release that passed smoke was marked good: mark the good one again
+                    print(f"release_drill: marked good again: {base._shell(good_command, ITEM)}")
             finally:
                 drop(repo, work)
     print("release_drill: PASS" if not failed else f"release_drill: FAIL {'; '.join(failed)}")

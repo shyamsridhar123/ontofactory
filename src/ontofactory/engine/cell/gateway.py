@@ -63,7 +63,7 @@ class Gateway:
             raise Refused(400, "the body is not JSON") from None
         if not isinstance(request, dict):
             raise Refused(400, "the body is not a JSON object")
-        if request.get("model") not in self.deployments:
+        if not isinstance(model := request.get("model"), str) or model not in self.deployments:
             raise Refused(403, f"{PATH} passes only the deployments {', '.join(sorted(self.deployments))}")
         return self.upstream + "/v1/messages" + (f"?{url.query}" if url.query else ""), request
 
@@ -85,7 +85,10 @@ def serve(gateway: Gateway, host: str, port: int) -> ThreadingHTTPServer:
             record = {"method": "POST", "path": urllib.parse.urlsplit(self.path).path, "deployment": "",
                       "request_sha256": "", "response_sha256": "", "response_bytes": 0}
             try:
-                size = int(self.headers.get("Content-Length") or 0)
+                length = (self.headers.get("Content-Length") or "0").strip()
+                if not (length.isascii() and length.isdigit()):  # int() takes "-1", and read(-1) reads to the end
+                    raise Refused(400, "the Content-Length is not a number of bytes")
+                size = int(length)
                 if size > MAX_BODY:
                     raise Refused(413, f"the body is larger than {MAX_BODY} bytes")
                 body = self.rfile.read(size)
