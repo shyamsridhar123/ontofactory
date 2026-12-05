@@ -9,6 +9,11 @@ conversions), writes app.json and the key to --out (default ~/.ontofactory/githu
 exits. Install the App on the target repository only. The key never goes to stdout or into a repository, and the
 client secret and webhook secret in GitHub's reply are not kept.
 
+    python tools/github_app.py --ruleset OWNER/REPO [--out DIR]
+
+puts the ruleset named ontofactory on the repository's default branch: a commit reaches it only with the App's
+factory-ci check run, the check cell's verdict (lifecycle/runner.py), and no one bypasses the rule.
+
 The App gets the permissions the runner's writes need and no more: checks, contents, issues, pull requests and commit
 statuses to write, metadata to read. It has no workflows permission, so it cannot push a change to .github/workflows.
 """
@@ -19,6 +24,8 @@ import argparse
 import html
 import json
 import secrets
+import shutil
+import subprocess
 import sys
 import urllib.parse
 import urllib.request
@@ -27,6 +34,7 @@ from pathlib import Path
 
 PERMISSIONS = {"checks": "write", "contents": "write", "issues": "write", "pull_requests": "write",
                "statuses": "write", "metadata": "read"}
+RULESET = "ontofactory"
 
 
 def manifest(owner: str, name: str, redirect: str) -> dict:
@@ -56,13 +64,46 @@ def save(app: dict, out: Path) -> Path:
     return meta
 
 
+def ruleset(app_id: int) -> dict:
+    """The default branch takes only commits that carry the App's factory-ci check run, and no one bypasses it."""
+    return {"name": RULESET, "target": "branch", "enforcement": "active", "bypass_actors": [],
+            "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
+            "rules": [{"type": "required_status_checks", "parameters": {
+                "strict_required_status_checks_policy": False,
+                "required_status_checks": [{"context": "factory-ci", "integration_id": app_id}]}}]}
+
+
+def put_ruleset(repo: str, out: Path) -> int:
+    """Create the ruleset, or replace the one of that name, with the operator's gh sign-in. GitHub takes an App as a
+    check's source only once the App is installed and has posted a check run (tools/spoof_check.py posts one)."""
+    app_id = json.loads((out / "app.json").read_text(encoding="utf-8"))["app_id"]
+    gh = shutil.which("gh") or "gh"
+    listed = json.loads(subprocess.run([gh, "api", f"repos/{repo}/rulesets"], capture_output=True, check=True,
+                                       encoding="utf-8").stdout)
+    found = [r["id"] for r in listed if r["name"] == RULESET]
+    method, path = ("PUT", f"repos/{repo}/rulesets/{found[0]}") if found else ("POST", f"repos/{repo}/rulesets")
+    proc = subprocess.run([gh, "api", "--method", method, path, "--input", "-"], input=json.dumps(ruleset(app_id)),
+                          capture_output=True, encoding="utf-8")
+    if proc.returncode:
+        raise SystemExit(f"github_app: {method} {path} failed: {proc.stderr.strip()[-400:]}")
+    print(f"github_app: ruleset {RULESET} ({json.loads(proc.stdout)['id']}) on {repo}'s default branch requires "
+          f"factory-ci from App {app_id}, with no bypass")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    p.add_argument("--owner", required=True, help="the GitHub user that owns the App and the repositories")
+    p.add_argument("--owner", help="the GitHub user that owns the App and the repositories")
     p.add_argument("--name", default="ontofactory-dark-factory", help="the App's name on GitHub")
     p.add_argument("--out", type=Path, default=Path.home() / ".ontofactory" / "github-app")
     p.add_argument("--port", type=int, default=8765)
+    p.add_argument("--ruleset", metavar="OWNER/REPO", help="instead of creating the App: put the ruleset that requires "
+                   "the App's factory-ci check run on the repository's default branch")
     args = p.parse_args(argv)
+    if args.ruleset:
+        return put_ruleset(args.ruleset, args.out)
+    if not args.owner:
+        p.error("--owner is needed to create the App")
     state, done = secrets.token_urlsafe(16), []
     body = manifest(args.owner, args.name, f"http://127.0.0.1:{args.port}/done")
     form = (f'<form id="f" method="post" action="https://github.com/settings/apps/new?state={state}">'

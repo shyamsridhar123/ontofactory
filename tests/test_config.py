@@ -209,6 +209,16 @@ def test_adapter_keys_load_into_settings_and_other_unknown_keys_still_fail(tmp_p
         from_dict({"ontology": {"settings": {}}})
 
 
+def test_the_check_cell_needs_the_app_because_only_an_app_posts_check_runs(tmp_path):
+    config = load_config(write(tmp_path, '[project]\ngithub_app = true\n[ci]\ncommand = "bash sandbox/test-app.sh"\n'))
+    assert config.project.github_app is True and config.ci.command == "bash sandbox/test-app.sh"
+    assert Config().project.github_app is False and Config().ci.command == ""
+    with pytest.raises(ConfigError, match=r"\[ci\] command needs \[project\] github_app = true"):
+        from_dict({"ci": {"command": "bash sandbox/test-app.sh"}})
+    with pytest.raises(ConfigError, match="expected true or false"):
+        from_dict({"project": {"github_app": "yes"}})
+
+
 def test_the_operator_env_sets_only_what_the_environment_lacks(monkeypatch, tmp_path):
     env = {"ONTOFACTORY_T_SET": "shell"}
     monkeypatch.setattr(config.os, "environ", env)

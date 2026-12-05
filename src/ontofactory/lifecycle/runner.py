@@ -881,7 +881,7 @@ class Runner:
         receipt = self._spec_dir(item) / RECEIPT_FILE
         if not receipt.is_file():
             raise StageError(f"no {RECEIPT_FILE} in {self._spec_rel(item)}: verify has not passed")
-        self._git("push", "origin", branch)  # no -u: the runner's git writes nothing to .git/config (_run_stage)
+        self._push(branch)  # no -u: the runner's git writes nothing to .git/config (_run_stage)
         body = self._pr_body(item, receipt.read_text(encoding="utf-8"))
         if item.pr_url:  # a re-run after verify: the PR body must carry the receipt verify just wrote
             self.github.pr_edit(item.pr_url, body)
@@ -899,6 +899,12 @@ class Runner:
         pushed = [rec["head"] for rec in self._lines(item.id) if rec["kind"] == "push"]
         if not pushed:
             raise StageError(f"{item.id} has no push line in the factory log: restart from pr")
+        if self.config.ci.command:  # the check cell decides, and the repository's own checks do not gate
+            passed, said = self._check_cell(pushed[-1])
+            self._log(item, "ci", head=pushed[-1], passed=passed)
+            if not passed:
+                raise StageError(said)
+            return "passed", said
         passed, checks = self.github.pr_checks_wait(item.pr_url, timeout_s=self.ci_timeout_s, poll_s=self.ci_poll_s,
                                                     head=pushed[-1])
         summary = ", ".join(f"{c.get('name') or c.get('context') or '?'} "
@@ -911,6 +917,26 @@ class Runner:
         if not passed:
             raise StageError(f"CI did not pass for {item.pr_url}: {summary or 'no checks reported'}")
         return "passed", f"{len(checks)} check(s): {summary}"
+
+    def _check_cell(self, head: str) -> tuple[bool, str]:
+        """[ci] command on a clean checkout of head, a detached worktree, so only the pushed commit counts; its result
+        goes on head as the App's factory-ci check run. Returns whether it passed and what the stage says."""
+        command = self.config.ci.command
+        work = Path(tempfile.mkdtemp(prefix="ontofactory-ci-"))
+        try:
+            self._git("worktree", "add", "--detach", str(work), head)
+            try:
+                proc = subprocess.run(command_argv(command), cwd=work, capture_output=True, encoding="utf-8",
+                                      errors="replace", timeout=self.timeout_s)
+                passed, tail = proc.returncode == 0, _tail(proc.stdout + proc.stderr)
+            except subprocess.TimeoutExpired:
+                passed, tail = False, f"timed out after {self.timeout_s:g} s"
+        finally:
+            self._git_proc("worktree", "remove", "--force", str(work))
+            shutil.rmtree(work, ignore_errors=True)
+        verdict, tail = "passed" if passed else "failed", _scrub_home(tail)  # the check run is public
+        self.github.check_run(head, "success" if passed else "failure", f"`{command}` {verdict}", tail or "no output")
+        return passed, f"check cell: `{command}` on a clean checkout of {head[:12]} {verdict}: {tail}"
 
     def _approve(self, item: Item) -> tuple[str, str]:
         approver = self.config.approval.approver
@@ -1275,7 +1301,7 @@ class Runner:
         workflow and opens no PR round."""
         if sha not in self._published:
             if not self._git("branch", "-r", "--contains", sha):
-                self._git("push", "origin", f"{sha}:refs/ontofactory/{item_id}/{sha}")
+                self._push(f"{sha}:refs/ontofactory/{item_id}/{sha}")
             self._published.add(sha)
 
     def _base(self, item: Item) -> str:
@@ -1557,17 +1583,25 @@ class Runner:
         probe = path.replace("*", "x")
         return self._git_proc("check-ignore", "-q", "--no-index", probe).returncode == 0
 
-    def _git(self, *args: str) -> str:
-        proc = self._git_proc(*args)
+    def _git(self, *args: str, env: dict | None = None) -> str:
+        proc = self._git_proc(*args, env=env)
         if proc.returncode != 0:
             raise StageError(f"git {' '.join(args)} failed: {(proc.stderr or proc.stdout).strip()}")
         return proc.stdout.strip()
 
-    def _git_proc(self, *args: str) -> subprocess.CompletedProcess:
+    def _git_proc(self, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
         # an agent can write .git/hooks; the runner's own git never runs them or an fsmonitor
         hardened = ["-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false"]
         return subprocess.run(["git", *hardened, *args], cwd=self.repo, capture_output=True, encoding="utf-8",
-                              errors="replace")
+                              errors="replace", env=env)
+
+    def _push(self, refspec: str) -> None:
+        """git push to origin; as the App when the GitHub wrapper has its token (GitHub.git_env), never the operator."""
+        git_env = getattr(self.github, "git_env", None)
+        env = git_env() if git_env else None
+        if env is not None and self._git("remote", "get-url", "--push", "origin").startswith(("git@", "ssh://")):
+            raise StageError("origin pushes over SSH with the operator's key: the App pushes over https only")
+        self._git("push", "origin", refspec, env=env)
 
     def _shell(self, command: str, item: Item) -> str:
         """Run a configured command (no shell; {item} becomes the item id); returns its output tail."""
@@ -1753,6 +1787,14 @@ def _tail(text: str, lines: int = 5) -> str:
     return _clip(" | ".join(kept), 600)
 
 
+def _scrub_home(text: str) -> str:
+    """text with the operator's home folder as ~, in each form a Windows tool prints it."""
+    home = str(Path.home())
+    for form in {home, home.replace("\\", "/"), "/" + home[:1].lower() + home[2:].replace("\\", "/")}:
+        text = re.sub(re.escape(form), "~", text, flags=re.IGNORECASE)
+    return text
+
+
 def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit - 3] + "..."
 
@@ -1844,6 +1886,10 @@ def _default_github(config: Config):
 
     if not config.project.github:
         raise ValueError("[project] github (owner/repo) must be set for the runner to use GitHub")
+    if config.project.github_app:
+        from ontofactory.engine.app import AppToken
+
+        return GitHub(config.project.github, token=AppToken(config.project.github))
     return GitHub(config.project.github)
 
 

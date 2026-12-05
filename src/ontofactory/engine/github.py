@@ -1,7 +1,11 @@
-"""gh CLI wrapper: argument lists only, JSON output, bodies through temp files, every call logged."""
+"""gh CLI wrapper: argument lists only, JSON output, bodies through temp files, every call logged.
+
+With a token (engine/app.py's AppToken), every gh call and every push the runner makes goes as the factory's GitHub
+App installation, never as the operator's own sign-in."""
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import subprocess
@@ -19,6 +23,8 @@ PENDING = {"", "PENDING", "EXPECTED"}  # CheckRun with no conclusion yet, or Sta
 RECORD_CONTEXTS = ("ontofactory/", "mission-gate/")
 MERGE_METHODS = ("merge", "squash", "rebase")
 GH_TIMEOUT_S = 300
+CHECK_RUN = "factory-ci"  # the check cell's check run; the ruleset on main requires it from the App
+CONCLUSIONS = ("success", "failure")
 
 
 class GhError(RuntimeError):
@@ -26,9 +32,10 @@ class GhError(RuntimeError):
 
 
 class GitHub:
-    def __init__(self, repo: str, gh: str = "gh") -> None:
+    def __init__(self, repo: str, gh: str = "gh", token=None) -> None:
         self.repo = repo
         self.gh = gh
+        self.token = token  # None: gh's own sign-in; a callable: the App installation token each call sets as GH_TOKEN
         self.calls: list[dict] = []  # {"argv": [...], "returncode": int | None}, bodies shown as "<body>"
 
     def issue_view(self, ref: str | int) -> dict:
@@ -98,6 +105,24 @@ class GitHub:
         self._gh("api", "--method", "POST", f"repos/{self.repo}/statuses/{sha}", "-f", f"state={state}",
                  "-f", f"context={context}", "-f", f"description={description}")
 
+    def check_run(self, sha: str, conclusion: str, title: str, summary: str, name: str = CHECK_RUN) -> None:
+        """Post a completed check run on sha. GitHub takes check runs from an App only, so this needs the token."""
+        if conclusion not in CONCLUSIONS:
+            raise ValueError(f"conclusion must be one of {CONCLUSIONS}, got {conclusion!r}")
+        self._gh("api", "--method", "POST", f"repos/{self.repo}/check-runs", "-f", f"name={name}",
+                 "-f", f"head_sha={sha}", "-f", "status=completed", "-f", f"conclusion={conclusion}",
+                 "-f", f"output[title]={title}", "-f", f"output[summary]={summary}")
+
+    def git_env(self) -> dict[str, str] | None:
+        """The environment for a git push as the App: an Authorization header for https://github.com/ set through
+        GIT_CONFIG_*, never argv, with no credential helper or prompt to fall back on. None without a token."""
+        if self.token is None:
+            return None
+        basic = base64.b64encode(f"x-access-token:{self._token()}".encode()).decode()
+        return {**os.environ, "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "http.https://github.com/.extraheader",
+                "GIT_CONFIG_VALUE_0": f"AUTHORIZATION: basic {basic}", "GIT_CONFIG_KEY_1": "credential.helper",
+                "GIT_CONFIG_VALUE_1": "", "GIT_TERMINAL_PROMPT": "0"}
+
     def pr_comment(self, ref: str | int, body: str) -> str:
         return _last_line(self._gh("pr", "comment", str(ref), body=body))
 
@@ -126,10 +151,11 @@ class GitHub:
             entry = {"argv": ["<body>" if a == path else a for a in argv], "returncode": None}
             self.calls.append(entry)
             shown = " ".join(entry["argv"])
+            env = None if self.token is None else {**os.environ, "GH_TOKEN": self._token(shown)}
             try:
                 proc = subprocess.run(
                     argv, stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", errors="replace",
-                    timeout=GH_TIMEOUT_S,
+                    timeout=GH_TIMEOUT_S, env=env,
                 )
             except (OSError, subprocess.TimeoutExpired) as exc:
                 raise GhError(f"{shown}: {exc}") from exc
@@ -137,6 +163,13 @@ class GitHub:
         if proc.returncode != 0:
             raise GhError(f"{shown} exited {proc.returncode}: {proc.stderr.strip()[-500:]}")
         return proc.stdout
+
+
+    def _token(self, shown: str = "git push") -> str:
+        try:
+            return self.token()
+        except (OSError, ValueError, KeyError) as exc:  # urllib's errors are OSErrors
+            raise GhError(f"{shown}: no App installation token: {type(exc).__name__}: {exc}") from exc
 
 
 @contextmanager

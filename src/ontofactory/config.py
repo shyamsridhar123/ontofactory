@@ -48,6 +48,9 @@ class ProjectConfig:
     # paths the implement and fix agents may not change, on top of specs/, .ontofactory/, .claude/,
     # .github/, .gitattributes, .gitmodules and the run record (a trailing / names a directory)
     protected_paths: list[str] = field(default_factory=list)
+    # true: every GitHub write of the runner (gh calls and pushes) goes as the factory's GitHub App, saved under
+    # ~/.ontofactory/github-app by tools/github_app.py and installed on this repository (engine/app.py)
+    github_app: bool = False
 
 
 @dataclass
@@ -103,6 +106,14 @@ class EngineConfig:
 
 
 @dataclass
+class CiConfig:
+    # the check cell: run on a clean checkout of the head the item pushed; its result is the App's factory-ci check
+    # run, which the ruleset on main requires, and the ci stage decides on it alone. Empty: the ci stage waits for
+    # the repository's own checks (Actions).
+    command: str = ""
+
+
+@dataclass
 class DeployConfig:
     command: str = ""  # empty: the deploy stage is skipped
 
@@ -143,6 +154,7 @@ class Config:
     pdd: PddConfig = field(default_factory=PddConfig)
     tests: RepoTestsConfig = field(default_factory=RepoTestsConfig)
     engine: EngineConfig = field(default_factory=EngineConfig)
+    ci: CiConfig = field(default_factory=CiConfig)
     deploy: DeployConfig = field(default_factory=DeployConfig)
     smoke: SmokeConfig = field(default_factory=SmokeConfig)
     approval: ApprovalConfig = field(default_factory=ApprovalConfig)
@@ -279,6 +291,8 @@ def _check(config: Config, where: str) -> None:
         problems.append(f"[pdd] max_fix_attempts must be >= 0, got {config.pdd.max_fix_attempts}")
     if config.engine.max_turns < 1:
         problems.append(f"[engine] max_turns must be >= 1, got {config.engine.max_turns}")
+    if config.ci.command and not config.project.github_app:
+        problems.append("[ci] command needs [project] github_app = true: GitHub takes check runs from an App only")
     if not config.project.default_branch:
         problems.append("[project] default_branch must not be empty")
     if problems:

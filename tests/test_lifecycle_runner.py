@@ -183,6 +183,9 @@ class FakeGitHub:
         self.calls.append(("pr_merge", ref, method, match_head_commit))
         git(self.origin, "update-ref", "refs/heads/main", f"refs/heads/{self.heads[ref]}")  # stands in for the squash
 
+    def check_run(self, sha, conclusion, title, summary):
+        self.calls.append(("check_run", sha, conclusion, title, summary))
+
     def status(self, sha, context, description, state="success"):
         if self.strict:
             git(self.origin, "cat-file", "-e", f"{sha}^{{commit}}")
@@ -2892,3 +2895,68 @@ def test_every_word_placeholder_in_the_prompts_has_a_neutral_and_a_frappe_text()
     for name in sorted(p.stem for p in PROMPTS_DIR.glob("*.md")):
         prompt, _ = render_template(name, dict(NEUTRAL_WORDS))
         assert not any("{" + w + "}" in prompt for w in words), name
+
+
+CI_SCRIPT = ("import json, os, pathlib, subprocess, sys\n"
+             "head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()\n"
+             "pathlib.Path(sys.argv[1]).write_text(json.dumps({'cwd': os.getcwd(), 'head': head}))\n"
+             "print('4 passed in 0.12s' if sys.argv[2] == '0' else '1 failed, 3 passed in 0.12s')\n"
+             "sys.exit(int(sys.argv[2]))\n")
+
+
+def check_cell(f, exit_code):
+    """The test lane with [ci] command set: the check cell's script records where it ran and on which commit, and
+    every push asks the App for its git environment, here one that traces git to a file."""
+    f.route = {"lane": "test", "work_type": "chore", "load_graph": False, "abstained": False}
+    (f.tmp / "scripts" / "ci.py").write_text(CI_SCRIPT)
+    f.config.project.github_app = True
+    f.config.ci.command = (f'"{posix(sys.executable)}" "{posix(f.tmp / "scripts" / "ci.py")}" '
+                           f'"{posix(f.tmp / "ci.json")}" {exit_code}')
+    trace = f.tmp / "push-trace.txt"
+    f.github.git_env = lambda: f.github.calls.append(("git_env",)) or {**os.environ, "GIT_TRACE": str(trace)}
+    return trace
+
+
+def test_the_check_cell_tests_a_clean_checkout_of_the_pushed_head_and_posts_the_apps_check_run(f):
+    trace = check_cell(f, 0)
+    item = f.runner().run("LFS-1", issue=1)
+    assert statuses(item)[-1] == ("smoke", "passed")
+    pushed = [r["head"] for r, _ in log_lines(f) if r["kind"] == "push"][-1]
+    ran = json.loads((f.tmp / "ci.json").read_text())
+    assert ran["head"] == pushed and Path(ran["cwd"]).resolve() != f.repo.resolve()
+    assert not Path(ran["cwd"]).exists() and git(f.repo, "worktree", "list", "--porcelain").count("worktree ") == 1
+    (posted,) = f.github.named("check_run")
+    assert posted[1:3] == (pushed, "success") and "4 passed" in posted[4]
+    assert f.github.named("pr_checks_wait") == []  # the repository's own checks do not gate
+    assert [(r["head"], r["passed"]) for r, _ in log_lines(f) if r["kind"] == "ci"] == [(pushed, True)]
+    assert "check cell" in item.stage("ci").evidence
+    pushes = [line for line in trace.read_text().splitlines() if "git push" in line]  # every push went as the App
+    assert len(pushes) == len(f.github.named("git_env")) >= 1
+
+
+def test_a_failing_check_cell_posts_a_failed_check_run_and_fails_ci(f):
+    check_cell(f, 1)
+    item = f.runner().run("LFS-1", issue=1)
+    assert statuses(item)[-1] == ("ci", "failed") and "1 failed" in item.stage("ci").evidence
+    assert [c[2] for c in f.github.named("check_run")] == ["failure"]
+    assert [r["passed"] for r, _ in log_lines(f) if r["kind"] == "ci"] == [False]
+    assert f.github.named("pr_merge") == []
+
+
+def test_the_app_refuses_to_push_over_ssh_with_the_operators_key(f, monkeypatch):
+    """The guard reads the push URL after insteadOf rewriting, as the push uses it; the operator's own git config
+    (which can rewrite git@github.com: to https) is left out here so the URL stays SSH and nothing reaches a network."""
+    check_cell(f, 0)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    git(f.repo, "remote", "set-url", "--push", "origin", "git@github.com:o/r.git")
+    with pytest.raises(runner_mod.StageError, match="SSH"):
+        f.runner().run("LFS-1", issue=1)
+    assert f.github.named("pr_create") == [] and not (f.tmp / "push-trace.txt").exists()
+
+
+def test_the_check_runs_summary_names_no_home_folder(monkeypatch):
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, "C:\\Users\\someone")
+    text = "at C:\\Users\\someone\\x, C:/Users/someone/y, /c/Users/someone/z and c:\\users\\SOMEONE\\w"
+    assert runner_mod._scrub_home(text) == "at ~\\x, ~/y, ~/z and ~\\w"
