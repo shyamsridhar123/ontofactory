@@ -1507,6 +1507,26 @@ def test_bare_program_names_resolve_through_path(monkeypatch):
     assert runner_mod.resolve_program(["no-such-tool"]) == ["no-such-tool"]
 
 
+def test_a_bash_that_would_start_wsl_becomes_git_bash(monkeypatch, tmp_path):
+    """Regression (2026-12-05, the release drill under Phoenix): a PATH without Git's usr\\bin finds WSL's
+    System32\\bash.exe first, and the planted release was built and started in WSL's docker."""
+    from ontofactory.lifecycle import runner as runner_mod
+
+    windows, git = tmp_path / "Windows", tmp_path / "Git"
+    (git / "bin").mkdir(parents=True)
+    (git / "bin" / "bash.exe").write_text("")
+    found = {"bash": str(windows / "System32" / "bash.exe"), "git": str(git / "cmd" / "git.exe")}
+    monkeypatch.setenv("SystemRoot", str(windows))
+    monkeypatch.setattr(runner_mod.shutil, "which", found.get)
+    git_bash = str(git / "bin" / "bash.exe")
+    assert runner_mod.resolve_program(["bash", "sandbox/deploy.sh"]) == [git_bash, "sandbox/deploy.sh"]
+    found["bash"] = r"C:\Users\x\AppData\Local\Microsoft\WindowsApps\bash.exe"
+    assert runner_mod.resolve_program(["bash"]) == [git_bash]
+    found.pop("git")
+    with pytest.raises(FileNotFoundError, match="starts WSL"):
+        runner_mod.resolve_program(["bash", "sandbox/deploy.sh"])
+
+
 def test_shell_runs_the_path_resolved_program(f, monkeypatch):
     from ontofactory.lifecycle import runner as runner_mod
     from ontofactory.lifecycle.model import Item

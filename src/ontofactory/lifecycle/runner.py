@@ -1699,12 +1699,33 @@ def command_argv(command: str) -> list[str]:
 def resolve_program(argv: list[str]) -> list[str]:
     """Replace a bare program name with its PATH match. Without a shell, Windows CreateProcess looks in
     System32 before PATH, so "bash" ran WSL's bash.exe instead of Git Bash (2026-11-26, item LFS-3 on the
-    sandbox app: WSL's docker saw no sandbox containers). shutil.which follows PATH order, as a shell would."""
+    sandbox app: WSL's docker saw no sandbox containers). shutil.which follows PATH order, as a shell would.
+    A PATH without Git's bash still finds WSL's first, as under Phoenix and Task Scheduler (2026-12-05: the
+    release drill built and started the sandbox in WSL's docker), so a bare "bash" that would start WSL becomes
+    Git for Windows' bash. To run WSL's bash, give its full path."""
     if argv and not os.path.dirname(argv[0]):
         found = shutil.which(argv[0])
+        if found and argv[0].lower() in ("bash", "bash.exe") and _starts_wsl(found):
+            found = _git_bash()
+            if not found:
+                raise FileNotFoundError("the bash on PATH starts WSL, whose docker is not the sandbox's, and there is "
+                                        "no Git for Windows bash above the git on PATH")
         if found:
             return [found, *argv[1:]]
     return argv
+
+
+def _starts_wsl(path: str) -> bool:
+    """System32\\bash.exe and the WindowsApps alias bash.exe start WSL."""
+    p = path.lower()
+    return p.startswith(os.environ.get("SystemRoot", r"C:\Windows").lower() + os.sep) or "\\windowsapps\\" in p
+
+
+def _git_bash() -> str | None:
+    """Git for Windows' bin\\bash.exe, which puts Git's own tools on PATH, in a folder above the git that PATH finds
+    (cmd\\git.exe, or mingw64\\bin\\git.exe in a Git Bash shell)."""
+    git = shutil.which("git")
+    return next((str(b) for d in Path(git).parents if (b := d / "bin" / "bash.exe").is_file()), None) if git else None
 
 
 def _order(item: Item) -> tuple[str, ...]:
