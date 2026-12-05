@@ -44,8 +44,7 @@ class NoGitHub:
 
 
 def git(repo: Path, *args: str) -> str:
-    return subprocess.run(["git", "-c", "core.hooksPath=" + str(Path(tempfile.gettempdir()) / "no-hooks"), *args],
-                          cwd=repo, capture_output=True, encoding="utf-8", check=True).stdout.strip()
+    return subprocess.run(["git", *args], cwd=repo, capture_output=True, encoding="utf-8", check=True).stdout.strip()
 
 
 def deployed(repo: Path, project: str) -> str | None:
