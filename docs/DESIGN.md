@@ -495,6 +495,19 @@ Any other rule is a MISMATCH. `--lean` prints `<seq> <verdict>` of the lean fact
 
 Route lines of rule version 7 or earlier can record `concepts`, `ontology_sha256` and `state_facts`, and those of rule version 6 or earlier `lane_source` `typed-fact` and `typed_fact_*` keys. Replay answers them from a checkout of the commit that wrote them (`--at`).
 
+### Guards for runs with no person
+
+These guards let the factory run issues on a schedule, with no person at the console. They are the lean cut of the dark factory research.
+
+| Guard | Code | What it does |
+| --- | --- | --- |
+| Intake filter | `lifecycle/intake.py`, `[intake] allow` | The repositories are public, so anyone can open an issue, and issue text reaches the agents. The runner takes an issue only when it has the `factory:go` label, and allowed logins opened it and put the label on. |
+| Agent cell | `engine/claude.py` (cell mode), `engine/cell/` | Each agent call is a `docker run` of a Linux image on a Docker network with no route out. The container gets the checkout and no credential. Its one way out is the model gateway, `engine/cell/gateway.py`. The gateway passes `POST /anthropic/v1/messages` for the allowed deployments only, sends its own bearer token, and logs the sha256 of each body, never the body. The engine writes the token only while a call runs. |
+| GitHub App | `engine/app.py`, `[project] github_app` | gh and git push use an installation token for one repository. The token comes from a JSON Web Token that the App's key signs, with the standard library only. |
+| Check cell | `Runner._check_cell`, `[ci] command` | The ci stage runs the command on a clean `git worktree add --detach` checkout of the pushed head. The App posts the result as the `factory-ci` check run, and the ci stage decides on it alone. A ruleset on the default branch requires that check run from the App, with no bypass (`tools/github_app.py --ruleset`). Only an App can post a check run, so a person's token cannot satisfy the ruleset. `tools/spoof_check.py` checks this on a probe pull request. |
+| Shift and kill switch | `lifecycle/shift.py`, `tools/shift_task.py` | Task Scheduler starts one pass every 30 minutes. A pass runs at most one ready issue, and a lease lets one pass run at a time. The kill switch, `~/.ontofactory/STOP`, stops a run before its next stage and refuses each agent call. `[engine] day_cap_usd` refuses an agent call when the agent calls of the UTC day cost the cap or more. |
+| Release guard | `Runner._smoke`, `[deploy] good_command` and `rollback_command` | After smoke passes, the running release becomes the last good one. After smoke fails, the last good release goes back and smoke runs on it, and the stage still fails. `tools/release_drill.py` plants a smoke failure in a release to check this. A rollback does not undo a migration that the failed release ran. |
+
 ## Sandbox contract (larkspur-erp)
 
 `.ontofactory/config.toml` names:

@@ -55,6 +55,7 @@ crosshair = "../ontofactory/.tools/verify/Scripts/crosshair.exe"
 | | `app_package` | empty | The app under change, such as `larkspur` |
 | | `default_branch` | `main` | The branch items start from and merge into |
 | | `protected_paths` | empty | Paths implement and fix may not change; a trailing `/` names a folder |
+| | `github_app` | `false` | The factory acts as its GitHub App: gh and git push use an installation token from the App's key in `~/.ontofactory/github-app/`. An SSH origin is refused |
 | `[ontology]` | `adapters` | empty | The adapters to use, in order. When it is empty, each adapter whose own keys are set is used |
 | | `code_paths` | empty | Source folders the ontology build reads for handlers, controllers, custom fields and spec targets |
 | | `graph_paths` | empty | Source folders for the code graph |
@@ -79,12 +80,16 @@ crosshair = "../ontofactory/.tools/verify/Scripts/crosshair.exe"
 | `[engine]` | `command` | `claude` | The pinned Claude Code binary |
 | | `model` | empty | The Foundry deployment; the engine needs it |
 | | `max_turns` | 60 | Turns per agent call |
+| | `cell` | `false` | Each agent call runs in the agent cell: a Linux container with no credential, on a network whose one route out is the model gateway |
+| | `day_cap_usd` | 0 (no cap) | An agent call starts only while the agent calls of the UTC day cost less than this, by Claude Code's estimates. The shift needs it |
+| `[ci]` | `command` | empty (Actions) | The check cell. It runs on a clean checkout of the head that an item pushed, the App posts the result as the `factory-ci` check run, and the ci stage decides on it alone. It needs `[project] github_app` |
 | `[deploy]` | `command` | empty (skipped) | The deploy command |
 | | `good_command` | empty | The release guard. After smoke passes, it marks the running release as the last good one |
 | | `rollback_command` | empty (no guard) | The release guard. After smoke fails, it deploys the last good release again, and smoke runs on it. The smoke stage still fails |
 | `[smoke]` | `command` | empty (skipped) | The smoke command |
 | `[approval]` | `approver` | empty (a person approves) | A simulated approver for a sandbox |
 | | `card_approvers` | empty (any name) | Names an `Approved by:` line must start with |
+| `[intake]` | `allow` | empty (no filter) | GitHub logins. The runner takes an issue only when it has the `factory:go` label, and logins in this list opened it and put the label on. The shift needs it |
 | `[tools]` | `graphify`, `crosshair` | empty | Tool paths; a relative path is relative to the repository root, a bare name is looked up on PATH |
 
 With `trusted_command` set, verify refuses a run at the base until `reset_command` is set too. Otherwise the base would reuse the test site that the head's run migrated.
@@ -151,6 +156,18 @@ A table is an entity keyed by its name, such as `ORD_HDR`. A declared foreign ke
 | `ONTOFACTORY_DECISION_API_KEY` | Decision-1.1, optional: an `api-key` header in place of an az token |
 | `ONTOFACTORY_DECISION_TIMEOUT` | Decision-1.1, optional: the request timeout in seconds (default 20) |
 | `ONTOFACTORY_DB_PASSWORD` | `catalog dump` with a `docker-postgres` or `docker-mysql` DSN, optional: the database password, which reaches the container as `PGPASSWORD` or `MYSQL_PWD` and is never printed |
+
+## Operator files
+
+The operator's files are in `~/.ontofactory/`, outside every repository. Do not commit them.
+
+| File | What it holds |
+| --- | --- |
+| `operator.env` | `NAME=value` lines for the variables above. A process that did not start from the operator's shell, such as a scheduled shift, gets its variables from this file. A variable that the environment sets wins |
+| `STOP` | The kill switch. While it exists, the shift starts nothing, a run starts no stage, and no agent call starts. A smoke stage that already runs still rolls back |
+| `github-app/` | The App's `app.json` and its private key, which `tools/github_app.py` saves |
+| `cell/` | The model gateway's log, `log/gateway.jsonl`, and its token while an agent call runs |
+| `shift.log`, `shift.lease` | One line for each shift pass, and the lock that lets one shift run at a time |
 
 ## Commits and commands
 

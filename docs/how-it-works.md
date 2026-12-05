@@ -13,18 +13,18 @@ This page follows a GitHub issue through ontofactory: the stages, how route pick
 
 | Stage | What happens | Lanes |
 | --- | --- | --- |
-| intake | Reads the GitHub issue. | all |
+| intake | Reads the GitHub issue. With `[intake] allow` set, it takes only an issue with the `factory:go` label that an allowed login opened and labeled. | all |
 | route | Picks the lane and the work type, then posts `lane:` and `type:` labels and a comment on the issue. | all |
 | plan | Agents write `specs/<item-id>/`: requirements, a build plan and, in the proof lane, decision cards, an executable spec and frozen checks. | test, proof |
 | decide | Waits until a person answers every decision card, then freezes the spec. | proof |
 | implement | An agent writes the code on branch `factory/<item-id>`. | test, proof |
 | verify | Runs the tests, the proof and the checks. A fix agent works on the failures until verify passes or `[pdd] max_fix_attempts` runs out. A weakened test suite or frozen check stops for a person. | test, proof |
 | pr | Opens a pull request whose body carries the receipt. | test, proof |
-| ci | Waits for the GitHub Actions checks on the pushed head. | test, proof |
+| ci | Waits for the GitHub Actions checks on the pushed head. With `[ci] command` set, it runs that command on a clean checkout of the head instead, and the App posts the result as the `factory-ci` check run. | test, proof |
 | approve | Records the configured approver, or waits for a person. | test, proof |
 | merge | Squash-merges the pull request at the verified head. | test, proof |
 | deploy | Runs `[deploy] command` on the default branch. | test, proof |
-| smoke | Runs `[smoke] command`. | test, proof |
+| smoke | Runs `[smoke] command`. With `[deploy] rollback_command` set, a failed smoke deploys the last good release again. | test, proof |
 
 A human-lane item stops after route. An incident starts with an extra stage, observe, before intake. A stage that waits for a person, or fails, stops the run, and the next `ontofactory run` starts again at that stage.
 
