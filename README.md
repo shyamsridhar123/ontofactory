@@ -148,6 +148,7 @@ Command | What it does
 `route` | Routes an issue text as the factory would, from the text alone
 `plan` | Runs intake, route and plan for an item, then prints its spec landscape and decision cards
 `run` | Starts or resumes an item, and stops when a stage waits for a person or fails
+`shift` | Runs one scheduled pass: at most one ready `factory:go` issue, unless STOP is set, the day cap is reached or another shift holds the lease
 `prove` | Checks an item's spec against the code
 `receipt` | Proves an item and writes its receipt
 `check` | Runs the seven check rules on the change between two commits

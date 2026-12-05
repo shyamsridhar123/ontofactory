@@ -153,6 +153,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--by", help="who decided the --lane (default: [approval] approver)")
     person(p)
 
+    command("shift", cmd_shift, "one scheduled pass: run at most one ready factory:go issue, unless STOP is set, "
+                                "the day cap is reached or another shift holds the lease")
+
     p = command("metrics", cmd_metrics, "summarize factory-runs/lifecycle.json")
     p.add_argument("--router", action="store_true", help="also evaluate the local router on the held-out set")
 
@@ -573,6 +576,24 @@ def cmd_receipt(args, repo: Path, config) -> int:
 
 
 # ---------------------------------------------------------------- measurement
+def cmd_shift(args, repo: Path, config) -> int:
+    """One pass, with a line in the shift log, which a pass that Task Scheduler starts has instead of a console."""
+    from datetime import datetime, timezone
+
+    from .lifecycle import shift
+
+    try:
+        said, code = shift.shift(repo, config), 0
+    except Exception as exc:  # the log line is the only trace a scheduled pass leaves
+        said, code = f"failed: {type(exc).__name__}: {exc}", 1
+    said = " ".join(said.split())  # one line per pass
+    shift.LOG.parent.mkdir(parents=True, exist_ok=True)
+    with shift.LOG.open("a", encoding="utf-8") as log:
+        log.write(f"{datetime.now(timezone.utc).isoformat(timespec='seconds')} {repo.name}: {said}\n")
+    print(said)
+    return code
+
+
 def cmd_metrics(args, repo: Path, config) -> int:
     from .lifecycle.metrics import summarize
     from .lifecycle.model import load

@@ -146,6 +146,8 @@ CREDENTIAL_SHAPES = {
 _ESCAPES = re.compile(rb"\\+(?:u[0-9a-fA-F]{4}|[nrtbf])")
 # per item, by Claude Code's estimates: the engine design's default (risk Q7), a protocol value the user may change
 SPEND_CEILING_USD = 60.0
+# the kill switch: while this file exists no stage and no agent call starts (Runner.run, Runner._call)
+STOP_FILE = Path.home() / ".ontofactory" / "STOP"
 CACHE_DIR = Path(".ontofactory") / "cache"  # code graph and graphify output
 CODE_GRAPH_FILE = CACHE_DIR / "code-graph.json"
 # never in an item commit
@@ -272,6 +274,7 @@ class Runner:
         self._stop: tuple[object, str] | None = None  # (result, why) of the call that stops this run (_call)
         self._stopped: str | None = None  # the stage evidence for it, naming its line once that is written
         self._git_seen: dict | None = None  # .git/config and .git/hooks/ as run() found them (_call, _run_stage)
+        self._day: tuple[str, float, float] = ("", 0.0, 0.0)  # (UTC day, its logged spend, item spend) at run()
 
     # ------------------------------------------------------------ public
     def run(self, item_id: str, issue: int | str | None = None, restart_from: str | None = None,
@@ -306,19 +309,30 @@ class Runner:
         if restart_from:
             self._restart(item, restart_from)
         self._human = person
+        day = self.clock.now().date().isoformat()
+        self._day = (day, self.day_spent(day), item.metrics.get("agent_cost_usd", 0.0))
         last = _order(item).index(stop_after) if stop_after else None
-        ran = None
+        ran, stopped = None, False
         while todo := self.pending(item):
             if last is not None and _order(item).index(todo[0]) > last:
+                break
+            if stopped := STOP_FILE.exists():  # the kill switch: no stage starts
                 break
             ran = todo[0]
             if not self._run_stage(item, todo[0]):
                 break
         self._save(item)
-        if ran is not None and (not self.pending(item) or item.stage(ran).status == "failed"):
+        if ran is not None and (stopped or not self.pending(item) or item.stage(ran).status == "failed"):
             # delivered once merged, even when a later stage (deploy, smoke) failed
             self._record(item, "end", "end", outcome="delivered" if item.done("merge") else "stopped")
         return item
+
+    def day_spent(self, day: str | None = None) -> float:
+        """What the agent lines of the factory log dated day (UTC, YYYY-MM-DD; default today) cost, every item's, by
+        Claude Code's estimates."""
+        day = day or self.clock.now().date().isoformat()
+        return sum(rec.get("cost_usd") or 0.0 for rec, _ in attempts.read(self.log_path)
+                   if rec["kind"] == "agent" and str(rec["ts"]).startswith(day))
 
     def pending(self, item: Item) -> list[str]:
         """Stages still to run, in order; none once a human-lane item has been routed."""
@@ -1488,7 +1502,16 @@ class Runner:
         is written."""
         if self._stop is not None:
             raise StageError(self._stopped or self._stop[1])
+        if STOP_FILE.exists():
+            raise StageError(f"refused: STOP is set ({STOP_FILE.name} in the operator's .ontofactory folder), so no "
+                             "agent call starts")
         spent = item.metrics.get("agent_cost_usd", 0.0)
+        # ponytail: a run that crosses midnight UTC counts its spend on the day it started, so it stops early, not late
+        day, logged, at_start = self._day
+        today = logged + spent - at_start
+        if (cap := self.config.engine.day_cap_usd) and today >= cap:
+            raise StageError(f"refused: the agent calls of {day} (UTC) cost {today:.4f} USD by Claude Code's "
+                             f"estimates, the day cap of {cap:g} USD ([engine] day_cap_usd), so no agent call starts")
         if spent >= self.spend_ceiling_usd:
             raise StageError(f"refused: {item.id}'s agent calls cost {spent:.4f} USD by Claude Code's estimates, the "
                              f"per-run ceiling of {self.spend_ceiling_usd:g} USD, so no further agent call starts")

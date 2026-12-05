@@ -114,6 +114,21 @@ When the implement or fix agent finds that the contract cannot be met, it append
 ontofactory run LFS-1 --repo ../larkspur-erp
 ```
 
+## shift
+
+`shift` is one scheduled pass of the factory. It runs one item at most and writes one line to `~/.ontofactory/shift.log`. It starts nothing when one of these is true:
+
+- The kill switch, `~/.ontofactory/STOP`, exists. While it exists, `run` also starts no stage and no agent call.
+- `[intake] allow` or `[engine] day_cap_usd` is not set.
+- Another shift holds the lease, `~/.ontofactory/shift.lease`.
+- The agent calls of the UTC day cost `[engine] day_cap_usd` or more.
+
+Otherwise it takes the oldest open `factory:go` issue that an allowed login opened, if the item of that issue is new, waits at a stage, or did not start its next stage. A new item gets the id `GH-<issue number>`. A failed stage waits for a person, so the shift does not take that item. `tools/shift_task.py` registers the shift with Task Scheduler, to run every 30 minutes.
+
+```bash
+ontofactory shift --repo ../larkspur-erp
+```
+
 ## prove
 
 `prove` checks `specs/<item-id>/contracts.py` against the code: verification, the mutation check and the trusted-boundary tests. It lists every refuted clause, uncovered requirement, vacuous or untested clause, failing test and unreadable requirement line, and exits 1 if there is any.

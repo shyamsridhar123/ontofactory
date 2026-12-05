@@ -2955,6 +2955,48 @@ def test_the_app_refuses_to_push_over_ssh_with_the_operators_key(f, monkeypatch)
     assert f.github.named("pr_create") == [] and not (f.tmp / "push-trace.txt").exists()
 
 
+def test_stop_set_mid_stage_starts_no_later_stage_and_the_run_ends_stopped(f, monkeypatch):
+    """The kill switch: STOP set while implement's agent call runs lets that stage finish, then no stage starts and
+    the run ends stopped. Once STOP is gone, the next run goes on from the stage that never started."""
+    stop = f.tmp / "STOP"
+    monkeypatch.setattr(runner_mod, "STOP_FILE", stop)
+    f.route = TEST_LANE
+    f.engine.actions["implement_test"] = lambda root, spec: stop.write_text("stop\n")
+    item = f.runner().run("LFS-1", issue=1)
+    assert statuses(item)[-1] == ("implement", "passed") and item.stage("verify") is None
+    assert [c.name for c in f.engine.calls] == ["plan_test", "implement_test"]
+    assert [r["outcome"] for r, _ in log_lines(f) if r["kind"] == "end"] == ["stopped"]
+    stop.unlink()
+    item = f.runner().run("LFS-1")
+    assert statuses(item)[-1] == ("smoke", "passed")
+
+
+def test_stop_set_during_a_call_refuses_the_stages_next_call(f, monkeypatch):
+    stop = f.tmp / "STOP"
+    monkeypatch.setattr(runner_mod, "STOP_FILE", stop)
+    f.engine.actions["plan"] = lambda root, spec: stop.write_text("stop\n")  # the plan stage makes more calls
+    item = f.runner().run("LFS-1", issue=1)
+    assert [c.name for c in f.engine.calls] == ["plan"]
+    assert statuses(item)[-1] == ("plan", "failed") and "STOP" in item.stage("plan").evidence
+    assert [r["outcome"] for r, _ in log_lines(f) if r["kind"] == "end"] == ["stopped"]
+
+
+def test_a_call_over_the_day_cap_is_refused_before_it_starts_for_every_item_until_the_next_utc_day(f):
+    """[engine] day_cap_usd counts every item's agent calls in the factory log on the UTC day, by Claude Code's
+    estimates (each fake call costs 0.0122305 USD). A call starts only while the day's spend is below the cap."""
+    f.route = TEST_LANE
+    f.config.engine.day_cap_usd = 0.01
+    item = f.runner().run("LFS-1", issue=1)
+    assert [c.name for c in f.engine.calls] == ["plan_test"]
+    assert statuses(item)[-1] == ("implement", "failed") and "day cap" in item.stage("implement").evidence
+    other = f.runner().run("LFS-2", issue=2)
+    assert len(f.engine.calls) == 1 and "day cap" in other.stage("plan").evidence
+    assert f.runner().day_spent() == pytest.approx(0.0122305)
+    f.clock.t += timedelta(days=1)
+    other = f.runner().run("LFS-2")
+    assert other.stage("plan").status == "passed" and len(f.engine.calls) == 2
+
+
 def test_the_check_runs_summary_names_no_home_folder(monkeypatch):
     for name in ("HOME", "USERPROFILE"):
         monkeypatch.setenv(name, "C:\\Users\\someone")

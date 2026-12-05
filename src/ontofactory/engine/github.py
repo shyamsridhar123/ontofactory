@@ -52,6 +52,12 @@ class GitHub:
         self._ensure_labels(labels)
         self._gh("issue", "edit", str(ref), *_each("--add-label", labels))
 
+    def issue_list(self, label: str) -> list[dict]:
+        """The open issues that carry label, oldest first: number, url and author."""
+        out = self._gh("issue", "list", "--label", label, "--state", "open", "--json", "number,url,author",
+                       "--limit", "200")
+        return sorted(json.loads(out), key=lambda issue: issue["number"])
+
     def issue_label_actor(self, ref: str | int, label: str) -> str | None:
         """Who put label on the issue: the actor of its last `labeled` event, None when an `unlabeled` event came
         after it, the label was never put on, or GitHub names no actor. Label names ignore case."""

@@ -103,6 +103,9 @@ class EngineConfig:
     model: str = ""  # empty: the CLI's default model
     max_turns: int = 60
     cell: bool = False  # true: each call in the agent cell (engine/claude.py, cell mode), where command is not used
+    # the most the repository's agent calls may cost in a UTC day by Claude Code's estimates: a call starts only while
+    # the day's spend is below it (lifecycle/runner.py). 0: no day cap; the shift refuses to start without one.
+    day_cap_usd: float = 0.0
 
 
 @dataclass
@@ -289,6 +292,8 @@ def _check(config: Config, where: str) -> None:
         problems.append(f"[router] needs 0 <= noul_no < noul_yes <= 1, got {router.noul_no} and {router.noul_yes}")
     if config.pdd.max_fix_attempts < 0:
         problems.append(f"[pdd] max_fix_attempts must be >= 0, got {config.pdd.max_fix_attempts}")
+    if config.engine.day_cap_usd < 0:
+        problems.append(f"[engine] day_cap_usd must be >= 0, got {config.engine.day_cap_usd}")
     if config.engine.max_turns < 1:
         problems.append(f"[engine] max_turns must be >= 1, got {config.engine.max_turns}")
     if config.ci.command and not config.project.github_app:
