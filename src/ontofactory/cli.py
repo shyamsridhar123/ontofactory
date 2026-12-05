@@ -19,7 +19,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from . import __version__
-from .config import ConfigError, load_config
+from .config import ConfigError, load_config, load_operator_env
 
 ONTOLOGY_FILE = Path(".ontofactory") / "ontology.json"
 DEFAULT_CROSSHAIR = (Path(__file__).resolve().parents[2] / ".tools" / "verify"
@@ -37,6 +37,7 @@ def main(argv: list[str] | None = None) -> int:
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="replace")
     args = parser().parse_args(argv)
+    load_operator_env()
     repo = Path(args.repo).resolve()
     try:
         # replay and check read the config of a commit, never the working tree's

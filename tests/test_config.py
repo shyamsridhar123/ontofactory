@@ -2,7 +2,8 @@ from pathlib import Path
 
 import pytest
 
-from ontofactory.config import Config, ConfigError, from_dict, load_config
+from ontofactory import config
+from ontofactory.config import Config, ConfigError, from_dict, load_config, load_operator_env
 
 LARKSPUR = """
 [project]
@@ -206,3 +207,14 @@ def test_adapter_keys_load_into_settings_and_other_unknown_keys_still_fail(tmp_p
         from_dict({"ontology": {"adapters": ["odoo"]}})
     with pytest.raises(ConfigError, match="unknown key 'settings'"):
         from_dict({"ontology": {"settings": {}}})
+
+
+def test_the_operator_env_sets_only_what_the_environment_lacks(monkeypatch, tmp_path):
+    env = {"ONTOFACTORY_T_SET": "shell"}
+    monkeypatch.setattr(config.os, "environ", env)
+    path = tmp_path / "operator.env"
+    path.write_text("# the operator's variables\nONTOFACTORY_T_A=one\n ONTOFACTORY_T_B = two=2 \nnot a line\nlower=x\n"
+                    "ONTOFACTORY_T_SET=file\n", encoding="utf-8")
+    assert load_operator_env(path) == ["ONTOFACTORY_T_A", "ONTOFACTORY_T_B"]
+    assert env == {"ONTOFACTORY_T_SET": "shell", "ONTOFACTORY_T_A": "one", "ONTOFACTORY_T_B": "two=2"}
+    assert load_operator_env(tmp_path / "missing.env") == []

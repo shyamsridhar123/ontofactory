@@ -1831,11 +1831,12 @@ def _sandbox_notes(config: Config) -> list[str]:
 
 # ---------------------------------------------------------------- default wiring
 def _default_engine(config: Config):
-    """Headless Claude Code on Microsoft Foundry (engine/claude.py), the factory's one engine."""
+    """Headless Claude Code on Microsoft Foundry (engine/claude.py), the factory's one engine, in the agent cell when
+    [engine] cell is true."""
     from ontofactory.engine.claude import ClaudeEngine
 
     return ClaudeEngine(command=config.engine.command, model=config.engine.model or None,
-                        max_turns=config.engine.max_turns)
+                        max_turns=config.engine.max_turns, cell=config.engine.cell)
 
 
 def _default_github(config: Config):

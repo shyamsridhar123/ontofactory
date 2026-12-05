@@ -3,15 +3,21 @@
 Every key has a default, so a repo without the file still loads. An unknown section or key,
 a wrong type, or an out-of-range threshold raises ConfigError naming the file and the
 allowed keys: a typo must never fall back to a default without a word.
+
+load_operator_env reads the operator's variables from OPERATOR_ENV, outside every repository.
 """
 
 from __future__ import annotations
 
+import os
+import re
 import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 
 CONFIG_FILE = Path(".ontofactory") / "config.toml"
+OPERATOR_ENV = Path.home() / ".ontofactory" / "operator.env"
+ENV_NAME = re.compile(r"[A-Z_][A-Z0-9_]*")
 # auto: Microsoft-Decision-1.1 decides when its endpoint is set; rule: the lean factory's keyword lane, no model
 ROUTER_BACKENDS = ("auto", "local", "md1", "rule")
 CHECK_RULES = ("B1", "B2", "B3", "R-COPY", "R-MONEY", "R-ACCESS", "R-GUARD")  # `ontofactory check` (lifecycle/check.py)
@@ -93,6 +99,7 @@ class EngineConfig:
     command: str = "claude"
     model: str = ""  # empty: the CLI's default model
     max_turns: int = 60
+    cell: bool = False  # true: each call in the agent cell (engine/claude.py, cell mode), where command is not used
 
 
 @dataclass
@@ -146,6 +153,24 @@ class Config:
     def mode(self, rule: str) -> str:
         """The [rules] mode of a protocol rule, or its default."""
         return self.rules.get(rule, DEFAULT_MODES[rule])
+
+
+def load_operator_env(path: Path | None = None) -> list[str]:
+    """Set each NAME=value line of path (OPERATOR_ENV when None) whose name the environment does not set already;
+    returns the names it set. Variables such as the Foundry resource and the engine's tenant then reach a process that
+    did not start from the operator's shell, such as the shift that Task Scheduler starts. A variable that is set wins
+    over the file, a line that is not NAME=value (a # comment) is skipped, and no file sets nothing."""
+    try:
+        lines = (OPERATOR_ENV if path is None else path).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    names = []
+    for line in lines:
+        name, sep, value = (part.strip() for part in line.partition("="))
+        if sep and ENV_NAME.fullmatch(name) and name not in os.environ:
+            os.environ[name] = value
+            names.append(name)
+    return names
 
 
 def load_config(repo: str | Path) -> Config:
@@ -223,8 +248,12 @@ def _fill(section: object, table: dict, where: str) -> None:
 
 
 def _coerce(default: object, value: object, where: str) -> object:
-    """Check value against the type of the field's default (TOML has no bool fields here)."""
+    """Check value against the type of the field's default."""
     number = isinstance(value, (int, float)) and not isinstance(value, bool)
+    if isinstance(default, bool):  # before int: a bool is an int
+        if isinstance(value, bool):
+            return value
+        raise ConfigError(f"{where}: expected true or false, got {value!r}")
     if isinstance(default, float) and number:
         return float(value)
     if isinstance(default, int) and number and isinstance(value, int):
