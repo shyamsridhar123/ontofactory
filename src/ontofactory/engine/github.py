@@ -10,7 +10,7 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from time import monotonic, sleep
 
-ISSUE_FIELDS = "number,title,body,labels,state,url,createdAt"
+ISSUE_FIELDS = "number,title,body,labels,state,url,createdAt,author"
 PR_FIELDS = "state,mergedAt,statusCheckRollup,body,url,number,headRefOid"
 PASSED = {"SUCCESS", "NEUTRAL", "SKIPPED"}
 PENDING = {"", "PENDING", "EXPECTED"}  # CheckRun with no conclusion yet, or StatusContext still waiting
@@ -44,6 +44,22 @@ class GitHub:
     def issue_add_labels(self, ref: str | int, labels: Sequence[str]) -> None:
         self._ensure_labels(labels)
         self._gh("issue", "edit", str(ref), *_each("--add-label", labels))
+
+    def issue_label_actor(self, ref: str | int, label: str) -> str | None:
+        """Who put label on the issue: the actor of its last `labeled` event, None when an `unlabeled` event came
+        after it, the label was never put on, or GitHub names no actor. Label names ignore case."""
+        number = str(ref).rstrip("/").rsplit("/", 1)[-1].lstrip("#")
+        out = self._gh("api", "--paginate", f"repos/{self.repo}/issues/{number}/events", "--jq", ".[]")
+        actor = None
+        for line in out.splitlines():
+            event = json.loads(line)
+            if str((event.get("label") or {}).get("name", "")).lower() != label.lower():
+                continue
+            if event.get("event") == "labeled":
+                actor = (event.get("actor") or {}).get("login")
+            elif event.get("event") == "unlabeled":
+                actor = None
+        return actor
 
     def pr_create(self, head: str, base: str, title: str, body: str) -> str:
         return _last_line(self._gh("pr", "create", "--head", head, "--base", base, "--title", title, body=body))

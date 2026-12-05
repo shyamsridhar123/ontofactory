@@ -106,6 +106,14 @@ class SmokeConfig:
 
 
 @dataclass
+class IntakeConfig:
+    # GitHub logins whose issues the runner takes: the issue needs the factory:go label, one of them as its author,
+    # and one of them as who put the label on (lifecycle/intake.py). Empty: no filter, for a person running items
+    # by hand; the shift refuses to start without it.
+    allow: list[str] = field(default_factory=list)
+
+
+@dataclass
 class ApprovalConfig:
     approver: str = ""  # empty: the approve stage waits for a person
     # names a decision card's "Approved by" line must start with; empty: any non-blank name
@@ -131,6 +139,7 @@ class Config:
     deploy: DeployConfig = field(default_factory=DeployConfig)
     smoke: SmokeConfig = field(default_factory=SmokeConfig)
     approval: ApprovalConfig = field(default_factory=ApprovalConfig)
+    intake: IntakeConfig = field(default_factory=IntakeConfig)
     tools: ToolsConfig = field(default_factory=ToolsConfig)
     rules: dict[str, str] = field(default_factory=dict)  # rule id (RULES) -> RULE_MODES; unlisted: DEFAULT_MODES
 

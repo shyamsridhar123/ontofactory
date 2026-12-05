@@ -114,7 +114,7 @@ from ..adapters import words as adapter_words
 from ..config import Config, load_config
 from ..router.policy import DOWNGRADE
 
-from . import attempts
+from . import attempts, intake
 from .integrity import (
     FROZEN_FILE, changed_tests, check_digest, diff, first_fail_to_pass, frozen_check_edits, frozen_manifest,
     frozen_paths, integrity_problems, run_outcome, test_side,
@@ -408,6 +408,11 @@ class Runner:
 
     # ------------------------------------------------------------ stages
     def _intake(self, item: Item) -> tuple[str, str]:
+        # [intake] allow: only an issue an allowed login opened and labeled factory:go. An incident comes from
+        # observe_incident, which only the operator's CLI calls, so it has no author to check.
+        if self.config.intake.allow and not item.stage(OBSERVE):
+            if why := intake.check(self.github, item.issue_url, self.config.intake.allow):
+                raise StageError(f"not admitted: {why}")
         wi = self._work_item(item, refresh=True)
         item.title, item.issue_url = wi.title, wi.issue_url
         item.metrics["issue_sha"] = _issue_sha(wi)
