@@ -1527,6 +1527,63 @@ def test_a_bash_that_would_start_wsl_becomes_git_bash(monkeypatch, tmp_path):
         runner_mod.resolve_program(["bash", "sandbox/deploy.sh"])
 
 
+GUARD_SCRIPT = (  # a fake sandbox for the release guard: smoke passes on the good release only, rollback brings it back
+    "import pathlib, sys\n"
+    "release, calls, mode = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]\n"
+    "with calls.open('a') as out:\n"
+    "    out.write(mode + ' ')\n"
+    "if mode == 'rollback':\n"
+    "    release.write_text('good')\n"
+    "print(mode, 'on the', release.read_text(), 'release')\n"
+    "sys.exit(3 if mode == 'broken' else mode == 'smoke' and release.read_text() != 'good')\n")
+
+
+def release_guard(f, release: str, rollback: str = "rollback"):
+    """The fixture's smoke command and [deploy] guard commands, on a fake sandbox that runs `release`."""
+    script, calls, state = f.tmp / "guard.py", f.tmp / "guard-calls.txt", f.tmp / "release.txt"
+    script.write_text(GUARD_SCRIPT)
+    state.write_text(release)
+    calls.unlink(missing_ok=True)
+    run = f'"{posix(sys.executable)}" "{posix(script)}" "{posix(state)}" "{posix(calls)}"'
+    f.config.smoke.command, f.config.deploy.good_command = f"{run} smoke", f"{run} good"
+    f.config.deploy.rollback_command = f"{run} {rollback}" if rollback else ""
+    return calls
+
+
+def test_a_failing_smoke_rolls_back_to_the_last_good_release_and_smokes_it(f):
+    """REPORT.md section 6, part 5, the release guard: when smoke fails after a deploy, the last good release goes
+    back and smoke runs on it. The stage still fails, because the merged change is bad."""
+    from ontofactory.lifecycle.model import Item
+
+    item = Item(id="LFS-9", type="feature", title="t", issue_url="https://github.com/o/r/issues/9")
+    calls = release_guard(f, "bad")
+    with pytest.raises(runner_mod.StageError) as failed:
+        f.runner()._smoke(item)
+    assert calls.read_text().split() == ["smoke", "rollback", "smoke"]
+    assert "smoke on the bad release" in str(failed.value)
+    assert "smoke passes on the last good release: rollback on the good release" in str(failed.value)
+
+    calls = release_guard(f, "bad", rollback="broken")
+    with pytest.raises(runner_mod.StageError, match="the rollback to the last good release failed: .* exited 3"):
+        f.runner()._smoke(item)
+    assert calls.read_text().split() == ["smoke", "broken"]
+
+
+def test_a_passing_smoke_marks_the_last_good_release_and_no_rollback_command_keeps_the_old_failure(f):
+    from ontofactory.lifecycle.model import Item
+
+    item = Item(id="LFS-9", type="feature", title="t", issue_url="https://github.com/o/r/issues/9")
+    calls = release_guard(f, "good")
+    status, said = f.runner()._smoke(item)
+    assert status == "passed" and calls.read_text().split() == ["smoke", "good"]
+    assert said.endswith("; marked the last good release: good on the good release")
+
+    calls = release_guard(f, "bad", rollback="")
+    with pytest.raises(runner_mod.StageError) as failed:
+        f.runner()._smoke(item)
+    assert calls.read_text().split() == ["smoke"] and "rolled back" not in str(failed.value)
+
+
 def test_shell_runs_the_path_resolved_program(f, monkeypatch):
     from ontofactory.lifecycle import runner as runner_mod
     from ontofactory.lifecycle.model import Item

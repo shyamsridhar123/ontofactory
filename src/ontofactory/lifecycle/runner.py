@@ -983,7 +983,21 @@ class Runner:
         command = self.config.smoke.command
         if not command:
             return "skipped", "no [smoke] command configured"
-        return "passed", f"`{command}`: {self._shell(command, item)}"
+        try:
+            said = self._shell(command, item)
+        except StageError as exc:
+            if not (rollback := self.config.deploy.rollback_command):
+                raise
+            try:  # the release guard: the last good release goes back, and smoke checks it
+                back = self._shell(rollback, item)
+                self._shell(command, item)
+            except StageError as again:
+                raise StageError(f"{exc}; the rollback to the last good release failed: {again}") from exc
+            raise StageError(f"{exc}; rolled back with `{rollback}`, and smoke passes on the last good release: "
+                             f"{back}") from exc
+        if good := self.config.deploy.good_command:
+            said += f"; marked the last good release: {self._shell(good, item)}"
+        return "passed", f"`{command}`: {said}"
 
     # ------------------------------------------------------------ verify helpers
     def _check(self, item: Item) -> tuple[dict[str, list[str]], str]:

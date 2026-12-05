@@ -33,6 +33,8 @@ reset_command = "bash sandbox/test-app.sh --drop"
 
 [deploy]
 command = "bash sandbox/deploy.sh"
+good_command = "bash sandbox/deploy.sh --good"
+rollback_command = "bash sandbox/deploy.sh --rollback"
 
 [smoke]
 command = "python tests/smoke/run.py"
@@ -78,6 +80,8 @@ crosshair = "../ontofactory/.tools/verify/Scripts/crosshair.exe"
 | | `model` | empty | The Foundry deployment; the engine needs it |
 | | `max_turns` | 60 | Turns per agent call |
 | `[deploy]` | `command` | empty (skipped) | The deploy command |
+| | `good_command` | empty | The release guard. After smoke passes, it marks the running release as the last good one |
+| | `rollback_command` | empty (no guard) | The release guard. After smoke fails, it deploys the last good release again, and smoke runs on it. The smoke stage still fails |
 | `[smoke]` | `command` | empty (skipped) | The smoke command |
 | `[approval]` | `approver` | empty (a person approves) | A simulated approver for a sandbox |
 | | `card_approvers` | empty (any name) | Names an `Approved by:` line must start with |

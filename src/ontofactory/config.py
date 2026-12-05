@@ -119,6 +119,10 @@ class CiConfig:
 @dataclass
 class DeployConfig:
     command: str = ""  # empty: the deploy stage is skipped
+    # The release guard, in the smoke stage: after smoke passes, good_command marks the running release as the last
+    # good one; after smoke fails, rollback_command deploys that release again and smoke runs on it. Empty: no guard.
+    good_command: str = ""
+    rollback_command: str = ""
 
 
 @dataclass
