@@ -164,6 +164,7 @@ ontofactory is at version 0.2.0. Its test bed is [larkspur-erp](https://github.c
 | Page | Read it to |
 | --- | --- |
 | [Getting started](docs/getting-started.md) | Install ontofactory, try it with no service, and run it on the Larkspur sandbox |
+| [Architecture in plain words](docs/architecture.md) | See the whole system on one page: a sketch, the stages, the parts, the guards and where each part runs |
 | [How it works](docs/how-it-works.md) | Follow an issue through the stages, the routing policy, the lanes, verify and the factory log |
 | [Configuration](docs/configuration.md) | Set up `.ontofactory/config.toml`, the adapters, the rule modes and the environment variables |
 | [Commands](docs/commands.md) | Look up each command's options, with an example |
