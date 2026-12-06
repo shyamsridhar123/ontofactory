@@ -2,7 +2,8 @@ from pathlib import Path
 
 import pytest
 
-from ontofactory.config import Config, ConfigError, from_dict, load_config
+from ontofactory import config
+from ontofactory.config import Config, ConfigError, from_dict, load_config, load_operator_env
 
 LARKSPUR = """
 [project]
@@ -120,6 +121,15 @@ def test_negative_fix_attempts_and_empty_branch_are_rejected():
         from_dict({"project": {"default_branch": ""}})
 
 
+def test_the_gateways_prices_are_four_numbers_of_at_least_zero():
+    """[engine] usd_per_mtok: US dollars per million tokens of input, cache write, cache read and output."""
+    assert from_dict({"engine": {"usd_per_mtok": [5, 6.25, 0.5, 25]}}).engine.usd_per_mtok == (5.0, 6.25, 0.5, 25.0)
+    assert from_dict({}).engine.usd_per_mtok == ()
+    for bad in ([5, 25], [5, 6.25, 0.5, -1], ["5", 6.25, 0.5, 25], "5,6.25,0.5,25"):
+        with pytest.raises(ConfigError, match="usd_per_mtok"):
+            from_dict({"engine": {"usd_per_mtok": bad}})
+
+
 def test_invalid_toml_names_the_file(tmp_path):
     with pytest.raises(ConfigError, match="config.toml"):
         load_config(write(tmp_path, "[project\n"))
@@ -206,3 +216,35 @@ def test_adapter_keys_load_into_settings_and_other_unknown_keys_still_fail(tmp_p
         from_dict({"ontology": {"adapters": ["odoo"]}})
     with pytest.raises(ConfigError, match="unknown key 'settings'"):
         from_dict({"ontology": {"settings": {}}})
+
+
+def test_the_check_cell_needs_the_app_because_only_an_app_posts_check_runs(tmp_path):
+    config = load_config(write(tmp_path, '[project]\ngithub_app = true\n[ci]\ncommand = "bash sandbox/test-app.sh"\n'))
+    assert config.project.github_app is True and config.ci.command == "bash sandbox/test-app.sh"
+    assert Config().project.github_app is False and Config().ci.command == ""
+    with pytest.raises(ConfigError, match=r"\[ci\] command needs \[project\] github_app = true"):
+        from_dict({"ci": {"command": "bash sandbox/test-app.sh"}})
+    with pytest.raises(ConfigError, match="expected true or false"):
+        from_dict({"project": {"github_app": "yes"}})
+
+
+def test_the_operator_env_sets_only_what_the_environment_lacks(monkeypatch, tmp_path):
+    env = {"ONTOFACTORY_T_SET": "shell"}
+    monkeypatch.setattr(config.os, "environ", env)
+    path = tmp_path / "operator.env"
+    path.write_text("# the operator's variables\nONTOFACTORY_T_A=one\n ONTOFACTORY_T_B = two=2 \nnot a line\nlower=x\n"
+                    "ONTOFACTORY_T_SET=file\n", encoding="utf-8")
+    assert load_operator_env(path) == ["ONTOFACTORY_T_A", "ONTOFACTORY_T_B"]
+    assert env == {"ONTOFACTORY_T_SET": "shell", "ONTOFACTORY_T_A": "one", "ONTOFACTORY_T_B": "two=2"}
+    assert load_operator_env(tmp_path / "missing.env") == []
+
+
+def test_a_price_or_day_cap_that_is_not_finite_is_refused():
+    """TOML has nan and inf. A nan price or day cap never compares as reached, so neither the gateway nor the shift
+    would ever stop."""
+    for prices in ([5, float("nan"), 0.5, 25], [5, 6.25, 0.5, float("inf")]):
+        with pytest.raises(ConfigError, match="usd_per_mtok"):
+            from_dict({"engine": {"usd_per_mtok": prices}})
+    for cap in (float("nan"), float("inf")):
+        with pytest.raises(ConfigError, match="day_cap_usd"):
+            from_dict({"engine": {"day_cap_usd": cap}})

@@ -1,0 +1,47 @@
+# The agent cell's network and its model gateway (engine/claude.py, cell mode; gateway.py says what it passes).
+# claude.cell_up() runs `docker compose up --detach --wait` with these variables set:
+#   CELL_UPSTREAM     https://<resource>.services.ai.azure.com/anthropic
+#   CELL_DEPLOYMENTS  the deployments the gateway passes, comma-separated
+#   CELL_SECRET_DIR   the folder that holds the token while a call runs (claude.CELL_SECRET)
+#   CELL_LOG_DIR      the folder for gateway.jsonl
+#   CELL_BUDGET_USD   the UTC day's budget, past which the gateway refuses with 402 (0: none)
+#   CELL_USD_PER_MTOK the prices the gateway meters each reply at, comma-separated (empty: no meter)
+# Each agent call is a `docker run` on the internal network (claude.cell_argv), where the gateway is the one other
+# container and the only one that also joins a network with a route out.
+name: ontofactory-cell
+
+services:
+  gateway:
+    image: python:3.12-slim@sha256:7a8b475003c4fe15a2cd4e55e5cfc2f3560bdc9333d624f24cdd6d4340fd7a17
+    container_name: ontofactory-cell-gateway
+    command: ["python", "-I", "/gateway/gateway.py"]
+    environment:
+      CELL_UPSTREAM: ${CELL_UPSTREAM:?}
+      CELL_DEPLOYMENTS: ${CELL_DEPLOYMENTS:?}
+      CELL_TOKEN_FILE: /run/cell-secret/token
+      CELL_LOG_FILE: /run/cell-log/gateway.jsonl
+      CELL_BUDGET_USD: ${CELL_BUDGET_USD:-0}
+      CELL_USD_PER_MTOK: ${CELL_USD_PER_MTOK:-}
+    volumes:
+      - {type: bind, source: ./gateway.py, target: /gateway/gateway.py, read_only: true}
+      - {type: bind, source: "${CELL_SECRET_DIR:?}", target: /run/cell-secret, read_only: true}
+      - {type: bind, source: "${CELL_LOG_DIR:?}", target: /run/cell-log}
+    networks:
+      cell:
+        aliases: [gateway]
+      egress: {}
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8080), 2)"]
+      interval: 2s
+      retries: 30
+
+networks:
+  cell:
+    name: ontofactory-cell-internal
+    internal: true  # no route out: the agent containers and the gateway's inside
+  egress:
+    name: ontofactory-cell-egress

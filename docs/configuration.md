@@ -33,9 +33,11 @@ reset_command = "bash sandbox/test-app.sh --drop"
 
 [deploy]
 command = "bash sandbox/deploy.sh"
+good_command = "bash sandbox/deploy.sh --good"
+rollback_command = "bash sandbox/deploy.sh --rollback"
 
 [smoke]
-command = "python tests/smoke/run.py"
+command = "bash sandbox/smoke.sh"
 
 [approval]
 approver = "sandbox-operator (simulated Larkspur approver)"
@@ -53,6 +55,7 @@ crosshair = "../ontofactory/.tools/verify/Scripts/crosshair.exe"
 | | `app_package` | empty | The app under change, such as `larkspur` |
 | | `default_branch` | `main` | The branch items start from and merge into |
 | | `protected_paths` | empty | Paths implement and fix may not change; a trailing `/` names a folder |
+| | `github_app` | `false` | The factory acts as its GitHub App: gh and git push use an installation token from the App's key in `~/.ontofactory/github-app/`. An SSH origin is refused |
 | `[ontology]` | `adapters` | empty | The adapters to use, in order. When it is empty, each adapter whose own keys are set is used |
 | | `code_paths` | empty | Source folders the ontology build reads for handlers, controllers, custom fields and spec targets |
 | | `graph_paths` | empty | Source folders for the code graph |
@@ -77,10 +80,17 @@ crosshair = "../ontofactory/.tools/verify/Scripts/crosshair.exe"
 | `[engine]` | `command` | `claude` | The pinned Claude Code binary |
 | | `model` | empty | The Foundry deployment; the engine needs it |
 | | `max_turns` | 60 | Turns per agent call |
+| | `cell` | `false` | Each agent call runs in the agent cell: a Linux container with no credential, on a copy of the checkout, on a network whose one route out is the model gateway. prove runs in the prove cell, a container with no network |
+| | `day_cap_usd` | 0 (no cap) | An agent call starts only while the agent calls of the UTC day cost less than this. The cost is Claude Code's estimates. In the agent cell, it is the model gateway's meter when that is more. A refused call makes its stage wait, and a later run resumes the stage. The shift needs it |
+| | `usd_per_mtok` | empty (no meter) | The agent cell: the deployment's prices in US dollars per million tokens of input, cache write, cache read and output, as four numbers such as `[5, 6.25, 0.5, 25]`. The model gateway meters each reply at these prices. Once the UTC day's metered cost reaches `day_cap_usd` plus 10 USD, one call's budget, the gateway refuses each model call. The shift needs it in the agent cell |
+| `[ci]` | `command` | empty (Actions) | The check cell. It runs on a clean checkout of the head that an item pushed, the App posts the result as the `factory-ci` check run, and the ci stage decides on it alone. It needs `[project] github_app`. The command gets only the system variables that the engine keeps, such as `PATH`, `TEMP` and the home folder, because its output is public |
 | `[deploy]` | `command` | empty (skipped) | The deploy command |
+| | `good_command` | empty | The release guard. After smoke passes, it marks the running release as the last good one |
+| | `rollback_command` | empty (no guard) | The release guard. After smoke fails, it deploys the last good release again, and smoke runs on it. The smoke stage still fails |
 | `[smoke]` | `command` | empty (skipped) | The smoke command |
 | `[approval]` | `approver` | empty (a person approves) | A simulated approver for a sandbox |
 | | `card_approvers` | empty (any name) | Names an `Approved by:` line must start with |
+| `[intake]` | `allow` | empty (no filter) | GitHub logins. The runner takes an issue only when it has the `factory:go` label, and logins in this list opened it and put the label on. The shift needs it |
 | `[tools]` | `graphify`, `crosshair` | empty | Tool paths; a relative path is relative to the repository root, a bare name is looked up on PATH |
 
 With `trusted_command` set, verify refuses a run at the base until `reset_command` is set too. Otherwise the base would reuse the test site that the head's run migrated.
@@ -148,8 +158,20 @@ A table is an entity keyed by its name, such as `ORD_HDR`. A declared foreign ke
 | `ONTOFACTORY_DECISION_TIMEOUT` | Decision-1.1, optional: the request timeout in seconds (default 20) |
 | `ONTOFACTORY_DB_PASSWORD` | `catalog dump` with a `docker-postgres` or `docker-mysql` DSN, optional: the database password, which reaches the container as `PGPASSWORD` or `MYSQL_PWD` and is never printed |
 
+## Operator files
+
+The operator's files are in `~/.ontofactory/`, outside every repository. Do not commit them.
+
+| File | What it holds |
+| --- | --- |
+| `operator.env` | `NAME=value` lines for the variables above. A process that did not start from the operator's shell, such as a scheduled shift, gets its variables from this file. A variable that the environment sets wins |
+| `STOP` | The kill switch. While it exists, the shift starts nothing, a run starts no stage, and no agent call starts. A stage whose agent call it refused waits, and the next run after you remove `STOP` resumes that stage. A smoke stage that already runs still rolls back |
+| `github-app/` | The App's `app.json` and its private key, which `tools/github_app.py` saves |
+| `cell/` | The model gateway's log, `log/gateway.jsonl`, and its token while an agent call runs. Each line of the log holds the token counts and the cost of one reply. The day cap reads the log, so do not edit or delete it |
+| `shift.log`, `shift.lease` | One line for each shift pass, and the lock that lets one shift run at a time |
+
 ## Commits and commands
 
 Commit `config.toml` on the default branch before `ontofactory run`. The runner commits what each stage may change and nothing else. Commits leave out the run record and log under `factory-runs/` (`lifecycle.json`, `attempts.jsonl`, `attempts.anchored`, `events/` and the `*.gh.jsonl` call logs), `.ontofactory/ontology.json`, `.ontofactory/cache/`, `.hypothesis/` and `.pytest_cache/`. Other files under `factory-runs/` can be committed, such as Larkspur's `errorlog-baseline.json`.
 
-Deploy, smoke, reset and test commands run without a shell. In the deploy, smoke and reset commands, `{item}` becomes the item id. On Windows a backslash stays a path separator. Put quotes around an argument that holds spaces, such as `"C:\Program Files\Git\bin\bash.exe"`. A bare `bash` can resolve to WSL's `bash.exe`; give the full path to Git Bash if that happens.
+Deploy, smoke, reset and test commands run without a shell. In the deploy, smoke and reset commands, `{item}` becomes the item id. On Windows a backslash stays a path separator. Put quotes around an argument that holds spaces, such as `"C:\Program Files\Git\bin\bash.exe"`. A bare `bash` does not start WSL. When PATH finds WSL's `bash.exe` first, the factory runs `bin\bash.exe` from the Git for Windows folder above the `git` on PATH, and the command fails if there is no such file. To run WSL's bash, give its full path.

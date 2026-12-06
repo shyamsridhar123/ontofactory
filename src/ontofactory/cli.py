@@ -19,7 +19,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from . import __version__
-from .config import ConfigError, load_config
+from .config import ConfigError, load_config, load_operator_env
 
 ONTOLOGY_FILE = Path(".ontofactory") / "ontology.json"
 DEFAULT_CROSSHAIR = (Path(__file__).resolve().parents[2] / ".tools" / "verify"
@@ -37,6 +37,7 @@ def main(argv: list[str] | None = None) -> int:
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="replace")
     args = parser().parse_args(argv)
+    load_operator_env()
     repo = Path(args.repo).resolve()
     try:
         # replay and check read the config of a commit, never the working tree's
@@ -151,6 +152,9 @@ def parser() -> argparse.ArgumentParser:
                    help="a person sends an item the router handed to the human lane on to this lane")
     p.add_argument("--by", help="who decided the --lane (default: [approval] approver)")
     person(p)
+
+    command("shift", cmd_shift, "one scheduled pass: run at most one ready factory:go issue, unless STOP is set, "
+                                "the day cap is reached or another shift holds the lease")
 
     p = command("metrics", cmd_metrics, "summarize factory-runs/lifecycle.json")
     p.add_argument("--router", action="store_true", help="also evaluate the local router on the held-out set")
@@ -488,13 +492,17 @@ def _spec_dir(repo: Path, config, item: str) -> Path:
     return spec_dir
 
 
-def _prove(repo: Path, config, item: str, method: str, run_trusted: bool = True):
-    from .lifecycle.runner import prove_spec, command_argv
+def _prove(repo: Path, config, item: str, method: str, run_trusted: bool = True, cell: bool = False):
+    from .lifecycle.runner import PddProver, command_argv, prove_spec
 
     approver = config.approval.approver
     notes = [f"Approvals in this sandbox are simulated: {approver}."] if approver else []
+    trusted = command_argv(config.tests.trusted_command) or None
+    if cell:  # contracts.py and the code it checks are agent-written: they run in the prove cell, not here
+        prover = PddProver(repo, notes, trusted_command=trusted, cell=True)
+        return prover.prove(_spec_dir(repo, config, item), method, run_trusted)
     return prove_spec(_spec_dir(repo, config, item), repo, notes, method=method, crosshair=_crosshair(config),
-                      trusted_command=command_argv(config.tests.trusted_command) or None, run_trusted=run_trusted)
+                      trusted_command=trusted, run_trusted=run_trusted)
 
 
 def _crosshair(config) -> str | None:
@@ -542,7 +550,9 @@ def cmd_prove(args, repo: Path, config) -> int:
     failed = 0
     for item in items:
         try:
-            proof = _prove(repo, config, item, args.method, run_trusted=not args.no_trusted_run)
+            # [engine] cell runs prove in the prove cell; --ci runs in CI, which holds no credential of the operator
+            proof = _prove(repo, config, item, args.method, run_trusted=not args.no_trusted_run,
+                           cell=config.engine.cell and not args.ci)
         except Exception as exc:  # one broken spec must not hide the results of the others
             print(f"{item}: could not prove: {type(exc).__name__}: {exc}")
             failed += 1
@@ -561,7 +571,7 @@ def cmd_prove(args, repo: Path, config) -> int:
 def cmd_receipt(args, repo: Path, config) -> int:
     from .lifecycle.runner import RECEIPT_FILE, RECEIPT_JSON
 
-    proof = _prove(repo, config, args.item, args.method)
+    proof = _prove(repo, config, args.item, args.method, cell=config.engine.cell)
     path = repo / config.pdd.specs_dir / args.item / RECEIPT_FILE
     path.write_text(proof.receipt_md, encoding="utf-8", newline="\n")
     path.with_name(RECEIPT_JSON).write_text(json.dumps(proof.evidence, indent=2) + "\n", encoding="utf-8",
@@ -572,6 +582,24 @@ def cmd_receipt(args, repo: Path, config) -> int:
 
 
 # ---------------------------------------------------------------- measurement
+def cmd_shift(args, repo: Path, config) -> int:
+    """One pass, with a line in the shift log, which a pass that Task Scheduler starts has instead of a console."""
+    from datetime import datetime, timezone
+
+    from .lifecycle import shift
+
+    try:
+        said, code = shift.shift(repo, config), 0
+    except Exception as exc:  # the log line is the only trace a scheduled pass leaves
+        said, code = f"failed: {type(exc).__name__}: {exc}", 1
+    said = " ".join(said.split())  # one line per pass
+    shift.LOG.parent.mkdir(parents=True, exist_ok=True)
+    with shift.LOG.open("a", encoding="utf-8") as log:
+        log.write(f"{datetime.now(timezone.utc).isoformat(timespec='seconds')} {repo.name}: {said}\n")
+    print(said)
+    return code
+
+
 def cmd_metrics(args, repo: Path, config) -> int:
     from .lifecycle.metrics import summarize
     from .lifecycle.model import load

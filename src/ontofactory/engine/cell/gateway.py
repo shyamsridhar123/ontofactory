@@ -1,0 +1,272 @@
+"""The agent cell's model gateway (engine/claude.py, cell mode). Stdlib only.
+
+The agent cell's containers sit on a Docker network with no route out. This gateway is the one service on that
+network that also joins a network with egress, as in the Auto Ontology harvest (tools/autoontology/gateway.py). It
+passes one kind of request and refuses everything else:
+
+    POST /anthropic/v1/messages    to the Foundry resource's Anthropic endpoint, for the allowed deployments only
+
+It drops the caller's headers except Content-Type, Accept and the anthropic-* ones, sends its own bearer token, read
+from a file at each request, and streams the reply back as it arrives. So the cell holds no credential: Claude Code
+there runs with this gateway's address as ANTHROPIC_FOUNDRY_BASE_URL and CLAUDE_CODE_SKIP_FOUNDRY_AUTH set. The engine
+writes the token only while a call runs, so between calls every request gets 503. The gateway logs one JSON line per
+request: time, method, path, deployment, status, the sha256 of the request body and of the reply, and the reply's
+size. It logs no body.
+
+The gateway meters every reply, whatever in the cell sent the request: Claude Code, or a script an agent wrote and ran
+there. It reads each reply to the end, also after the caller hung up, and logs the reply's token counts (usage) with
+their cost at its prices (cost_usd). Once the UTC
+day's metered cost reaches its budget, it refuses with 402 and sends nothing upstream. At most INFLIGHT requests go
+upstream at once, so the budget can be passed by at most INFLIGHT replies. A gateway that starts reads the day's cost
+from its log. The runner counts that cost toward [engine] day_cap_usd (lifecycle/runner.py).
+
+    python gateway.py
+
+reads CELL_UPSTREAM (https://<resource>.services.ai.azure.com/anthropic), CELL_DEPLOYMENTS (comma-separated),
+CELL_TOKEN_FILE and CELL_LOG_FILE from the environment, and CELL_USD_PER_MTOK (US dollars per million tokens of input,
+cache write, cache read and output, comma-separated; empty: no meter) and CELL_BUDGET_USD (0: no budget) when set.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import http.client
+import json
+import os
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+PATH = "/anthropic/v1/messages"
+KEEP = ("content-type", "accept")  # and every anthropic-* header; the caller's credentials and the rest are dropped
+MAX_BODY = 64 * 1024 * 1024  # a request larger than this is refused unread
+CHUNK = 65536
+UPSTREAM_TIMEOUT_S = 600  # between two reads of the reply, not for the whole stream
+# the token counts of a Messages reply, in the order of the prices (CELL_USD_PER_MTOK, [engine] usd_per_mtok)
+KINDS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
+INFLIGHT = 2  # requests upstream at once: the budget check sees every reply but these
+
+
+class Refused(Exception):
+    def __init__(self, status: int, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+def usage(reply: bytes) -> dict[str, int]:
+    """The token counts of a Messages reply, one JSON object or a stream of server-sent events, where message_start
+    carries the input counts and message_delta the final output count: each kind keeps its largest value. {} when the
+    reply holds none."""
+    counts: dict[str, int] = {}
+    for data in [line[5:] for line in reply.splitlines() if line.startswith(b"data:")] or [reply]:
+        try:
+            event = json.loads(data)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        message = event.get("message")
+        for found in (event.get("usage"), message.get("usage") if isinstance(message, dict) else None):
+            if not isinstance(found, dict):
+                continue
+            for kind in KINDS:
+                if isinstance(value := found.get(kind), int) and not isinstance(value, bool):
+                    counts[kind] = max(counts.get(kind, 0), value)
+    return counts
+
+
+def spent(log_file: Path, day: str) -> float:
+    """What the replies the gateway logged on day (UTC, YYYY-MM-DD) cost at its prices; 0 without a log. A log that
+    exists and cannot be read raises, so the day cap never reads it as 0."""
+    try:
+        text = Path(log_file).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return 0.0
+    total = 0.0
+    for line in text.splitlines():  # ponytail: reads the whole log; rotate it by day if reading it ever shows
+        try:
+            record = json.loads(line)
+        except ValueError:  # a line still being written
+            continue
+        if isinstance(record, dict) and str(record.get("time", "")).startswith(day):
+            cost = record.get("cost_usd")
+            total += cost if isinstance(cost, (int, float)) and not isinstance(cost, bool) else 0.0
+    return total
+
+
+def _today() -> str:
+    return time.strftime("%Y-%m-%d", time.gmtime())  # the date of the log's time field
+
+
+class Gateway:
+    def __init__(self, upstream: str, deployments, token_file: Path, log_file: Path, prices=(),
+                 budget_usd: float = 0.0) -> None:
+        self.upstream, self.deployments = upstream.rstrip("/"), frozenset(deployments)
+        self.token_file, self.log_file = Path(token_file), Path(log_file)
+        self.prices, self.budget_usd = tuple(prices), budget_usd  # no prices: no meter; budget 0: no refusal
+        self.lock, self.slots = threading.Lock(), threading.BoundedSemaphore(INFLIGHT)
+        self.day = _today()
+        self.metered = spent(self.log_file, self.day)  # the UTC day's cost so far, at the prices
+
+    def _roll(self) -> None:
+        """A new UTC day starts the meter again. Call it holding the lock."""
+        if (today := _today()) != self.day:
+            self.day, self.metered = today, 0.0
+
+    def check_budget(self) -> None:
+        """Refused (402) once the UTC day's metered cost reached the budget."""
+        with self.lock:
+            self._roll()
+            if self.budget_usd and self.metered >= self.budget_usd:
+                raise Refused(402, f"the cell's model calls of {self.day} (UTC) cost {self.metered:.4f} USD at the "
+                                   f"gateway's prices, its budget of {self.budget_usd:g} USD: no call passes")
+
+    def charge(self, counts: dict[str, int]) -> float | None:
+        """The cost of a reply's token counts at the prices, added to the day's meter; None without prices."""
+        if not self.prices:
+            return None
+        cost = round(sum(counts.get(kind, 0) * price for kind, price in zip(KINDS, self.prices)) / 1e6, 6)
+        with self.lock:
+            self._roll()
+            self.metered += cost
+        return cost
+
+    def request(self, target: str, body: bytes) -> tuple[str, dict]:
+        """The upstream URL and the parsed request for a POST to target, or Refused."""
+        url = urllib.parse.urlsplit(target)
+        if not target.startswith("/") or url.path != PATH:
+            raise Refused(404, f"the gateway passes only POST {PATH}")
+        try:
+            request = json.loads(body)
+        except ValueError:
+            raise Refused(400, "the body is not JSON") from None
+        if not isinstance(request, dict):
+            raise Refused(400, "the body is not a JSON object")
+        if not isinstance(model := request.get("model"), str) or model not in self.deployments:
+            raise Refused(403, f"{PATH} passes only the deployments {', '.join(sorted(self.deployments))}")
+        return self.upstream + "/v1/messages" + (f"?{url.query}" if url.query else ""), request
+
+    def token(self) -> str:
+        token = self.token_file.read_text(encoding="utf-8").strip() if self.token_file.is_file() else ""
+        if not token:
+            raise Refused(503, "the gateway has no token: no agent call is running")
+        return token
+
+    def log(self, record: dict) -> None:
+        record["time"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        with self.lock, self.log_file.open("a", encoding="utf-8", newline="\n") as out:
+            out.write(json.dumps(record, sort_keys=True) + "\n")
+
+
+def serve(gateway: Gateway, host: str, port: int) -> ThreadingHTTPServer:
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            record = {"method": "POST", "path": urllib.parse.urlsplit(self.path).path, "deployment": "",
+                      "request_sha256": "", "response_sha256": "", "response_bytes": 0}
+            try:
+                length = (self.headers.get("Content-Length") or "0").strip()
+                if not (length.isascii() and length.isdigit()):  # int() takes "-1", and read(-1) reads to the end
+                    raise Refused(400, "the Content-Length is not a number of bytes")
+                size = int(length)
+                if size > MAX_BODY:
+                    raise Refused(413, f"the body is larger than {MAX_BODY} bytes")
+                body = self.rfile.read(size)
+                record["request_sha256"] = hashlib.sha256(body).hexdigest()
+                url, request = gateway.request(self.path, body)
+                record["deployment"] = request["model"]
+                headers = {k: v for k, v in self.headers.items()
+                           if k.lower() in KEEP or k.lower().startswith("anthropic-")}
+                with gateway.slots:
+                    gateway.check_budget()
+                    headers["Authorization"] = f"Bearer {gateway.token()}"
+                    self.relay(urllib.request.Request(url, data=body, method="POST", headers=headers), record)
+            except Refused as exc:
+                return self.refuse(exc, record)
+            except (OSError, http.client.HTTPException) as exc:  # the upstream or the caller hung up during the reply
+                record["error"] = type(exc).__name__
+            gateway.log(record)
+
+        def relay(self, req: urllib.request.Request, record: dict) -> None:
+            try:
+                resp = urllib.request.urlopen(req, timeout=UPSTREAM_TIMEOUT_S)
+            except urllib.error.HTTPError as exc:  # an error reply goes back as it came, so the caller's retries work
+                resp = exc
+            except (OSError, http.client.HTTPException) as exc:
+                raise Refused(502, f"the upstream call failed: {type(exc).__name__}") from None
+            digest, reply, hung_up = hashlib.sha256(), bytearray(), None
+            try:
+                with resp:
+                    record["status"] = resp.getcode()
+                    self.send_response(record["status"])
+                    self.send_header("Content-Type", resp.headers.get("Content-Type") or "application/json")
+                    try:
+                        self.end_headers()  # HTTP/1.0 and no Content-Length: the reply ends when the connection closes
+                    except OSError as exc:
+                        hung_up = exc
+                    read = getattr(resp, "read1", resp.read)
+                    while chunk := read(CHUNK):  # to the end, also for a caller that hung up: the upstream bills it all
+                        digest.update(chunk)
+                        reply += chunk
+                        record["response_bytes"] += len(chunk)
+                        if hung_up is None:
+                            try:
+                                self.wfile.write(chunk)
+                                self.wfile.flush()
+                            except OSError as exc:
+                                hung_up = exc
+            finally:  # a reply cut short is metered as far as it came
+                record["usage"] = usage(bytes(reply))
+                record["cost_usd"] = gateway.charge(record["usage"])
+                record["response_sha256"] = digest.hexdigest()
+            if hung_up is not None:
+                raise hung_up
+
+        def refuse(self, exc: Refused, record: dict) -> None:
+            """Log the refusal, then answer it: the log line exists before the caller can read the reply."""
+            data = json.dumps({"type": "error", "error": {"type": "gateway_refused", "message": str(exc)}}).encode()
+            record.update(status=exc.status, response_sha256=hashlib.sha256(data).hexdigest(),
+                          response_bytes=len(data))
+            gateway.log(record)
+            self.send_response(exc.status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def refuse_method(self):
+            record = {"method": self.command, "path": urllib.parse.urlsplit(self.path).path, "deployment": "",
+                      "request_sha256": "", "response_sha256": "", "response_bytes": 0}
+            self.refuse(Refused(405, f"the gateway passes only POST {PATH}"), record)
+
+        do_GET = do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = do_CONNECT = do_TRACE = refuse_method
+
+        def log_message(self, *args):  # the JSONL log is the record; no request line goes to stderr
+            pass
+
+    server = ThreadingHTTPServer((host, port), Handler)
+    server.daemon_threads = True
+    return server
+
+
+def main() -> int:
+    env = os.environ
+    prices = tuple(float(p) for p in env.get("CELL_USD_PER_MTOK", "").split(",") if p.strip())
+    if prices and len(prices) != len(KINDS):
+        raise SystemExit(f"CELL_USD_PER_MTOK needs {len(KINDS)} prices ({', '.join(KINDS)}), got {len(prices)}")
+    gateway = Gateway(env["CELL_UPSTREAM"], [d for d in env["CELL_DEPLOYMENTS"].split(",") if d],
+                      Path(env["CELL_TOKEN_FILE"]), Path(env["CELL_LOG_FILE"]), prices,
+                      float(env.get("CELL_BUDGET_USD") or 0))
+    print(f"gateway: {PATH} for {', '.join(sorted(gateway.deployments))}; "
+          f"metered {gateway.metered:.4f} USD of a {gateway.budget_usd:g} USD budget on {gateway.day}",
+          file=sys.stderr, flush=True)
+    serve(gateway, "0.0.0.0", 8080).serve_forever()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

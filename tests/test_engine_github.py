@@ -1,3 +1,4 @@
+import base64
 import json
 import subprocess
 from pathlib import Path
@@ -269,3 +270,42 @@ def test_gh_that_cannot_run_raises_gh_error(monkeypatch, problem):
     with pytest.raises(GhError, match="gh pr view 3"):
         gh.pr_view("3")
     assert gh.calls == [{"argv": ["gh", "pr", "view", "3", "--json", github.PR_FIELDS, "--repo", REPO], "returncode": None}]
+
+
+def test_with_the_app_token_each_gh_call_sets_gh_token_and_without_it_gh_signs_in_itself(fake_gh):
+    fake = fake_gh(ok("{}"), ok("{}"))
+    tokens = iter(["ghs_one", "ghs_two"])
+    GitHub(REPO, token=lambda: next(tokens)).pr_view(3)
+    GitHub(REPO).pr_view(3)
+    assert fake.kwargs[0]["env"]["GH_TOKEN"] == "ghs_one" and fake.kwargs[1]["env"] is None
+    assert "ghs_one" not in str(fake.calls)
+
+
+def test_a_token_that_cannot_be_minted_fails_the_call_before_gh_starts(fake_gh):
+    fake = fake_gh()
+
+    def broken():
+        raise OSError("HTTP Error 404: Not Found")
+
+    with pytest.raises(GhError, match="no App installation token: OSError: HTTP Error 404"):
+        GitHub(REPO, token=broken).pr_view(3)
+    assert fake.calls == []
+
+
+def test_check_run_posts_a_completed_run_named_factory_ci(fake_gh):
+    fake = fake_gh(ok("{}"))
+    GitHub(REPO, token=lambda: "ghs_x").check_run("abc123", "failure", "`bash ci.sh` failed", "1 failed")
+    assert fake.calls == [["gh", "api", "--method", "POST", f"repos/{REPO}/check-runs", "-f", "name=factory-ci",
+                           "-f", "head_sha=abc123", "-f", "status=completed", "-f", "conclusion=failure",
+                           "-f", "output[title]=`bash ci.sh` failed", "-f", "output[summary]=1 failed"]]
+    with pytest.raises(ValueError, match="conclusion"):
+        GitHub(REPO, token=lambda: "ghs_x").check_run("abc123", "neutral", "t", "s")
+
+
+def test_git_env_authenticates_github_com_as_the_app_with_no_helper_to_fall_back_on():
+    assert GitHub(REPO).git_env() is None
+    env = GitHub(REPO, token=lambda: "ghs_x").git_env()
+    pairs = {env[f"GIT_CONFIG_KEY_{i}"]: env[f"GIT_CONFIG_VALUE_{i}"] for i in range(int(env["GIT_CONFIG_COUNT"]))}
+    basic = base64.b64encode(b"x-access-token:ghs_x").decode()
+    assert pairs == {"http.https://github.com/.extraheader": f"AUTHORIZATION: basic {basic}", "credential.helper": ""}
+    assert env["GIT_TERMINAL_PROMPT"] == "0"

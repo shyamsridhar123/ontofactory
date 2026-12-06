@@ -272,3 +272,17 @@ def test_a_tenant_that_could_pass_for_an_az_option_is_refused(tenant):
     """The tenant reaches az as an argument of its own, so a value that az could read as an option is refused."""
     with pytest.raises(ValueError, match=md1.ENV_TENANT):
         Md1Client.from_env({md1.ENV_ENDPOINT: "https://x.test", md1.ENV_DEPLOYMENT: "dep", md1.ENV_TENANT: tenant})
+
+
+def test_az_comes_from_path_never_the_working_folder(monkeypatch, tmp_path):
+    """The router runs from the checkout that agents write, and shutil.which looks in the working folder first on
+    Windows, so an az.bat planted there would run as the operator (2026-12-05 review)."""
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "az.bat").write_text("@echo planted\n")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", str(tmp_path / "bin"))
+    monkeypatch.delenv("NoDefaultCurrentDirectoryInExePath", raising=False)  # a shift does not set it
+    run = FakeRun()
+    with pytest.raises(Md1Error, match="not found"):
+        Md1Client("https://example.test", "decision-1", timeout=7.5, urlopen=FakeUrlopen(GOOD), run=run)._credential()
+    assert run.calls == []

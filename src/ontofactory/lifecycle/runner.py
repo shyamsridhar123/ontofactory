@@ -1,8 +1,9 @@
 """Stage machine for one work item, resumable from lifecycle.json.
 
 Stages run in order (model.STAGES; incidents start with observe). Each records its start,
-finish and evidence. A stage passes (or is skipped), waits for a person (decide, approve), or
-fails; waiting or failing stops the run and the next run() starts again at that stage.
+finish and evidence. A stage passes (or is skipped), waits, or fails. It waits for a person at
+decide and approve, and for a later run when STOP or the day cap refused its agent call (Paused).
+Waiting or failing stops the run and the next run() starts again at that stage.
 Human-lane items stop after route.
 
 Lanes. A proof-lane item takes the PDD path: plan writes intent, decision cards and contracts;
@@ -51,10 +52,13 @@ token counts, a cost and raw events, and a lost sign-in or network would fail ev
 whose raw events hold a credential shape, and a call during which .git/config or a file under .git/hooks/ changed
 stop the run as systemic: no other agent call starts, nothing the call changed is committed, and the stage fails with
 evidence that starts `systemic:` and names the call's line once it is written. Agent-written code also runs outside
-agent calls, as the operator (prove, the test runs, deploy and smoke), so .git/config and .git/hooks/ must stay as
-run() found them: a change seen before a call starts refuses the call, and one seen when a stage ends fails the
-stage, both as systemic. The runner's own git never writes either. Once the item's calls cost spend_ceiling_usd by
-Claude Code's estimates, the next call is refused, starting nothing.
+agent calls, and a repository's own commands may run it on the host (docs/DESIGN.md, "Where agent-written code
+runs"), so .git/config and .git/hooks/ must stay as run() found them: a change seen before a call starts refuses the
+call, and one seen when a stage ends fails the stage, both as systemic. The runner's own git never writes either.
+Once the item's calls cost spend_ceiling_usd by Claude Code's estimates, the next call is refused, starting nothing.
+While STOP is set, or once the UTC day's agent calls cost [engine] day_cap_usd, the next call is refused too, and its
+stage waits for a later run instead of failing. In cell mode the day's cost is the model gateway's meter when that is
+more than Claude Code's estimates, since a script an agent wrote can call the gateway too (engine/cell/gateway.py).
 
 The factory log. lifecycle.json keeps one record per stage and a restart drops records, so every
 stage attempt, route decision, agent call, human action, push, CI round and end of an item is also
@@ -93,6 +97,7 @@ Dependencies are injected; None wires the default named on the right:
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import hashlib
 import json
@@ -105,7 +110,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -114,7 +119,7 @@ from ..adapters import words as adapter_words
 from ..config import Config, load_config
 from ..router.policy import DOWNGRADE
 
-from . import attempts
+from . import attempts, intake
 from .integrity import (
     FROZEN_FILE, changed_tests, check_digest, diff, first_fail_to_pass, frozen_check_edits, frozen_manifest,
     frozen_paths, integrity_problems, run_outcome, test_side,
@@ -146,6 +151,8 @@ CREDENTIAL_SHAPES = {
 _ESCAPES = re.compile(rb"\\+(?:u[0-9a-fA-F]{4}|[nrtbf])")
 # per item, by Claude Code's estimates: the engine design's default (risk Q7), a protocol value the user may change
 SPEND_CEILING_USD = 60.0
+# the kill switch: while this file exists no stage and no agent call starts (Runner.run, Runner._call)
+STOP_FILE = Path.home() / ".ontofactory" / "STOP"
 CACHE_DIR = Path(".ontofactory") / "cache"  # code graph and graphify output
 CODE_GRAPH_FILE = CACHE_DIR / "code-graph.json"
 # never in an item commit
@@ -208,6 +215,10 @@ class StageError(Exception):
     """A stage failed for a stated reason; the message becomes the stage evidence."""
 
 
+class Paused(StageError):
+    """STOP or the day cap refused an agent call: the stage waits, so a later run resumes it."""
+
+
 @dataclass
 class Proof:
     """What prove found for one spec: the receipt, and everything that sends verify to the fix prompt."""
@@ -254,7 +265,8 @@ class Runner:
         self.ontology_fn = ontology_fn or _default_ontology(self.repo, self.config)
         self.prover = prover or PddProver(self.repo, notes=_sandbox_notes(self.config), timeout_s=timeout_s,
                                           card_approvers=self.config.approval.card_approvers,
-                                          trusted_command=command_argv(self.config.tests.trusted_command) or None)
+                                          trusted_command=command_argv(self.config.tests.trusted_command) or None,
+                                          cell=self.config.engine.cell)
         self.clock = clock or SystemClock()
         self.record_path = Path(record_path) if record_path else self.repo / RECORD_FILE
         self.log_path = self.record_path.parent / LOG_FILE
@@ -272,6 +284,8 @@ class Runner:
         self._stop: tuple[object, str] | None = None  # (result, why) of the call that stops this run (_call)
         self._stopped: str | None = None  # the stage evidence for it, naming its line once that is written
         self._git_seen: dict | None = None  # .git/config and .git/hooks/ as run() found them (_call, _run_stage)
+        self._day: tuple[str, float, float] = ("", 0.0, 0.0)  # (UTC day, its day_spent(), item spend) at run()
+        self._paused = False  # a refused call (Paused) left a stage waiting: the run ends stopped
 
     # ------------------------------------------------------------ public
     def run(self, item_id: str, issue: int | str | None = None, restart_from: str | None = None,
@@ -286,6 +300,7 @@ class Runner:
         the runner does not time people, so a driver that does passes them (default: _person)."""
         self._ready()
         self._stop = self._stopped = None  # a rerun after a systemic stop is the protocol's to decide
+        self._paused = False
         self._git_seen = self._git_state()
         person = self._person(approver_kind, active_minutes)
         if restart_from is not None and restart_from not in STAGES:  # observe is recorded once, and always kept
@@ -306,25 +321,55 @@ class Runner:
         if restart_from:
             self._restart(item, restart_from)
         self._human = person
+        day = self.clock.now().date().isoformat()
+        self._day = (day, self.day_spent(day), item.metrics.get("agent_cost_usd", 0.0))
         last = _order(item).index(stop_after) if stop_after else None
-        ran = None
+        ran, stopped = None, False
         while todo := self.pending(item):
             if last is not None and _order(item).index(todo[0]) > last:
+                break
+            if stopped := STOP_FILE.exists():  # the kill switch: no stage starts
                 break
             ran = todo[0]
             if not self._run_stage(item, todo[0]):
                 break
         self._save(item)
-        if ran is not None and (not self.pending(item) or item.stage(ran).status == "failed"):
+        if ran is not None and (stopped or self._paused or not self.pending(item)
+                                or item.stage(ran).status == "failed"):
             # delivered once merged, even when a later stage (deploy, smoke) failed
             self._record(item, "end", "end", outcome="delivered" if item.done("merge") else "stopped")
         return item
+
+    def day_spent(self, day: str | None = None) -> float:
+        """What the agent calls of day (UTC, YYYY-MM-DD; default today) cost, every item's: the factory log's agent
+        lines by Claude Code's estimates, or in cell mode the model gateway's meter when that is more."""
+        day = day or self.clock.now().date().isoformat()
+        estimated = sum(rec.get("cost_usd") or 0.0 for rec, _ in attempts.read(self.log_path)
+                        if rec["kind"] == "agent" and str(rec["ts"]).startswith(day))
+        return max(estimated, self._metered(day))
+
+    def _metered(self, day: str) -> float:
+        """What the model gateway metered on day (UTC): every model call in the agent cell, Claude Code's or a script's.
+        0 outside cell mode, where no gateway runs."""
+        if not self.config.engine.cell:
+            return 0.0
+        from ontofactory.engine import claude
+        from ontofactory.engine.cell.gateway import spent
+
+        return spent(claude.GATEWAY_LOG, day)
 
     def pending(self, item: Item) -> list[str]:
         """Stages still to run, in order; none once a human-lane item has been routed."""
         if item.done("route") and (item.route or {}).get("lane") == "human":
             return []
         return [name for name in _order(item) if not item.done(name)]
+
+    def dirty_branch(self) -> str | None:
+        """The branch checked out in the repository when it has uncommitted changes to tracked files, else None.
+        A person answers decision cards there, and decide commits the answers."""
+        if not self._git("status", "--porcelain", "--untracked-files=no"):
+            return None
+        return self._git("branch", "--show-current") or "a detached HEAD"
 
     def observe_incident(self, title: str, body: str, suspects_pr_url: str | None = None) -> Item:
         """Open an issue labeled incident and record an incident item with a passed observe stage.
@@ -392,6 +437,8 @@ class Runner:
         self._stage = name
         try:
             status, evidence = getattr(self, f"_{name}")(item)
+        except Paused as exc:  # STOP or the day cap refused an agent call: a later run resumes the stage
+            status, evidence, self._paused = "waiting", str(exc), True
         except Exception as exc:  # the stage boundary: record any failure and stop
             status, evidence = "failed", str(exc) if isinstance(exc, StageError) else f"{type(exc).__name__}: {exc}"
         moved = _changed(self._git_seen, self._git_state()) if self._stop is None else []  # a stop names it already
@@ -408,6 +455,11 @@ class Runner:
 
     # ------------------------------------------------------------ stages
     def _intake(self, item: Item) -> tuple[str, str]:
+        # [intake] allow: only an issue an allowed login opened and labeled factory:go. An incident comes from
+        # observe_incident, which only the operator's CLI calls, so it has no author to check.
+        if self.config.intake.allow and not item.stage(OBSERVE):
+            if why := intake.check(self.github, item.issue_url, self.config.intake.allow):
+                raise StageError(f"not admitted: {why}")
         wi = self._work_item(item, refresh=True)
         item.title, item.issue_url = wi.title, wi.issue_url
         item.metrics["issue_sha"] = _issue_sha(wi)
@@ -876,7 +928,7 @@ class Runner:
         receipt = self._spec_dir(item) / RECEIPT_FILE
         if not receipt.is_file():
             raise StageError(f"no {RECEIPT_FILE} in {self._spec_rel(item)}: verify has not passed")
-        self._git("push", "origin", branch)  # no -u: the runner's git writes nothing to .git/config (_run_stage)
+        self._push(branch)  # no -u: the runner's git writes nothing to .git/config (_run_stage)
         body = self._pr_body(item, receipt.read_text(encoding="utf-8"))
         if item.pr_url:  # a re-run after verify: the PR body must carry the receipt verify just wrote
             self.github.pr_edit(item.pr_url, body)
@@ -894,6 +946,12 @@ class Runner:
         pushed = [rec["head"] for rec in self._lines(item.id) if rec["kind"] == "push"]
         if not pushed:
             raise StageError(f"{item.id} has no push line in the factory log: restart from pr")
+        if self.config.ci.command:  # the check cell decides, and the repository's own checks do not gate
+            passed, said = self._check_cell(pushed[-1])
+            self._log(item, "ci", head=pushed[-1], passed=passed)
+            if not passed:
+                raise StageError(said)
+            return "passed", said
         passed, checks = self.github.pr_checks_wait(item.pr_url, timeout_s=self.ci_timeout_s, poll_s=self.ci_poll_s,
                                                     head=pushed[-1])
         summary = ", ".join(f"{c.get('name') or c.get('context') or '?'} "
@@ -906,6 +964,30 @@ class Runner:
         if not passed:
             raise StageError(f"CI did not pass for {item.pr_url}: {summary or 'no checks reported'}")
         return "passed", f"{len(checks)} check(s): {summary}"
+
+    def _check_cell(self, head: str) -> tuple[bool, str]:
+        """[ci] command on a clean checkout of head, a detached worktree, so only the pushed commit counts; its result
+        goes on head as the App's factory-ci check run. Returns whether it passed and what the stage says. The command
+        gets the KEEP environment only: its output goes into the public check run, and a shift's environment holds
+        operator.env."""
+        from ontofactory.engine.claude import host_env
+
+        command = self.config.ci.command
+        work = Path(tempfile.mkdtemp(prefix="ontofactory-ci-"))
+        try:
+            self._git("worktree", "add", "--detach", str(work), head)
+            try:
+                proc = subprocess.run(command_argv(command), cwd=work, capture_output=True, encoding="utf-8",
+                                      errors="replace", timeout=self.timeout_s, env=host_env())
+                passed, tail = proc.returncode == 0, _tail(proc.stdout + proc.stderr)
+            except subprocess.TimeoutExpired:
+                passed, tail = False, f"timed out after {self.timeout_s:g} s"
+        finally:
+            self._git_proc("worktree", "remove", "--force", str(work))
+            shutil.rmtree(work, ignore_errors=True)
+        verdict, tail = "passed" if passed else "failed", _scrub_home(tail)  # the check run is public
+        self.github.check_run(head, "success" if passed else "failure", f"`{command}` {verdict}", tail or "no output")
+        return passed, f"check cell: `{command}` on a clean checkout of {head[:12]} {verdict}: {tail}"
 
     def _approve(self, item: Item) -> tuple[str, str]:
         approver = self.config.approval.approver
@@ -938,7 +1020,21 @@ class Runner:
         command = self.config.smoke.command
         if not command:
             return "skipped", "no [smoke] command configured"
-        return "passed", f"`{command}`: {self._shell(command, item)}"
+        try:
+            said = self._shell(command, item)
+        except StageError as exc:
+            if not (rollback := self.config.deploy.rollback_command):
+                raise
+            try:  # the release guard: the last good release goes back, and smoke checks it
+                back = self._shell(rollback, item)
+                self._shell(command, item)
+            except StageError as again:
+                raise StageError(f"{exc}; the rollback to the last good release failed: {again}") from exc
+            raise StageError(f"{exc}; rolled back with `{rollback}`, and smoke passes on the last good release: "
+                             f"{back}") from exc
+        if good := self.config.deploy.good_command:
+            said += f"; marked the last good release: {self._shell(good, item)}"
+        return "passed", f"`{command}`: {said}"
 
     # ------------------------------------------------------------ verify helpers
     def _check(self, item: Item) -> tuple[dict[str, list[str]], str]:
@@ -1050,7 +1146,9 @@ class Runner:
 
     # ------------------------------------------------------------ guards around agent runs
     def _snapshot(self) -> dict[str, bytes | None]:
-        """Content of every path git reports as changed or untracked (ignored files and bytecode left out)."""
+        """Content of every path git reports as changed or untracked (ignored files and bytecode left out), and of every
+        ignored file under [project] protected_paths: a script there may read one, as a sandbox script reads an ignored
+        .env file (2026-12-05 review), so a stage that plants or changes one fails like any other."""
         proc = self._git_proc("status", "--porcelain=v1", "-z", "--untracked-files=all")
         if proc.returncode != 0:
             raise StageError(f"git status failed: {(proc.stderr or proc.stdout).strip()}")
@@ -1062,6 +1160,11 @@ class Runner:
             elif len(entry) > 3:
                 paths.add(entry[3:])
             rename_source = not rename_source and len(entry) > 3 and entry[0] in "RC"
+        if protected := self.config.project.protected_paths:
+            proc = self._git_proc("ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", *protected)
+            if proc.returncode != 0:
+                raise StageError(f"git ls-files failed: {(proc.stderr or proc.stdout).strip()}")
+            paths.update(proc.stdout.split("\0"))
         return {p: _read_bytes(self.repo / p) for p in paths if p and not _bytecode(p)}
 
     def _guard_paths(self, who: str, before: dict, allowed: Sequence[str] | None = None,
@@ -1270,7 +1373,7 @@ class Runner:
         workflow and opens no PR round."""
         if sha not in self._published:
             if not self._git("branch", "-r", "--contains", sha):
-                self._git("push", "origin", f"{sha}:refs/ontofactory/{item_id}/{sha}")
+                self._push(f"{sha}:refs/ontofactory/{item_id}/{sha}")
             self._published.add(sha)
 
     def _base(self, item: Item) -> str:
@@ -1457,7 +1560,17 @@ class Runner:
         is written."""
         if self._stop is not None:
             raise StageError(self._stopped or self._stop[1])
+        if STOP_FILE.exists():
+            raise Paused(f"refused: STOP is set ({STOP_FILE.name} in the operator's .ontofactory folder), so no "
+                         "agent call starts")
         spent = item.metrics.get("agent_cost_usd", 0.0)
+        # ponytail: a run that crosses midnight UTC counts its spend on the day it started, so it stops early, not late
+        day, logged, at_start = self._day
+        today = max(logged + spent - at_start, self._metered(day))
+        if (cap := self.config.engine.day_cap_usd) and today >= cap:
+            raise Paused(f"refused: the agent calls of {day} (UTC) cost {today:.4f} USD by Claude Code's estimates "
+                         f"or, in the agent cell, the model gateway's meter, the day cap of {cap:g} USD ([engine] "
+                         "day_cap_usd), so no agent call starts")
         if spent >= self.spend_ceiling_usd:
             raise StageError(f"refused: {item.id}'s agent calls cost {spent:.4f} USD by Claude Code's estimates, the "
                              f"per-run ceiling of {self.spend_ceiling_usd:g} USD, so no further agent call starts")
@@ -1465,6 +1578,7 @@ class Runner:
         if moved := _changed(self._git_seen, git_before):  # agent-written code ran outside a call: prove, the tests
             self._stop = (None, f"systemic: {_git_moved(moved, 'outside any agent call since the run started')}")
             raise StageError(self._stop[1])
+        tree_before = self._git_tree() if self.config.engine.cell else None
         result = self.engine.run(prompt, cwd=str(self.repo), allowed_tools=tools,
                                  max_turns=self.config.engine.max_turns, timeout=self.timeout_s)
         add_engine_result(item.metrics, result)
@@ -1477,6 +1591,11 @@ class Runner:
                        "credential shape: rotate the secret before anything else runs")
         if changed := _changed(git_before, git_after):
             why.append(_git_moved(changed, "during the call"))
+        if tree_before is not None and (tampered := [p for p in _changed(tree_before, self._git_tree())
+                                                     if p not in changed]):
+            why.append(f".git changed during the call ({', '.join(tampered)}), though the agent cell works on a copy "
+                       "with no .git: something reached the checkout's .git, so the clone's history or index may be "
+                       "altered; compare the clone with origin first")
         if why and self._stop is None:
             self._stop = (result, "; ".join(why))
         return result
@@ -1488,6 +1607,22 @@ class Runner:
         git_dir = self.repo / ".git"
         files = [git_dir / "config", *(p for p in (git_dir / "hooks").rglob("*") if p.is_file())]
         return {p.relative_to(self.repo).as_posix(): _state_bytes(p) for p in files}
+
+    def _git_tree(self) -> dict[str, bytes | None]:
+        """What an agent call in the cell may not change: every file under .git but logs/ and the index file, and the
+        index's staged entries (a stat refresh rewrites the file alone). The cell works on a copy with no .git
+        (claude.copy_checkout), so this is the check behind that: until 2026-12-05 the cell mounted .git read-only,
+        and on Windows a case variant or the 8.3 short name of .git reached it through the writable checkout. Each
+        file is kept as its sha256, so a large pack is not held in memory. A worktree's .git is a file naming its
+        folder."""
+        git_dir = self.repo / ".git"
+        if not git_dir.is_dir():
+            return {".git": _state_bytes(git_dir)}
+        skip = ("logs", "index")
+        state = {p.relative_to(self.repo).as_posix(): hashlib.sha256(_state_bytes(p) or b"").digest()
+                 for p in git_dir.rglob("*") if p.is_file() and p.relative_to(git_dir).parts[0] not in skip}
+        state[".git/index (staged entries)"] = self._git_proc("ls-files", "--stage", "-z").stdout.encode()
+        return state
 
     def _spec_dir(self, item: Item) -> Path:
         return self.repo / self.config.pdd.specs_dir / item.id
@@ -1552,17 +1687,26 @@ class Runner:
         probe = path.replace("*", "x")
         return self._git_proc("check-ignore", "-q", "--no-index", probe).returncode == 0
 
-    def _git(self, *args: str) -> str:
-        proc = self._git_proc(*args)
+    def _git(self, *args: str, env: dict | None = None) -> str:
+        proc = self._git_proc(*args, env=env)
         if proc.returncode != 0:
             raise StageError(f"git {' '.join(args)} failed: {(proc.stderr or proc.stdout).strip()}")
         return proc.stdout.strip()
 
-    def _git_proc(self, *args: str) -> subprocess.CompletedProcess:
-        # an agent can write .git/hooks; the runner's own git never runs them or an fsmonitor
+    def _git_proc(self, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
+        # an agent can write .git/hooks; the runner's own git never runs them or an fsmonitor, and is git from PATH,
+        # never a git.exe in the folder the factory runs from (resolve_program)
         hardened = ["-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false"]
-        return subprocess.run(["git", *hardened, *args], cwd=self.repo, capture_output=True, encoding="utf-8",
-                              errors="replace")
+        return subprocess.run([*resolve_program(["git"]), *hardened, *args], cwd=self.repo, capture_output=True,
+                              encoding="utf-8", errors="replace", env=env)
+
+    def _push(self, refspec: str) -> None:
+        """git push to origin; as the App when the GitHub wrapper has its token (GitHub.git_env), never the operator."""
+        git_env = getattr(self.github, "git_env", None)
+        env = git_env() if git_env else None
+        if env is not None and self._git("remote", "get-url", "--push", "origin").startswith(("git@", "ssh://")):
+            raise StageError("origin pushes over SSH with the operator's key: the App pushes over https only")
+        self._git("push", "origin", refspec, env=env)
 
     def _shell(self, command: str, item: Item) -> str:
         """Run a configured command (no shell; {item} becomes the item id); returns its output tail."""
@@ -1571,6 +1715,8 @@ class Runner:
                                   capture_output=True, encoding="utf-8", errors="replace", timeout=self.timeout_s)
         except subprocess.TimeoutExpired as exc:
             raise StageError(f"`{command}` timed out after {self.timeout_s:g} s") from exc
+        except OSError as exc:  # no such program, say; the callers, the release guard among them, catch StageError
+            raise StageError(f"`{command}` could not start: {exc}") from exc
         tail = _tail(proc.stdout + proc.stderr)
         if proc.returncode != 0:
             raise StageError(f"`{command}` exited {proc.returncode}: {tail}")
@@ -1635,14 +1781,42 @@ def command_argv(command: str) -> list[str]:
 
 
 def resolve_program(argv: list[str]) -> list[str]:
-    """Replace a bare program name with its PATH match. Without a shell, Windows CreateProcess looks in
-    System32 before PATH, so "bash" ran WSL's bash.exe instead of Git Bash (2026-11-26, item LFS-3 on the
-    sandbox app: WSL's docker saw no sandbox containers). shutil.which follows PATH order, as a shell would."""
+    """Replace a bare program name with its match in the PATH folders (claude.on_path), never one in the working
+    folder: shutil.which and CreateProcess look there first on Windows, and the factory runs from the checkout that
+    agents write, so a python.bat there stood in for python (2026-12-05 review). A bare name on no PATH folder raises
+    FileNotFoundError. Without a shell, Windows CreateProcess also looks in System32 before PATH, so "bash" ran WSL's
+    bash.exe instead of Git Bash (2026-11-26, item LFS-3 on the sandbox app: WSL's docker saw no sandbox containers).
+    A PATH without Git's bash still finds WSL's first, as under Phoenix and Task Scheduler (2026-12-05: the release
+    drill built and started the sandbox in WSL's docker), so a bare "bash" that would start WSL becomes Git for
+    Windows' bash. To run WSL's bash, give its full path."""
     if argv and not os.path.dirname(argv[0]):
-        found = shutil.which(argv[0])
-        if found:
-            return [found, *argv[1:]]
+        from ..engine.claude import on_path
+
+        found = on_path(argv[0])
+        if found and argv[0].lower() in ("bash", "bash.exe") and _starts_wsl(found):
+            found = _git_bash()
+            if not found:
+                raise FileNotFoundError("the bash on PATH starts WSL, whose docker is not the sandbox's, and there is "
+                                        "no Git for Windows bash above the git on PATH")
+        if not found:
+            raise FileNotFoundError(f"{argv[0]} is in no folder on PATH")
+        return [found, *argv[1:]]
     return argv
+
+
+def _starts_wsl(path: str) -> bool:
+    """System32\\bash.exe and the WindowsApps alias bash.exe start WSL."""
+    p = path.lower()
+    return p.startswith(os.environ.get("SystemRoot", r"C:\Windows").lower() + os.sep) or "\\windowsapps\\" in p
+
+
+def _git_bash() -> str | None:
+    """Git for Windows' bin\\bash.exe, which puts Git's own tools on PATH, in a folder above the git that PATH finds
+    (cmd\\git.exe, or mingw64\\bin\\git.exe in a Git Bash shell)."""
+    from ..engine.claude import on_path
+
+    git = on_path("git")
+    return next((str(b) for d in Path(git).parents if (b := d / "bin" / "bash.exe").is_file()), None) if git else None
 
 
 def _order(item: Item) -> tuple[str, ...]:
@@ -1748,6 +1922,26 @@ def _tail(text: str, lines: int = 5) -> str:
     return _clip(" | ".join(kept), 600)
 
 
+def _scrub_home(text: str) -> str:
+    """text with the operator's home folder as ~, in each form a Windows tool prints it, its 8.3 short form among
+    them: TEMP is often C:\\Users\\ABCDEF~1\\AppData\\Local\\Temp."""
+    for home in {str(Path.home()), _short_path(str(Path.home()))}:
+        for form in {home, home.replace("\\", "/"), "/" + home[:1].lower() + home[2:].replace("\\", "/")}:
+            text = re.sub(re.escape(form), "~", text, flags=re.IGNORECASE)
+    return text
+
+
+def _short_path(path: str) -> str:
+    """path's 8.3 short form on Windows; path itself elsewhere, or when the file system has no short name for it."""
+    if os.name != "nt":
+        return path
+    import ctypes
+
+    buf = ctypes.create_unicode_buffer(32768)
+    n = ctypes.windll.kernel32.GetShortPathNameW(path, buf, len(buf))
+    return buf.value if 0 < n < len(buf) else path
+
+
 def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit - 3] + "..."
 
@@ -1826,11 +2020,14 @@ def _sandbox_notes(config: Config) -> list[str]:
 
 # ---------------------------------------------------------------- default wiring
 def _default_engine(config: Config):
-    """Headless Claude Code on Microsoft Foundry (engine/claude.py), the factory's one engine."""
+    """Headless Claude Code on Microsoft Foundry (engine/claude.py), the factory's one engine, in the agent cell when
+    [engine] cell is true, where the model gateway meters every call at [engine] usd_per_mtok and refuses past the day
+    cap."""
     from ontofactory.engine.claude import ClaudeEngine
 
     return ClaudeEngine(command=config.engine.command, model=config.engine.model or None,
-                        max_turns=config.engine.max_turns)
+                        max_turns=config.engine.max_turns, cell=config.engine.cell,
+                        day_cap_usd=config.engine.day_cap_usd, usd_per_mtok=config.engine.usd_per_mtok)
 
 
 def _default_github(config: Config):
@@ -1838,6 +2035,10 @@ def _default_github(config: Config):
 
     if not config.project.github:
         raise ValueError("[project] github (owner/repo) must be set for the runner to use GitHub")
+    if config.project.github_app:
+        from ontofactory.engine.app import AppToken
+
+        return GitHub(config.project.github, token=AppToken(config.project.github))
     return GitHub(config.project.github)
 
 
@@ -1908,14 +2109,16 @@ class PddProver:
     """Default prover over the ontofactory.pdd package. Each proof runs in a fresh, isolated
     interpreter (python -I, working directory outside the repo), so code the fix prompt changed is
     imported again, a mutant that hangs can be timed out, and no file in the repo can stand in for
-    ontofactory or the standard library at startup."""
+    ontofactory or the standard library at startup. With cell set ([engine] cell) that interpreter runs in
+    the prove cell instead of on the host (_prove_in_cell)."""
 
     def __init__(self, repo: str | Path, notes: Sequence[str] = (), timeout_s: float = 3600.0,
                  python: str = sys.executable, *, card_approvers: Sequence[str] = (),
-                 trusted_command: Sequence[str] | None = None) -> None:
+                 trusted_command: Sequence[str] | None = None, cell: bool = False) -> None:
         self.repo, self.notes, self.timeout_s, self.python = Path(repo), list(notes), timeout_s, python
         self.card_approvers = [a.strip() for a in card_approvers if a.strip()]
         self.trusted_command = list(trusted_command) if trusted_command else None
+        self.cell = cell
 
     def validate_cards(self, spec_dir: str | Path) -> list[str]:
         """Everything that keeps decide waiting. It fails closed: a card heading the parser cannot
@@ -1944,10 +2147,13 @@ class PddProver:
                             "nothing is open")
         return problems
 
-    def prove(self, spec_dir: str | Path) -> Proof:
+    def prove(self, spec_dir: str | Path, method: str = "auto", run_trusted: bool = True) -> Proof:
+        if self.cell:
+            return self._prove_in_cell(Path(spec_dir), method, run_trusted)
         code = (f"import sys; sys.path.insert(0, {SRC_DIR!r}); "
                 "from ontofactory.lifecycle.runner import prove_main; prove_main()")
-        options = json.dumps({"notes": self.notes, "trusted_command": self.trusted_command})
+        options = json.dumps({"notes": self.notes, "trusted_command": self.trusted_command, "method": method,
+                              "run_trusted": run_trusted})
         argv = [self.python, "-I", "-c", code, str(Path(spec_dir).resolve()), str(self.repo.resolve()), options]
         try:
             proc = subprocess.run(argv, cwd=tempfile.gettempdir(), capture_output=True, encoding="utf-8",
@@ -1958,6 +2164,102 @@ class PddProver:
             raise StageError(f"prove could not run: {_tail(proc.stderr, lines=8)}")
         return Proof(**json.loads(_last_line(proc.stdout)))
 
+    def _prove_in_cell(self, spec_dir: Path, method: str, run_trusted: bool) -> Proof:
+        """prove in the prove cell (claude.check_argv): a container with no network and no credential, on a read-only
+        copy of the checkout with no .git, so contracts.py and the code it checks, both agent-written, never run on the
+        host (2026-12-05 review). The trusted tests run through [tests] trusted_command on the host, where a protected
+        path holds it and it may run them in a container of its own. The host reads which tests from contracts.py with
+        ast (_trusted_tests), and refuses a cell whose own list differs, as when agent code that contracts.py imports
+        adds an entry. The cell gets the host's results to render the receipt, and the host's results then replace
+        what the cell printed about them, because agent code in the cell can print anything (2026-12-06 review).
+        Without a trusted_command the cell runs them with its own pytest."""
+        from ..engine import claude
+        from ..pdd.verify import _run_test, command_argv as test_argv
+
+        docker = claude.docker_cli()
+        if not docker:
+            raise StageError("prove could not run: no docker CLI on PATH for the prove cell")
+        try:
+            spec = spec_dir.resolve().relative_to(self.repo.resolve()).as_posix()
+        except ValueError as exc:
+            raise StageError(f"prove could not run: {spec_dir} is outside the checkout") from exc
+        work = Path(tempfile.mkdtemp(prefix="ontofactory-check-"))
+        try:
+            claude.copy_checkout(self.repo, work)
+            options, entries = {"notes": self.notes, "method": method, "run_trusted": run_trusted}, []
+            if run_trusted and self.trusted_command:
+                entries = _trusted_tests(spec_dir / "contracts.py")
+                tests = [test for _, test in entries]
+                if bad := [t for t in tests if not _test_id(t)]:
+                    raise StageError(f"contracts.py names trusted tests that are not a path to a .py file and test "
+                                     f"names: {bad!r:.300}")
+                if (listed := self._in_cell(docker, work, spec, {"list_trusted": True})) != tests:
+                    raise StageError(f"the prove cell listed other trusted tests than the frozen contracts.py names: "
+                                     f"{listed!r:.300}")
+                options["trusted_results"] = {t: list(_run_test(test_argv(self.trusted_command, t), self.repo,
+                                                                600.0, pytest=False)) for t in tests}
+            proof = Proof(**self._in_cell(docker, work, spec, options))
+            if entries:
+                results = options["trusted_results"]
+                proof.failed_tests = [f"{tid} {test}: {' '.join(results[test])}".strip() for tid, test in entries
+                                      if results[test][0] != "passed"]
+                proof.evidence = {**(proof.evidence if isinstance(proof.evidence, dict) else {}),
+                                  "trusted": [{"test": test, "status": results[test][0]} for _, test in entries]}
+            return proof
+        except OSError as exc:
+            raise StageError(f"prove could not run: {exc}") from exc
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+    def _in_cell(self, docker: str, work: Path, spec: str, options: dict) -> object:
+        """One run of prove_main in the prove cell; what it printed on its last line, read as JSON. The container ends
+        itself at the time limit, so one that outlives this process ends too."""
+        from ..engine import claude
+
+        code = ("import sys; sys.path.insert(0, '/factory'); "
+                "from ontofactory.lifecycle.runner import prove_main; prove_main()")
+        command = ["timeout", "-s", "KILL", str(int(self.timeout_s)), "python", "-I", "-c", code, f"/work/{spec}",
+                   "/work", json.dumps(options)]
+        try:  # from the docker CLI's own folder, with the host's KEEP variables only
+            proc = subprocess.run([docker, *claude.check_argv(work, command)[1:]], cwd=os.path.dirname(docker),
+                                  env=claude.host_env(), capture_output=True, encoding="utf-8", errors="replace",
+                                  timeout=self.timeout_s + 60)
+        except subprocess.TimeoutExpired as exc:
+            raise StageError(f"prove timed out after {self.timeout_s:g} s") from exc
+        if proc.returncode != 0:
+            raise StageError(f"prove could not run in the prove cell: {_tail(proc.stderr, lines=8)}")
+        return json.loads(_last_line(proc.stdout))
+
+
+_TEST_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./\\-]*\.py(::[A-Za-z_][A-Za-z0-9_]*)+")
+
+
+def _test_id(test: object) -> bool:
+    """A trusted test id that the host may hand to [tests] trusted_command: a relative path to a .py file inside the
+    checkout, with / or \\ between folders, then one or more ::names."""
+    return (isinstance(test, str) and bool(_TEST_ID.fullmatch(test))
+            and ".." not in re.split(r"[/\\]", test.split("::")[0]))
+
+
+def _trusted_tests(contracts: Path) -> list[tuple[str, str]]:
+    """(id, test) of each spec.trusted call in contracts.py, in source order. ast reads them and nothing runs, so agent
+    code cannot change the list. The id and the test must be string literals."""
+    try:
+        tree = ast.parse(contracts.read_text(encoding="utf-8"))
+    except (SyntaxError, ValueError) as exc:
+        raise StageError(f"prove could not run: {contracts.name} does not parse: {exc}") from exc
+    calls = sorted((n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                    and n.func.attr == "trusted"), key=lambda n: (n.lineno, n.col_offset))
+    out = []
+    for call in calls:
+        given = {**dict(zip(("id", "guards", "assumes", "test"), call.args)), **{k.arg: k.value for k in call.keywords}}
+        tid, test = given.get("id"), given.get("test")
+        if not all(isinstance(v, ast.Constant) and isinstance(v.value, str) for v in (tid, test)):
+            raise StageError(f"{contracts.name} line {call.lineno}: write the id and the test of spec.trusted as "
+                             "string literals, so the host can read them without running the spec")
+        out.append((tid.value, test.value))
+    return out
+
 
 def _approver_ok(value: str, names: Sequence[str]) -> bool:
     given = value.strip().strip("*_`").strip().casefold()
@@ -1966,18 +2268,20 @@ def _approver_ok(value: str, names: Sequence[str]) -> bool:
 
 def prove_spec(spec_dir: str | Path, repo: str | Path, notes: Sequence[str] = (), method: str = "auto",
                crosshair: str | None = None, trusted_command: Sequence[str] | None = None,
-               run_trusted: bool = True) -> Proof:
+               run_trusted: bool = True, trusted_results: Mapping[str, Sequence[str]] | None = None) -> Proof:
     """Verification, mutation check, trusted-boundary tests and receipt for one specs/<id>.
     method and crosshair go to pdd.verify (ontofactory prove --method); trusted_command is the
     [tests] trusted_command argv template (default: this interpreter's pytest). run_trusted=False
-    only checks that each trusted test exists, for CI where another job runs the tests. The receipt
-    flags each requirement a decision card may have rewritten (pdd.intent.rewrites)."""
+    only checks that each trusted test exists, for CI where another job runs the tests. trusted_results,
+    when given, is (status, detail) by test id from a run elsewhere, as the prove cell gets the
+    host's (PddProver); a test it does not name counts as not run. The receipt flags each requirement
+    a decision card may have rewritten (pdd.intent.rewrites)."""
     from ontofactory.pdd.intent import parse_cards, parse_intent, rewrites, unread_requirements
     from ontofactory.pdd.landscape import build_landscape
     from ontofactory.pdd.mutate import mutation_check
     from ontofactory.pdd.receipt import render_receipt
     from ontofactory.pdd.spec import load_spec
-    from ontofactory.pdd.verify import list_trusted_tests, run_trusted_tests, verify
+    from ontofactory.pdd.verify import TrustedResult, list_trusted_tests, run_trusted_tests, verify
 
     spec_dir = Path(spec_dir)
     text = (spec_dir / "intent.md").read_text(encoding="utf-8")
@@ -1985,8 +2289,13 @@ def prove_spec(spec_dir: str | Path, repo: str | Path, notes: Sequence[str] = ()
     spec = load_spec(spec_dir / "contracts.py", root=repo)
     result = verify(spec, method, crosshair=crosshair)
     mutation = mutation_check(spec, method)
-    trusted = (run_trusted_tests(spec, repo, command=trusted_command) if run_trusted
-               else list_trusted_tests(spec, repo))
+    if trusted_results is not None:
+        trusted = [TrustedResult(t.id, t.guards, t.assumes, t.test,
+                                 *trusted_results.get(t.test, ("not run", "the host ran no such test")))
+                   for t in spec.trusted_entries]
+    else:
+        trusted = (run_trusted_tests(spec, repo, command=trusted_command) if run_trusted
+                   else list_trusted_tests(spec, repo))
     cards = spec_dir / CARDS_FILE
     rewritten = rewrites(parse_cards(cards.read_text(encoding="utf-8"))) if cards.is_file() else []
     markdown, counts = render_receipt(result, mutation, trusted, intent, notes=list(notes), rewritten=rewritten)
@@ -2015,9 +2324,18 @@ def prove_spec(spec_dir: str | Path, repo: str | Path, notes: Sequence[str] = ()
 
 
 def prove_main() -> None:
-    """Child-process entry for PddProver: argv is spec_dir repo options-json; prints the Proof as JSON."""
+    """Child-process entry for PddProver: argv is spec_dir repo options-json; prints the Proof as JSON, or, with
+    list_trusted in the options, the test ids of the spec's trusted entries."""
     spec_dir, repo, options = sys.argv[1:4]
     opts = json.loads(options)
     with contextlib.redirect_stdout(sys.stderr):  # target code and tools must not corrupt the JSON line
-        proof = prove_spec(spec_dir, repo, opts.get("notes") or [], trusted_command=opts.get("trusted_command"))
-    print(json.dumps(asdict(proof)))
+        if opts.get("list_trusted"):
+            from ontofactory.pdd.spec import load_spec
+
+            out = [t.test for t in load_spec(Path(spec_dir) / "contracts.py", root=repo).trusted_entries]
+        else:
+            out = asdict(prove_spec(spec_dir, repo, opts.get("notes") or [], method=opts.get("method") or "auto",
+                                    trusted_command=opts.get("trusted_command"),
+                                    run_trusted=opts.get("run_trusted", True),
+                                    trusted_results=opts.get("trusted_results")))
+    print(json.dumps(out))

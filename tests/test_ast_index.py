@@ -103,7 +103,7 @@ def test_pyast_graph_of_the_fixture():
 
 def test_auto_without_graphify_runs_pyast_and_says_why(monkeypatch, tmp_path):
     monkeypatch.setattr(ast_index, "DEFAULT_GRAPHIFY", tmp_path / "missing" / "graphify.exe")
-    monkeypatch.setattr(ast_index.shutil, "which", lambda name: None)
+    monkeypatch.setattr(ast_index, "on_path", lambda name: None)
     graph = build_code_graph([FIXTURE])
     assert graph.backend == "pyast"
     assert graph.notes[0].startswith("graphify not used:")
@@ -219,7 +219,7 @@ def test_find_graphify_prefers_the_factory_install_over_path(monkeypatch, tmp_pa
         path.write_text("")
     versions = {str(default): "graphify 0.9.112", str(on_path): "graphify 0.9.17"}
     monkeypatch.setattr(ast_index, "DEFAULT_GRAPHIFY", default)
-    monkeypatch.setattr(ast_index.shutil, "which", lambda name: str(on_path))
+    monkeypatch.setattr(ast_index, "on_path", lambda name: str(on_path))
     monkeypatch.setattr(
         ast_index.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout=versions[cmd[0]], stderr="")
     )
@@ -298,3 +298,17 @@ def test_path_specs(tmp_path):
         build_code_graph([FIXTURE / "lfs" / "__init__.py"], backend="pyast")
     with pytest.raises(ValueError, match="unknown backend"):
         build_code_graph([FIXTURE], backend="tree-sitter")
+
+
+def test_graphify_comes_from_path_never_the_working_folder(monkeypatch, tmp_path):
+    """The factory runs from the checkout that agents write, and shutil.which looks in the working folder first on
+    Windows, so a graphify.bat planted there would run as the operator (2026-12-05 review)."""
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "graphify.bat").write_text("@echo graphify 9.9.9 > ran.txt\n@echo graphify 9.9.9\n")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", str(tmp_path / "bin"))
+    monkeypatch.delenv("NoDefaultCurrentDirectoryInExePath", raising=False)  # a shift does not set it
+    monkeypatch.setattr(ast_index, "DEFAULT_GRAPHIFY", tmp_path / "missing" / "graphify.exe")
+    with pytest.raises(GraphifyUnavailable, match="not on PATH"):
+        find_graphify()
+    assert not (tmp_path / "ran.txt").exists()

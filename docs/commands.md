@@ -114,6 +114,21 @@ When the implement or fix agent finds that the contract cannot be met, it append
 ontofactory run LFS-1 --repo ../larkspur-erp
 ```
 
+## shift
+
+`shift` is one scheduled pass of the factory. It moves one item on at most and writes one line to `~/.ontofactory/shift.log`. It starts nothing when one of these is true:
+
+- The kill switch, `~/.ontofactory/STOP`, exists. While it exists, `run` also starts no stage and no agent call.
+- `[intake] allow` or `[engine] day_cap_usd` is not set, or in the agent cell `[engine] usd_per_mtok` is not set.
+- Another shift holds the lease, `~/.ontofactory/shift.lease`.
+- The agent calls of the UTC day cost `[engine] day_cap_usd` or more. In the agent cell, the cost is the model gateway's meter when that is more than Claude Code's estimates.
+
+Otherwise it first takes a merged item from the run record whose next stage did not start or waits. The merge closed the issue of that item, so the issue list does not show it. Then it takes the oldest open `factory:go` issue that an allowed login opened, if the item of that issue is new, waits at a stage, or did not start its next stage. A new item gets the id `GH-<issue number>`. An item that waits for a person at decide or approve is checked again. If that run runs no other stage and the item still waits, the shift takes the next ready item in the same pass. While the clone has uncommitted changes to tracked files, the shift runs only the item of the branch that is checked out. A person answers decision cards on that branch, and decide commits the answers. An agent can also leave changes when its stage fails. Then the shift runs nothing until a person commits or undoes them. A failed stage waits for a person, so the shift does not take that item. `tools/shift_task.py` registers the shift with Task Scheduler, to run every 30 minutes.
+
+```bash
+ontofactory shift --repo ../larkspur-erp
+```
+
 ## prove
 
 `prove` checks `specs/<item-id>/contracts.py` against the code: verification, the mutation check and the trusted-boundary tests. It lists every refuted clause, uncovered requirement, vacuous or untested clause, failing test and unreadable requirement line, and exits 1 if there is any.

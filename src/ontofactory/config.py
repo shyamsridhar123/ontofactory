@@ -3,15 +3,22 @@
 Every key has a default, so a repo without the file still loads. An unknown section or key,
 a wrong type, or an out-of-range threshold raises ConfigError naming the file and the
 allowed keys: a typo must never fall back to a default without a word.
+
+load_operator_env reads the operator's variables from OPERATOR_ENV, outside every repository.
 """
 
 from __future__ import annotations
 
+import math
+import os
+import re
 import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 
 CONFIG_FILE = Path(".ontofactory") / "config.toml"
+OPERATOR_ENV = Path.home() / ".ontofactory" / "operator.env"
+ENV_NAME = re.compile(r"[A-Z_][A-Z0-9_]*")
 # auto: Microsoft-Decision-1.1 decides when its endpoint is set; rule: the lean factory's keyword lane, no model
 ROUTER_BACKENDS = ("auto", "local", "md1", "rule")
 CHECK_RULES = ("B1", "B2", "B3", "R-COPY", "R-MONEY", "R-ACCESS", "R-GUARD")  # `ontofactory check` (lifecycle/check.py)
@@ -42,6 +49,9 @@ class ProjectConfig:
     # paths the implement and fix agents may not change, on top of specs/, .ontofactory/, .claude/,
     # .github/, .gitattributes, .gitmodules and the run record (a trailing / names a directory)
     protected_paths: list[str] = field(default_factory=list)
+    # true: every GitHub write of the runner (gh calls and pushes) goes as the factory's GitHub App, saved under
+    # ~/.ontofactory/github-app by tools/github_app.py and installed on this repository (engine/app.py)
+    github_app: bool = False
 
 
 @dataclass
@@ -93,16 +103,44 @@ class EngineConfig:
     command: str = "claude"
     model: str = ""  # empty: the CLI's default model
     max_turns: int = 60
+    cell: bool = False  # true: each call in the agent cell (engine/claude.py, cell mode), where command is not used
+    # the most the repository's agent calls may cost in a UTC day by Claude Code's estimates, and in cell mode by the
+    # model gateway's meter when that is more: a call starts only while the day's spend is below it
+    # (lifecycle/runner.py). 0: no day cap; the shift refuses to start without one.
+    day_cap_usd: float = 0.0
+    # cell mode: US dollars per million tokens of input, cache write, cache read and output, the deployment's prices,
+    # at which the model gateway meters each reply (engine/cell/gateway.py). Empty: the gateway meters nothing.
+    usd_per_mtok: tuple = ()
+
+
+@dataclass
+class CiConfig:
+    # the check cell: run on a clean checkout of the head the item pushed; its result is the App's factory-ci check
+    # run, which the ruleset on main requires, and the ci stage decides on it alone. Empty: the ci stage waits for
+    # the repository's own checks (Actions).
+    command: str = ""
 
 
 @dataclass
 class DeployConfig:
     command: str = ""  # empty: the deploy stage is skipped
+    # The release guard, in the smoke stage: after smoke passes, good_command marks the running release as the last
+    # good one; after smoke fails, rollback_command deploys that release again and smoke runs on it. Empty: no guard.
+    good_command: str = ""
+    rollback_command: str = ""
 
 
 @dataclass
 class SmokeConfig:
     command: str = ""  # empty: the smoke stage is skipped
+
+
+@dataclass
+class IntakeConfig:
+    # GitHub logins whose issues the runner takes: the issue needs the factory:go label, one of them as its author,
+    # and one of them as who put the label on (lifecycle/intake.py). Empty: no filter, for a person running items
+    # by hand; the shift refuses to start without it.
+    allow: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -128,15 +166,35 @@ class Config:
     pdd: PddConfig = field(default_factory=PddConfig)
     tests: RepoTestsConfig = field(default_factory=RepoTestsConfig)
     engine: EngineConfig = field(default_factory=EngineConfig)
+    ci: CiConfig = field(default_factory=CiConfig)
     deploy: DeployConfig = field(default_factory=DeployConfig)
     smoke: SmokeConfig = field(default_factory=SmokeConfig)
     approval: ApprovalConfig = field(default_factory=ApprovalConfig)
+    intake: IntakeConfig = field(default_factory=IntakeConfig)
     tools: ToolsConfig = field(default_factory=ToolsConfig)
     rules: dict[str, str] = field(default_factory=dict)  # rule id (RULES) -> RULE_MODES; unlisted: DEFAULT_MODES
 
     def mode(self, rule: str) -> str:
         """The [rules] mode of a protocol rule, or its default."""
         return self.rules.get(rule, DEFAULT_MODES[rule])
+
+
+def load_operator_env(path: Path | None = None) -> list[str]:
+    """Set each NAME=value line of path (OPERATOR_ENV when None) whose name the environment does not set already;
+    returns the names it set. Variables such as the Foundry resource and the engine's tenant then reach a process that
+    did not start from the operator's shell, such as the shift that Task Scheduler starts. A variable that is set wins
+    over the file, a line that is not NAME=value (a # comment) is skipped, and no file sets nothing."""
+    try:
+        lines = (OPERATOR_ENV if path is None else path).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    names = []
+    for line in lines:
+        name, sep, value = (part.strip() for part in line.partition("="))
+        if sep and ENV_NAME.fullmatch(name) and name not in os.environ:
+            os.environ[name] = value
+            names.append(name)
+    return names
 
 
 def load_config(repo: str | Path) -> Config:
@@ -214,8 +272,12 @@ def _fill(section: object, table: dict, where: str) -> None:
 
 
 def _coerce(default: object, value: object, where: str) -> object:
-    """Check value against the type of the field's default (TOML has no bool fields here)."""
+    """Check value against the type of the field's default."""
     number = isinstance(value, (int, float)) and not isinstance(value, bool)
+    if isinstance(default, bool):  # before int: a bool is an int
+        if isinstance(value, bool):
+            return value
+        raise ConfigError(f"{where}: expected true or false, got {value!r}")
     if isinstance(default, float) and number:
         return float(value)
     if isinstance(default, int) and number and isinstance(value, int):
@@ -224,7 +286,11 @@ def _coerce(default: object, value: object, where: str) -> object:
         return value
     if isinstance(default, list) and isinstance(value, list) and all(isinstance(v, str) for v in value):
         return list(value)
-    kind = {float: "a number", int: "an integer", str: "a string", list: "a list of strings"}[type(default)]
+    if isinstance(default, tuple) and isinstance(value, list) and all(
+            isinstance(v, (int, float)) and not isinstance(v, bool) for v in value):
+        return tuple(float(v) for v in value)
+    kind = {float: "a number", int: "an integer", str: "a string", list: "a list of strings",
+            tuple: "a list of numbers"}[type(default)]
     raise ConfigError(f"{where}: expected {kind}, got {value!r}")
 
 
@@ -239,8 +305,15 @@ def _check(config: Config, where: str) -> None:
         problems.append(f"[router] needs 0 <= noul_no < noul_yes <= 1, got {router.noul_no} and {router.noul_yes}")
     if config.pdd.max_fix_attempts < 0:
         problems.append(f"[pdd] max_fix_attempts must be >= 0, got {config.pdd.max_fix_attempts}")
+    if not 0 <= config.engine.day_cap_usd < math.inf:  # nan or inf would never be reached
+        problems.append(f"[engine] day_cap_usd must be a finite number >= 0, got {config.engine.day_cap_usd}")
+    if (prices := config.engine.usd_per_mtok) and (len(prices) != 4 or not all(0 <= p < math.inf for p in prices)):
+        problems.append("[engine] usd_per_mtok must be four finite numbers >= 0 (input, cache write, cache read, "
+                        f"output), got {list(prices)}")
     if config.engine.max_turns < 1:
         problems.append(f"[engine] max_turns must be >= 1, got {config.engine.max_turns}")
+    if config.ci.command and not config.project.github_app:
+        problems.append("[ci] command needs [project] github_app = true: GitHub takes check runs from an App only")
     if not config.project.default_branch:
         problems.append("[project] default_branch must not be empty")
     if problems:

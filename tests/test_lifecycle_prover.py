@@ -115,3 +115,45 @@ def test_unread_and_unstated_requirements_are_problems(tmp_path):
     assert "a requirement line the parser cannot read (write it as '- R<n>: <text>'): " \
            "- R2 a sales user never approves their own discount" in problems
     assert "requirement R5 is named by C1 but intent.md does not state it" in problems
+
+
+def test_a_trusted_test_id_may_use_backslashes_but_never_leave_the_checkout():
+    """LFS-1 names its trusted tests with Windows separators. The host hands each id to [tests] trusted_command, so
+    it takes a relative path to a .py file and test names, and nothing that climbs out or a shell could read."""
+    from ontofactory.lifecycle.runner import _test_id
+
+    assert _test_id(r"larkspur\setup\test_discount_approval.py::test_discount_measurement_boundary")
+    assert _test_id("tests/test_roles.py::test_roles")
+    assert not _test_id(r"tests\..\..\x\test_a.py::test_a") and not _test_id("../x/test_a.py::test_a")
+    assert not _test_id("tests/test_a.py::test_a; rm -rf ~") and not _test_id("/abs/test_a.py::test_a")
+
+
+def test_the_prove_cell_cannot_drop_a_trusted_test_or_report_it_passed(tmp_path, monkeypatch):
+    """The prove cell runs agent code, which can print any JSON line last (2026-12-06 review). So the host reads the
+    trusted tests from the frozen contracts.py with ast, runs exactly those, and its results stand."""
+    import importlib
+
+    from ontofactory.engine import claude
+    from ontofactory.lifecycle.runner import StageError
+
+    verify = importlib.import_module("ontofactory.pdd.verify")  # ontofactory.pdd.verify is also a function
+    test =r"tests\test_roles.py::test_roles"
+    spec = toy_repo(tmp_path, ">")
+    (spec / "contracts.py").write_text(CONTRACTS + f'\nspec.trusted("T1", guards="g", assumes="a", test={test!r})\n')
+    monkeypatch.setattr(claude, "docker_cli", lambda: "docker")
+    monkeypatch.setattr(claude, "copy_checkout", lambda repo, dest: {})
+    monkeypatch.setattr(verify, "_run_test", lambda argv, cwd, timeout, pytest=True: ("failed", "1 failed"))
+    listed = []
+
+    def cell(self, docker, work, spec_rel, options):  # a cell whose agent code lies about the trusted tests
+        if options.get("list_trusted"):
+            return listed
+        return {"receipt": {"trusted": 1}, "receipt_md": "", "failed_tests": [], "evidence": {}}
+    monkeypatch.setattr(PddProver, "_in_cell", cell)
+    prover = PddProver(tmp_path, trusted_command=["bench", "{test}"], cell=True)
+    with pytest.raises(StageError, match="frozen"):
+        prover.prove(spec)
+    listed.append(test)
+    proof = prover.prove(spec)
+    assert proof.failed_tests == [f"T1 {test}: failed 1 failed"]
+    assert proof.evidence["trusted"] == [{"test": test, "status": "failed"}]
