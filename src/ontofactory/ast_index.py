@@ -39,6 +39,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from ontofactory import pyast
+from ontofactory.engine.claude import on_path
 
 MIN_GRAPHIFY = (0, 9, 91)
 GRAPHIFY_TIMEOUT_S = 1800
@@ -103,7 +104,7 @@ def build_code_graph(
 
 def find_graphify(explicit: str | Path | None = None) -> tuple[str, str]:
     """(executable, version) of a usable graphify. Raises GraphifyUnavailable with every reason."""
-    candidates = [explicit] if explicit else [DEFAULT_GRAPHIFY, shutil.which("graphify")]
+    candidates = [explicit] if explicit else [DEFAULT_GRAPHIFY, on_path("graphify")]
     reasons = []
     for exe in candidates:
         if exe is None:

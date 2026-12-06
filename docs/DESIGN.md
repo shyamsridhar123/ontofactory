@@ -370,6 +370,8 @@ Issue text reaches a prompt only as quoted data. After each agent run, the runne
 - The planning agents may touch only `specs/<id>/`.
 - Implement and fix may touch nothing under `specs/`, `.ontofactory/`, `.claude/`, `.github/`, `.gitattributes`, `.gitmodules`, the run record or `[project] protected_paths`, except to append a card to the item's own `decision-cards.md`.
 
+Ignored files under `[project] protected_paths` count too. A protected script can read one, as a sandbox script reads an ignored `.env` file, so a stage that plants or changes one fails.
+
 Existing decision cards stay exactly as they were. Any answer or approver an agent writes on a new card is emptied before the commit, so only a person answers a card. The runner's own git calls never run repository hooks or fsmonitor.
 
 A call that stops the run:
@@ -377,9 +379,32 @@ A call that stops the run:
 - a call that is not counted (`metrics.counted`: no accounting record with all four token counts, a cost and raw events), because a lost sign-in or network would fail every later call the same way;
 - a call whose raw events hold a credential shape (each JSON escape of a line break or tab is read as a space, so a token at the start of a line is seen);
 - a call during which `.git/config` or a file under `.git/hooks/` changed;
-- with `[engine] cell` on, a call during which any other file under `.git` changed, except the reflogs under `.git/logs/` and an index rewrite that keeps the staged entries. The cell mounts `.git` read-only, but on Windows a case variant such as `.GIT`, or the 8.3 name `GIT~1`, reaches the same folder through the writable checkout.
+- with `[engine] cell` on, a call during which any other file under `.git` changed, except the reflogs under `.git/logs/` and an index rewrite that keeps the staged entries. The cell works on a copy that has no `.git`, so a change there did not come through the cell.
 
-Each of these stops the run as systemic. No other agent call starts, nothing the call changed is committed (a fix attempt included), and the stage fails with evidence that starts `systemic:`. Agent-written code also runs outside agent calls, as the operator (prove, the test runs, deploy and smoke). So `.git/config` and `.git/hooks/` must stay as `run()` found them: a change seen before a call refuses the call, and one seen when a stage ends fails the stage, both as systemic. Once an item's calls cost the spend ceiling (60 USD of Claude Code's estimates), the next call is refused.
+Each of these stops the run as systemic. No other agent call starts, nothing the call changed is committed (a fix attempt included), and the stage fails with evidence that starts `systemic:`. Agent-written code also runs outside agent calls, and a repository's own commands can run it on the host (see "Where agent-written code runs"). So `.git/config` and `.git/hooks/` must stay as `run()` found them: a change seen before a call refuses the call, and one seen when a stage ends fails the stage, both as systemic. Once an item's calls cost the spend ceiling (60 USD of Claude Code's estimates), the next call is refused.
+
+### Where agent-written code runs
+
+Agent-written code is any file that an agent wrote: the code, its tests, `contracts.py` and the smoke scenarios. On the host it runs as the operator, whose user can read the App key in `~/.ontofactory/github-app/` and the secrets in `~/.ontofactory/operator.env`. With `[engine] cell` on, the factory's own steps run it in containers, and the repository's commands decide for themselves:
+
+| Step | Where the code runs | What it can reach |
+| --- | --- | --- |
+| Agent call | The agent cell, on a copy of the checkout | The model gateway, and nothing else on the network |
+| prove | The prove cell, on a read-only copy of the checkout | No network, no credential, no `.git` |
+| `prove --ci` | The CI runner | What the workflow gives it |
+| Tests, the ci stage, deploy, smoke | Where the repository's commands run it | What those commands give it |
+
+The agent cell's copy. The engine copies the files that git lists (tracked, and untracked but not ignored) into a temporary folder, without `.git` or `factory-runs/`. The container mounts that folder only. Docker Desktop's share ignores case and resolves 8.3 names. So when the cell mounted the checkout, `/work/.GIT` and `/work/GIT~1` wrote the host's `.git`, though `.git` was mounted read-only. The container ends itself a minute after the time limit (`timeout -s KILL`), so a container that outlives a killed runner ends too.
+
+After the call, and only when no agent container is left, `bring_back` copies each changed file into the checkout and deletes each file that the agent deleted. It refuses a link, anything that is not a regular file, and a path that resolves outside the checkout or into `.git` or `factory-runs/`. It also refuses a path with a part named `.git` in any case, or with the shape of an 8.3 name such as `GIT~1`. It refuses a new, changed or deleted `.gitignore` at any depth, because ignore rules decide what the path guard and the commits see, and a `.gitignore` can ignore itself. A refused path fails the call, and the error names it. New ignored files and bytecode are dropped. Windows cannot delete a link that a Linux container made on the share (WinError 1920), so a container of the cell image deletes what `rmtree` leaves of the copy.
+
+The prove cell. `ontofactory prove` imports `contracts.py`, and the contracts import the code that they check. With `[engine] cell` on, prove runs in a container of `ontofactory-check:1` (`engine/cell/check.Dockerfile`, built by `tools/cell_image.py`). The container has no network, a read-only root, no capabilities and uid 1000. The factory gives it `HOME` and `PYTHONDONTWRITEBYTECODE`, and nothing from the host's environment. It gets a read-only copy of the checkout without `.git`, and the factory's package read-only, so the image does not change with the factory's commits.
+
+Trusted tests run on the host through `[tests] trusted_command`. The host reads the spec's trusted entries from `contracts.py` with `ast`, so nothing runs, and each id and test must be a string literal. The host accepts a test id only as a relative path to a `.py` file, with `/` or `\` between folders and no `..`, followed by `::` names. A first run in the prove cell lists the trusted tests too, and the host refuses a list that differs, as when code that `contracts.py` imports adds an entry. The host runs the tests, and a second run in the prove cell gets their results for the receipt. The host's results then replace what the cell printed about these tests, in the failed tests and in the evidence. Agent code runs in the prove cell's Python process, so it can still change the rest of what the cell prints, such as the clause verdicts and the receipt counts. Without `[tests] trusted_command`, the prove cell runs the tests with its own pytest, and their results are the cell's.
+
+The repository's commands. The tests, the ci stage, deploy and smoke run the commands that the repository's config names, from protected paths, so those commands decide where the code runs. larkspur-erp's run it in containers (see "Sandbox contract"). A repository whose test command runs pytest on the host, or that sets no test command, runs agent-written code as the operator, and the cells do not change that. This is why the `.git/config` and `.git/hooks/` checks stay.
+
+Programs from PATH. git, docker, the router's az, graphify and the program of each configured command come from the absolute folders of PATH only (`claude.on_path`). On Windows, `shutil.which` and `CreateProcess` look in the working folder first, and an operator may start the factory in the checkout that agents write. A `python.bat` or `az.bat` there would otherwise run as the operator. Importing `ontofactory` also sets `NoDefaultCurrentDirectoryInExePath`, which turns that search off in the factory's process and in the processes it starts. A shift under Task Scheduler does not set it. The engine's own az lookup refuses a match that is not an absolute path.
 
 ### Verification
 
@@ -503,7 +528,8 @@ These guards let the factory run issues on a schedule, with no person at the con
 | Guard | Code | What it does |
 | --- | --- | --- |
 | Intake filter | `lifecycle/intake.py`, `[intake] allow` | The repositories are public, so anyone can open an issue, and issue text reaches the agents. The runner takes an issue only when it has the `factory:go` label, and allowed logins opened it and put the label on. |
-| Agent cell | `engine/claude.py` (cell mode), `engine/cell/` | Each agent call is a `docker run` of a Linux image on a Docker network with no route out. The container gets the checkout and no credential. Its one way out is the model gateway, `engine/cell/gateway.py`. The gateway passes `POST /anthropic/v1/messages` for the allowed deployments only, sends its own bearer token, and logs the sha256 of each body, never the body. The engine writes the token only while a call runs. |
+| Agent cell | `engine/claude.py` (cell mode), `engine/cell/` | Each agent call is a `docker run` of a Linux image on a Docker network with no route out. The container gets a copy of the checkout without `.git`, and no credential (see "Where agent-written code runs"). Its one way out is the model gateway, `engine/cell/gateway.py`. The gateway passes `POST /anthropic/v1/messages` for the allowed deployments only, sends its own bearer token, and logs the sha256 of each body, never the body. The engine writes the token only while a call runs. |
+| Prove cell | `PddProver` (cell mode), `engine/cell/check.Dockerfile` | `ontofactory prove` runs in a container with no network and no credential, on a read-only copy of the checkout. The trusted tests run on the host through `[tests] trusted_command`. |
 | GitHub App | `engine/app.py`, `[project] github_app` | gh and git push use an installation token for one repository. The token comes from a JSON Web Token that the App's key signs, with the standard library only. |
 | Check cell | `Runner._check_cell`, `[ci] command` | The ci stage runs the command on a clean `git worktree add --detach` checkout of the pushed head. The App posts the result as the `factory-ci` check run, and the ci stage decides on it alone. A ruleset on the default branch requires that check run from the App, with no bypass (`tools/github_app.py --ruleset`). Only an App can post a check run, so a person's token cannot satisfy the ruleset. `tools/spoof_check.py` checks this on a probe pull request. |
 | Shift and kill switch | `lifecycle/shift.py`, `tools/shift_task.py` | Task Scheduler starts one pass every 30 minutes. A pass runs at most one ready issue, and a lease lets one pass run at a time. The kill switch, `~/.ontofactory/STOP`, stops a run before its next stage and refuses each agent call. `[engine] day_cap_usd` refuses an agent call when the agent calls of the UTC day cost the cap or more. |
@@ -518,8 +544,10 @@ These guards let the factory run issues on a schedule, with no person at the con
 - the Decision-1.1 router, with `router-downgrade` in block mode;
 - the Claude Code engine;
 - the test commands: `bash sandbox/test-app.sh`, with `--drop` as the reset command;
-- the deploy command, `bash sandbox/deploy.sh`, and the smoke command, `python tests/smoke/run.py`;
+- the deploy command, `bash sandbox/deploy.sh`, and the smoke command, `bash sandbox/smoke.sh`;
 - the approver for the sandbox, `sandbox-operator (simulated Larkspur approver)`.
+
+The test script runs the tests in a one-off container of the deployed image, on a copy of the files that git lists, without `.git`. The smoke script runs `tests/smoke/run.py` in a container on the sandbox's network. Each of these containers ends itself after an hour (`timeout -s KILL 3600`). The sandbox's network has a route out, and on Docker Desktop `host.docker.internal` reaches services that listen on the host's loopback, so agent-written tests and scenarios can reach them too. `tests/smoke/observe.py`, which a person runs on the host, drops its own folder from `sys.path` and loads `run.py` by its path, so a module that an agent writes next to it cannot replace the standard library. The sandbox scripts read `sandbox/.env` as `KEY=VALUE` lines (`sandbox/env.sh`) and never run it as shell code.
 
 Approvals in the sandbox are simulated and say so in every artifact.
 

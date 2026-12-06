@@ -2,6 +2,9 @@
 is the model gateway. The cell's environment is built from nothing and names exactly the gateway's address, every
 refusal on the factory's own environment stays, and the gateway's token exists only while a call runs."""
 
+import shutil
+import subprocess
+
 import pytest
 from test_engine_claude import MODEL, OK, REFUSED, RESOURCE, TENANT, FakeProc
 
@@ -33,12 +36,11 @@ def test_cell_argv_runs_one_locked_down_container_on_the_internal_network(tmp_pa
     assert argv[:6] == ["docker", "run", "--rm", "-i", "--name", "ontofactory-cell-call-x"]
     pairs = list(zip(argv, argv[1:]))
     for flag in [("--network", CELL_NETWORK), ("--cap-drop", "ALL"), ("--security-opt", "no-new-privileges"),
-                 ("--user", "1000:1000"), ("--workdir", "/work"), ("--tmpfs", "/work/factory-runs")]:
+                 ("--user", "1000:1000"), ("--workdir", "/work"), ("--tmpfs", "/tmp:exec")]:
         assert flag in pairs
     assert "--read-only" in argv and argv[-3:] == [CELL_IMAGE, "claude", "-p"]
     mounts = [b for a, b in pairs if a == "--mount"]
-    assert mounts == [f"type=bind,source={tmp_path},target=/work",
-                      f"type=bind,source={tmp_path / '.git'},target=/work/.git,readonly"]
+    assert mounts == [f"type=bind,source={tmp_path},target=/work"]  # the copy of the checkout, which has no .git
     assert sorted(b for a, b in pairs if a == "--env") == sorted(f"{k}={v}" for k, v in env.items())
 
 
@@ -79,20 +81,38 @@ def engine():
     return ClaudeEngine(model=MODEL, max_turns=60, cell=True)
 
 
+def checkout(tmp_path):
+    """A git checkout with one committed file: a cell call copies the files git lists."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "app.py").write_text("print('base')\n")
+    for args in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.test", "-c",
+                                                 "commit.gpgsign=false", "commit", "-q", "-m", "base"]):
+        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+    return repo
+
+
+def through(fake):
+    """Popen that hands `docker run` to fake and runs every other program, git among them, for real."""
+    real = subprocess.Popen
+    return lambda argv, **kwargs: fake(argv, **kwargs) if argv[0] == DOCKER else real(argv, **kwargs)
+
+
 def test_a_cell_call_starts_the_gateway_mints_the_token_runs_the_container_and_drops_the_token(cell, monkeypatch,
                                                                                              tmp_path):
     proc = FakeProc(OK)
     seen = []
     proc.on_launch = lambda env: seen.append(cell.token.read_text())  # the token exists while the call runs
-    monkeypatch.setattr(claude.subprocess, "Popen", proc)
-    result = engine().run("the prompt", tmp_path, CODE_TOOLS)
+    monkeypatch.setattr(claude.subprocess, "Popen", through(proc))
+    result = engine().run("the prompt", checkout(tmp_path), CODE_TOOLS)
     assert result.ok and result.usage and seen == ["a-token"] and not cell.token.exists()
     assert cell.steps[:3] == ["list", ("up", RESOURCE, MODEL), "token"]
     (argv, kwargs), = proc.calls
     assert argv[:2] == [DOCKER, "run"] and CELL_IMAGE in argv and proc.inputs == [b"the prompt"]
     command = argv[argv.index(CELL_IMAGE) + 1:]
-    assert command[:2] == ["sh", "-c"] and command[3] == claude.CLAUDE_LINUX_SHA256
-    assert command[4] == "/usr/local/bin/claude" and "--restricted" in command and "--max-budget-usd" in command
+    assert command[:3] == ["timeout", "-s", "KILL"] and command[4:6] == ["sh", "-c"]
+    assert command[7] == claude.CLAUDE_LINUX_SHA256 and command[8] == "/usr/local/bin/claude"
+    assert "--restricted" in command and "--max-budget-usd" in command
     assert str(tmp_path) not in kwargs.get("cwd", "")  # the docker CLI never starts from the agent's folder
     assert result.env_sha256 == claude.env_sha256(cell_env(MODEL)) and result.azure_tenant == TENANT
 
@@ -132,8 +152,46 @@ def test_no_gateway_or_no_token_starts_no_container(cell, monkeypatch, tmp_path,
 
 
 def test_the_time_limit_kills_the_container_and_the_token_goes(cell, monkeypatch, tmp_path):
-    monkeypatch.setattr(claude.subprocess, "Popen", FakeProc(OK, hang=True))
-    result = engine().run("p", tmp_path, CODE_TOOLS, timeout=5)
+    monkeypatch.setattr(claude.subprocess, "Popen", through(FakeProc(OK, hang=True)))
+    result = engine().run("p", checkout(tmp_path), CODE_TOOLS, timeout=5)
     kills = [s for s in cell.steps if isinstance(s, tuple) and s[0] == "kill"]
     assert result.ok is False and "timed out" in result.error and len(kills) >= 1
     assert kills[0][1].startswith("ontofactory-cell-call-") and not cell.token.exists()
+
+
+def test_what_windows_cannot_delete_from_the_copy_goes_through_a_container(monkeypatch, tmp_path):
+    """Windows cannot delete a link that a Linux container made on the share (WinError 1920), so remove_copy deletes
+    what rmtree leaves from a container of the cell image that mounts the copy only."""
+    work, rmtree, calls = tmp_path / "copy", shutil.rmtree, []
+    (work / "linked").mkdir(parents=True)
+    monkeypatch.setattr(shutil, "rmtree", lambda path, ignore_errors=False: None)
+
+    def docker(*args, **kwargs):
+        calls.append(args)
+        monkeypatch.setattr(shutil, "rmtree", rmtree)
+    monkeypatch.setattr(claude, "_docker", docker)
+    claude.remove_copy(work)
+    assert not work.exists() and len(calls) == 1
+    assert f"type=bind,source={work},target=/w" in calls[0] and calls[0][-4:] == ("/w", "-mindepth", "1", "-delete")
+
+
+def test_the_agent_cannot_change_ignore_rules(tmp_path):
+    """Ignore rules decide what the path guard sees: a file that the agent's own rules ignore never shows in git status
+    or a commit (2026-12-06 review). bring_back refuses a changed .gitignore at any depth, so the planted files stay
+    in plain sight."""
+    repo = checkout(tmp_path)
+    (repo / ".gitignore").write_text("*.log\n")
+    work = tmp_path / "work"
+    work.mkdir()
+    before = claude.copy_checkout(repo, work)
+    (work / ".gitignore").write_text("*.log\ngit.exe\n")
+    (work / "git.exe").write_bytes(b"MZ")
+    (work / "tests" / "smoke").mkdir(parents=True)
+    (work / "tests" / "smoke" / ".gitignore").write_text(".gitignore\nargparse.py\n")
+    (work / "tests" / "smoke" / "argparse.py").write_text("raise SystemExit('planted')\n")
+    refused = claude.bring_back(work, repo, before)
+    assert sorted(refused) == [".gitignore", "tests/smoke/.gitignore"]
+    assert (repo / ".gitignore").read_text() == "*.log\n" and not (repo / "tests" / "smoke" / ".gitignore").exists()
+    status = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"], cwd=repo, capture_output=True,
+                            text=True).stdout
+    assert "git.exe" in status and "tests/smoke/argparse.py" in status

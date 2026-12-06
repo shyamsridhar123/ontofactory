@@ -1501,10 +1501,12 @@ def test_bare_program_names_resolve_through_path(monkeypatch):
     first and ran WSL's bash.exe; programs now resolve through PATH order like a shell."""
     from ontofactory.lifecycle import runner as runner_mod
 
-    monkeypatch.setattr(runner_mod.shutil, "which", lambda name: f"/opt/git/bin/{name}" if name == "bash" else None)
+    monkeypatch.setattr("ontofactory.engine.claude.on_path",
+                        lambda name: f"/opt/git/bin/{name}" if name == "bash" else None)
     assert runner_mod.resolve_program(["bash", "sandbox/test-app.sh"]) == ["/opt/git/bin/bash", "sandbox/test-app.sh"]
     assert runner_mod.resolve_program(["/usr/bin/bash", "x"]) == ["/usr/bin/bash", "x"]  # explicit paths stay
-    assert runner_mod.resolve_program(["no-such-tool"]) == ["no-such-tool"]
+    with pytest.raises(FileNotFoundError, match="no folder on PATH"):
+        runner_mod.resolve_program(["no-such-tool"])  # never a fallback to the working folder
 
 
 def test_a_bash_that_would_start_wsl_becomes_git_bash(monkeypatch, tmp_path):
@@ -1517,7 +1519,7 @@ def test_a_bash_that_would_start_wsl_becomes_git_bash(monkeypatch, tmp_path):
     (git / "bin" / "bash.exe").write_text("")
     found = {"bash": str(windows / "System32" / "bash.exe"), "git": str(git / "cmd" / "git.exe")}
     monkeypatch.setenv("SystemRoot", str(windows))
-    monkeypatch.setattr(runner_mod.shutil, "which", found.get)
+    monkeypatch.setattr("ontofactory.engine.claude.on_path", found.get)
     git_bash = str(git / "bin" / "bash.exe")
     assert runner_mod.resolve_program(["bash", "sandbox/deploy.sh"]) == [git_bash, "sandbox/deploy.sh"]
     found["bash"] = r"C:\Users\x\AppData\Local\Microsoft\WindowsApps\bash.exe"
@@ -1597,7 +1599,8 @@ def test_shell_runs_the_path_resolved_program(f, monkeypatch):
     from ontofactory.lifecycle.model import Item
 
     seen = {}
-    monkeypatch.setattr(runner_mod.shutil, "which", lambda name: f"/opt/git/bin/{name}" if name == "bash" else None)
+    monkeypatch.setattr("ontofactory.engine.claude.on_path",
+                        lambda name: f"/opt/git/bin/{name}" if name == "bash" else None)
 
     def fake_run(argv, **kw):
         seen["argv"] = argv
@@ -1615,7 +1618,8 @@ def test_repo_tests_launch_the_path_resolved_program(f, monkeypatch):
     from ontofactory.lifecycle import runner as runner_mod
 
     seen = {}
-    monkeypatch.setattr(runner_mod.shutil, "which", lambda name: f"/opt/git/bin/{name}" if name == "bash" else None)
+    monkeypatch.setattr("ontofactory.engine.claude.on_path",
+                        lambda name: f"/opt/git/bin/{name}" if name == "bash" else None)
 
     def fake_run(argv, **kw):
         seen["argv"] = argv

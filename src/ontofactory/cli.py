@@ -492,13 +492,17 @@ def _spec_dir(repo: Path, config, item: str) -> Path:
     return spec_dir
 
 
-def _prove(repo: Path, config, item: str, method: str, run_trusted: bool = True):
-    from .lifecycle.runner import prove_spec, command_argv
+def _prove(repo: Path, config, item: str, method: str, run_trusted: bool = True, cell: bool = False):
+    from .lifecycle.runner import PddProver, command_argv, prove_spec
 
     approver = config.approval.approver
     notes = [f"Approvals in this sandbox are simulated: {approver}."] if approver else []
+    trusted = command_argv(config.tests.trusted_command) or None
+    if cell:  # contracts.py and the code it checks are agent-written: they run in the prove cell, not here
+        prover = PddProver(repo, notes, trusted_command=trusted, cell=True)
+        return prover.prove(_spec_dir(repo, config, item), method, run_trusted)
     return prove_spec(_spec_dir(repo, config, item), repo, notes, method=method, crosshair=_crosshair(config),
-                      trusted_command=command_argv(config.tests.trusted_command) or None, run_trusted=run_trusted)
+                      trusted_command=trusted, run_trusted=run_trusted)
 
 
 def _crosshair(config) -> str | None:
@@ -546,7 +550,9 @@ def cmd_prove(args, repo: Path, config) -> int:
     failed = 0
     for item in items:
         try:
-            proof = _prove(repo, config, item, args.method, run_trusted=not args.no_trusted_run)
+            # [engine] cell runs prove in the prove cell; --ci runs in CI, which holds no credential of the operator
+            proof = _prove(repo, config, item, args.method, run_trusted=not args.no_trusted_run,
+                           cell=config.engine.cell and not args.ci)
         except Exception as exc:  # one broken spec must not hide the results of the others
             print(f"{item}: could not prove: {type(exc).__name__}: {exc}")
             failed += 1
@@ -565,7 +571,7 @@ def cmd_prove(args, repo: Path, config) -> int:
 def cmd_receipt(args, repo: Path, config) -> int:
     from .lifecycle.runner import RECEIPT_FILE, RECEIPT_JSON
 
-    proof = _prove(repo, config, args.item, args.method)
+    proof = _prove(repo, config, args.item, args.method, cell=config.engine.cell)
     path = repo / config.pdd.specs_dir / args.item / RECEIPT_FILE
     path.write_text(proof.receipt_md, encoding="utf-8", newline="\n")
     path.with_name(RECEIPT_JSON).write_text(json.dumps(proof.evidence, indent=2) + "\n", encoding="utf-8",

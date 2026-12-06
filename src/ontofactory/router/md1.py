@@ -20,13 +20,13 @@ import json
 import logging
 import os
 import re
-import shutil
 import subprocess
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
+from ..engine.claude import on_path
 from .contract import CHOICE, Question
 
 log = logging.getLogger(__name__)
@@ -97,7 +97,7 @@ class Md1Client:
     timeout: float = DEFAULT_TIMEOUT
     urlopen: Callable = _OPEN
     run: Callable = subprocess.run
-    which: Callable = shutil.which
+    which: Callable = on_path  # PATH only: shutil.which looks in the working folder first on Windows
     tenant: str | None = None  # az's --tenant; None leaves the choice to az
 
     @classmethod

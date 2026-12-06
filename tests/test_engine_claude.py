@@ -700,3 +700,21 @@ def test_card_writing_templates_show_the_parseable_card_lines(name):
     lines = render_prompt(name, item_id="LFS-1").splitlines()
     assert "Answer:" in lines and "Approved by:" in lines
     assert any(line.startswith(("## D1: ", "## D7: ")) for line in lines)
+
+
+def test_importing_the_factory_turns_off_the_working_folder_search(monkeypatch, tmp_path):
+    """Windows' CreateProcess and shutil.which look in the working folder before PATH, so a git.exe in the folder the
+    factory ran from started for every bare "git" (2026-12-06 review). Importing ontofactory sets
+    NoDefaultCurrentDirectoryInExePath, which turns that search off for the whole process."""
+    import importlib
+    import shutil
+
+    import ontofactory
+
+    monkeypatch.delenv("NoDefaultCurrentDirectoryInExePath", raising=False)
+    importlib.reload(ontofactory)
+    assert "NoDefaultCurrentDirectoryInExePath" in os.environ
+    if os.name == "nt":  # the planted program is Windows' hostname.exe, named git.exe
+        shutil.copy(Path(os.environ["SystemRoot"]) / "System32" / "hostname.exe", tmp_path / "git.exe")
+        monkeypatch.chdir(tmp_path)
+        assert subprocess.run(["git", "--version"], capture_output=True, text=True).stdout.startswith("git version")

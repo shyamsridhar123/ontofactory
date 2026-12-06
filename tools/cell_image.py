@@ -1,10 +1,12 @@
-"""Build the agent cell's image (src/ontofactory/engine/cell/Dockerfile) from a temporary folder.
+"""Build the agent cell's image (src/ontofactory/engine/cell/Dockerfile) and the prove cell's image
+(check.Dockerfile beside it), each from a temporary folder.
 
     python tools/cell_image.py
 
-The folder holds the Dockerfile and, under site-packages/, pytest and the packages it needs, copied from the Python
-that runs this script with each file checked against the sha256 in its RECORD. PyPI's file host refuses this network's
-TLS handshakes, so the image takes these from the factory's own installation. DISTS pins the versions.
+Each folder holds the Dockerfile and, under site-packages/, the packages the image needs, copied from the Python that
+runs this script with each file checked against the sha256 in its RECORD: pytest and its dependencies for the agent
+cell, and hypothesis besides for the prove cell. PyPI's file host refuses this network's TLS handshakes, so the images
+take these from the factory's own installation. DISTS and CHECK_DISTS pin the versions.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from ontofactory.engine import claude  # noqa: E402
 
 DISTS = {"pytest": "9.2.0", "pluggy": "1.7.0", "iniconfig": "2.3.1", "packaging": "26.3", "pygments": "2.21.0"}
+CHECK_DISTS = {**DISTS, "hypothesis": "6.170.15", "sortedcontainers": "2.4.0"}
 
 
 def stage(name: str, version: str, out: Path) -> int:
@@ -48,16 +51,21 @@ def stage(name: str, version: str, out: Path) -> int:
     return copied
 
 
+def build(docker: str, dockerfile: str, dists: dict[str, str], tag: str) -> int:
+    with tempfile.TemporaryDirectory(prefix="ontofactory-cell-image-") as tmp:
+        context = Path(tmp)
+        shutil.copy(claude.CELL / dockerfile, context / "Dockerfile")
+        for name, version in dists.items():
+            print(f"cell_image: {name} {version}: {stage(name, version, context / 'site-packages')} files checked")
+        return subprocess.run([docker, "build", "--tag", tag, str(context)]).returncode
+
+
 def main() -> int:
     docker = claude.docker_cli()
     if not docker:
         raise SystemExit("cell_image: no docker CLI at an absolute path on PATH")
-    with tempfile.TemporaryDirectory(prefix="ontofactory-cell-image-") as tmp:
-        context = Path(tmp)
-        shutil.copy(claude.CELL / "Dockerfile", context / "Dockerfile")
-        for name, version in DISTS.items():
-            print(f"cell_image: {name} {version}: {stage(name, version, context / 'site-packages')} files checked")
-        return subprocess.run([docker, "build", "--tag", claude.CELL_IMAGE, str(context)]).returncode
+    return (build(docker, "Dockerfile", DISTS, claude.CELL_IMAGE)
+            or build(docker, "check.Dockerfile", CHECK_DISTS, claude.CHECK_IMAGE))
 
 
 if __name__ == "__main__":

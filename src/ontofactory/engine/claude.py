@@ -92,6 +92,8 @@ READ_GRACE_S = 10.0  # how long output may trail Claude Code's exit: a process i
 UNLISTED = (-1, -1, "the process list could not be read after the call")  # waits for a list that can be read
 CELL = Path(__file__).parent / "cell"  # the cell image's Dockerfile, the gateway and its compose file
 CELL_IMAGE = "ontofactory-cell:2.1.295"
+CHECK_IMAGE = "ontofactory-check:1"  # the prove cell: Python 3.12, pytest and hypothesis, no Claude Code
+PACKAGE = Path(__file__).resolve().parents[1]  # the ontofactory package, read-only in the prove cell
 CELL_CLAUDE = "/usr/local/bin/claude"
 CLAUDE_LINUX_SHA256 = "4503bfe11a6c7fcc1e0b39b5e0d347c04248f750b03b0977b3ad6b531fe6f358"  # 2.1.295 linux-x64, per its manifest
 CELL_NETWORK = "ontofactory-cell-internal"  # internal: no route out, and the gateway is the one other container on it
@@ -295,7 +297,10 @@ class ClaudeEngine:
                   limit: float) -> EngineResult:
         """One call in the agent cell: az's tenant checked with the factory's own KEEP variables, the gateway up, its
         token written for as long as the container runs and rewritten every TOKEN_REFRESH_S, the container removed by
-        name on the time limit, and any agent container still there after the call removed and reported."""
+        name on the time limit, and any agent container still there after the call removed and reported. The
+        container works on a copy of cwd (copy_checkout), ends itself a minute after the time limit, so one that
+        outlives a killed factory ends too, and only once no agent container is left does bring_back copy its changes
+        into cwd. A path bring_back refuses fails the call."""
         host = host_env()
         found = az_tenant(host)
         if (found or "").lower() != tenant.lower():
@@ -306,35 +311,53 @@ class ClaudeEngine:
         if not docker:
             return _refused(start, "refusing to start: no docker CLI at an absolute path on PATH")
         name, env = CELL_PREFIX + os.urandom(6).hex(), cell_env(self.model)
-        stop, refresher = threading.Event(), None
+        work = Path(tempfile.mkdtemp(prefix="ontofactory-cell-work-"))
         try:
-            if error := write_token(CELL_SECRET, host):
-                return _refused(start, f"refusing to start: no token for the gateway: {error}")
-            refresher = threading.Thread(target=_refresh, args=(stop, host), daemon=True)
-            refresher.start()
-            command = ["sh", "-c", PREAMBLE, CLAUDE_LINUX_SHA256, *argv]
-            try:  # from the docker CLI's own folder: the agent writes cwd, where it could plant a DLL
-                proc = subprocess.Popen([docker, *cell_argv(name, cwd, env, command)[1:]], cwd=os.path.dirname(docker),
-                                        env=host, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                        stderr=subprocess.PIPE)
+            stop, refresher = threading.Event(), None
+            try:
+                if error := write_token(CELL_SECRET, host):
+                    return _refused(start, f"refusing to start: no token for the gateway: {error}")
+                try:
+                    before = copy_checkout(cwd, work)
+                except OSError as exc:
+                    return _refused(start, f"refusing to start: the checkout could not be copied for the cell: {exc}")
+                refresher = threading.Thread(target=_refresh, args=(stop, host), daemon=True)
+                refresher.start()
+                command = ["timeout", "-s", "KILL", str(int(limit) + 60), "sh", "-c", PREAMBLE, CLAUDE_LINUX_SHA256,
+                           *argv]
+                try:  # from the docker CLI's own folder: the agent writes cwd, where it could plant a DLL
+                    proc = subprocess.Popen([docker, *cell_argv(name, work, env, command)[1:]],
+                                            cwd=os.path.dirname(docker), env=host, stdin=subprocess.PIPE,
+                                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                except OSError as exc:
+                    return _refused(start, f"could not start {docker!r}: {exc}")
+                result = _call(proc, prompt, limit, lambda: _docker_kill(name))
+            finally:
+                stop.set()
+                if refresher:
+                    refresher.join()
+                for path in (CELL_SECRET, CELL_SECRET.with_name(CELL_SECRET.name + ".part")):
+                    with contextlib.suppress(OSError):
+                        path.unlink(missing_ok=True)
+            result.duration_s, result.env_sha256 = time.monotonic() - start, env_sha256(env)
+            result.foundry_resource, result.azure_tenant = resource, found
+            left = cell_containers()
+            for leftover in left or ():
+                _docker_kill(leftover)
+            unlisted = [] if left is not None else ["the cell's containers could not be listed after the call"]
+            result.survivors = [f"container {leftover}" for leftover in left or ()] + unlisted
+            try:
+                refused = (bring_back(work, cwd, before) if left is not None
+                           else ["all of them: a container may still write the copy"])
             except OSError as exc:
-                return _refused(start, f"could not start {docker!r}: {exc}")
-            result = _call(proc, prompt, limit, lambda: _docker_kill(name))
+                refused = [f"all of them: {exc}"]
+            if refused:
+                result.ok = False
+                result.error = _join(result.error or "", "the engine did not bring these changes from the cell's copy "
+                                     f"into the checkout: {', '.join(refused)}")
+            return result
         finally:
-            stop.set()
-            if refresher:
-                refresher.join()
-            for path in (CELL_SECRET, CELL_SECRET.with_name(CELL_SECRET.name + ".part")):
-                with contextlib.suppress(OSError):
-                    path.unlink(missing_ok=True)
-        result.duration_s, result.env_sha256 = time.monotonic() - start, env_sha256(env)
-        result.foundry_resource, result.azure_tenant = resource, found
-        left = cell_containers()
-        for leftover in left or ():
-            _docker_kill(leftover)
-        result.survivors = ([f"container {leftover}" for leftover in left or ()]
-                            + ([] if left is not None else ["the cell's containers could not be listed after the call"]))
-        return result
+            remove_copy(work)
 
     def _refusal(self, resource: str, tenant: str) -> str | None:
         found = [name for name in REFUSED if os.environ.get(name)]
@@ -451,28 +474,162 @@ def cell_env(model: str) -> dict[str, str]:
     return env
 
 
-def cell_argv(name: str, repo: str | Path, env: Mapping[str, str], command: Sequence[str]) -> list[str]:
+def cell_argv(name: str, work: str | Path, env: Mapping[str, str], command: Sequence[str]) -> list[str]:
     """`docker run` for one agent call, with the bare name docker first (run() puts docker_cli() there): a container
     removed when it exits, on the internal network, with a read-only root file system, no capabilities, no new
-    privileges, uid 1000 and at most 1024 processes. The repository is at /work with its .git read-only, so no hook
-    or config the agent writes runs on the host, and empty in-memory folders cover /tmp and /work/factory-runs, where
-    the factory keeps its run record. Each variable of env goes in as --env; none holds a secret."""
-    repo = Path(os.path.abspath(repo))
+    privileges, uid 1000 and at most 1024 processes. work, the copy of the checkout that copy_checkout made, is at
+    /work, and an empty in-memory folder covers /tmp. Each variable of env goes in as --env; none holds a secret."""
     argv = ["docker", "run", "--rm", "-i", "--name", name, "--network", CELL_NETWORK, "--read-only",
             "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", "1000:1000", "--pids-limit", "1024",
-            "--tmpfs", "/tmp:exec", "--tmpfs", "/work/factory-runs", "--workdir", "/work",
-            "--mount", f"type=bind,source={repo},target=/work",
-            "--mount", f"type=bind,source={repo / '.git'},target=/work/.git,readonly"]
+            "--tmpfs", "/tmp:exec", "--workdir", "/work",
+            "--mount", f"type=bind,source={Path(os.path.abspath(work))},target=/work"]
     for key, value in env.items():
         argv += ["--env", f"{key}={value}"]
     return [*argv, CELL_IMAGE, *command]
 
 
+def check_argv(work: str | Path, command: Sequence[str]) -> list[str]:
+    """`docker run` for the prove cell, with the bare name docker first: a container removed when it exits, with
+    no network at all, a read-only root file system, no capabilities, no new privileges, uid 1000 and at most 1024
+    processes. work, a copy of the checkout (copy_checkout), is read-only at /work, the factory's ontofactory package
+    is read-only at /factory/ontofactory, and the working folder /tmp is in memory. No variable holds a secret."""
+    return ["docker", "run", "--rm", "--network", "none", "--read-only", "--cap-drop", "ALL",
+            "--security-opt", "no-new-privileges", "--user", "1000:1000", "--pids-limit", "1024",
+            "--tmpfs", "/tmp", "--workdir", "/tmp",
+            "--mount", f"type=bind,source={Path(os.path.abspath(work))},target=/work,readonly",
+            "--mount", f"type=bind,source={PACKAGE},target=/factory/ontofactory,readonly",
+            "--env", "HOME=/tmp", "--env", "PYTHONDONTWRITEBYTECODE=1", CHECK_IMAGE, *command]
+
+
+def copy_checkout(repo: str | Path, dest: Path) -> dict[str, str]:
+    """Copy into dest the files git lists in repo: the tracked ones and the untracked ones that .gitignore does not
+    cover, but no link and nothing that _kept_out names. Returns the sha256 of each copied file by its path. The agent
+    cell and the prove cell get this copy, never the checkout: Docker Desktop's share ignores case and resolves
+    8.3 names, so /work/.GIT and /work/GIT~1 wrote the host's .git through a read-only .git mount (2026-12-05), and a
+    hook or config there is code that a later git runs on the host. An ignored file may hold a secret."""
+    repo = Path(repo)
+    proc = _git(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+    if proc.returncode:
+        raise OSError(f"git ls-files exited {proc.returncode}: {proc.stderr.strip()}")
+    root, copied = os.path.realpath(repo), {}
+    for rel in filter(None, proc.stdout.split("\0")):
+        src = repo / rel
+        if _kept_out(rel) or _link(src) or not src.is_file() or not _inside(os.path.realpath(src), root):
+            continue
+        (dest / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, dest / rel)
+        copied[rel] = _sha256(dest / rel)
+    return copied
+
+
+def bring_back(work: Path, repo: str | Path, before: Mapping[str, str]) -> list[str]:
+    """Copy into repo what an agent call changed in its copy, work: new, changed and deleted files (before is what
+    copy_checkout returned). Returns the paths it refused: a link, anything that is not a regular file, a .gitignore,
+    and a path that _kept_out names or that resolves into .git or factory-runs/ or out of the checkout. On Windows
+    .GIT and git's 8.3 name GIT~1 are .git too, so the resolved path decides. Ignore rules decide what the path guard
+    and the commits see, so a new, changed or deleted .gitignore at any depth is refused (2026-12-06 review). A new
+    file that the checkout's .gitignore covers, and bytecode, stay in the copy and are not listed."""
+    repo, after, refused = Path(repo), {}, []
+    for folder, dirs, files in os.walk(work):
+        for name in [*dirs, *files]:
+            path = Path(folder, name)
+            if _link(path) or (name in files and not path.is_file()):
+                refused.append(path.relative_to(work).as_posix())
+                if name in dirs:
+                    dirs.remove(name)  # never entered
+            elif name in files:
+                after[path.relative_to(work).as_posix()] = _sha256(path)
+    root = os.path.realpath(repo)
+    outside = [os.path.realpath(repo / name) for name in KEPT_OUT]
+    changed = [p for p in sorted(before.keys() | after.keys()) if before.get(p) != after.get(p)]
+    ignored = _ignored(repo, [p for p in changed if p not in before])
+    for rel in sorted(changed, key=lambda p: p in after):  # deletions first, so a file can take a folder's place
+        target = os.path.realpath(repo / rel)
+        if (_kept_out(rel) or rel.rsplit("/", 1)[-1].rstrip(" .").lower() == ".gitignore"
+                or not _inside(target, root) or any(_inside(target, o) or _same(target, o) for o in outside)):
+            refused.append(rel)
+        elif rel in ignored or "__pycache__/" in f"/{rel}" or rel.endswith(".pyc"):
+            continue
+        elif rel in after:
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            shutil.copyfile(work / rel, target)
+        elif os.path.isfile(target):
+            os.unlink(target)
+    return refused
+
+
+KEPT_OUT = (".git", "factory-runs")  # git's folder, and the factory's run record and log
+_SHORT_NAME = re.compile(r"~\d")  # the shape of a Windows 8.3 name: GIT~1 can be .git
+
+
+def _kept_out(rel: str) -> bool:
+    """rel is under factory-runs/, or a part of it is .git by another case or with trailing dots or spaces, which
+    Windows drops, or has an 8.3 name's shape."""
+    parts = rel.split("/")
+    return (parts[0].lower() == KEPT_OUT[1]
+            or any(p.rstrip(" .").lower() == KEPT_OUT[0] or _SHORT_NAME.search(p) for p in parts))
+
+
+def _ignored(repo: Path, paths: Sequence[str]) -> set[str]:
+    """The paths that the checkout's .gitignore covers."""
+    if not paths:
+        return set()
+    proc = _git(repo, "check-ignore", "-z", "--stdin", stdin="\0".join(paths) + "\0")
+    if proc.returncode not in (0, 1):  # 1: none is ignored
+        raise OSError(f"git check-ignore exited {proc.returncode}: {proc.stderr.strip()}")
+    return set(filter(None, proc.stdout.split("\0")))
+
+
+def _git(repo: Path, *args: str, stdin: str | None = None) -> subprocess.CompletedProcess:
+    """git in repo with the KEEP environment, running no hook and no fsmonitor that the checkout's .git names."""
+    git = on_path("git")
+    if not git:
+        raise OSError("no git on PATH")
+    return subprocess.run([git, "-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false", *args], cwd=repo,
+                          input=stdin, capture_output=True, encoding="utf-8", errors="replace", env=host_env())
+
+
+def _link(path: Path) -> bool:
+    """path is a link or a junction, or an entry Windows cannot read: a link that a Linux container makes on Docker
+    Desktop's share is one, and lstat fails on it with WinError 1920 (2026-12-05)."""
+    try:
+        return path.is_symlink() or getattr(os.path, "isjunction", lambda _: False)(path)  # isjunction: 3.12
+    except OSError:
+        return True
+
+
+def _inside(path: str, folder: str) -> bool:
+    return os.path.normcase(path).startswith(os.path.normcase(folder).rstrip(os.sep) + os.sep)
+
+
+def _same(a: str, b: str) -> bool:
+    return os.path.normcase(a) == os.path.normcase(b)
+
+
+def _sha256(path: Path) -> str:
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def on_path(name: str) -> str | None:
+    """The first file for a bare program name in the absolute folders of PATH, with each PATHEXT extension on
+    Windows, or None. Never the working folder: shutil.which and CreateProcess look there first on Windows, and the
+    factory runs from the checkout that agents write."""
+    exts = [""]
+    if os.name == "nt":
+        pathext = [e for e in os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(os.pathsep) if e]
+        if not name.upper().endswith(tuple(e.upper() for e in pathext)):
+            exts = pathext
+    for folder in filter(os.path.isabs, os.environ.get("PATH", "").split(os.pathsep)):
+        for ext in exts:
+            if os.path.isfile(found := os.path.join(folder, name + ext)) and os.access(found, os.X_OK):
+                return found
+    return None
+
+
 def docker_cli() -> str | None:
-    """The docker CLI's absolute path, or None. which() looks in the working folder first on Windows, and the
-    factory runs from the repository that the cell lets agents write."""
-    found = shutil.which("docker")
-    return found if found and os.path.isabs(found) else None
+    """The docker CLI's absolute path from PATH (on_path), or None."""
+    return on_path("docker")
 
 
 def _docker(*args: str, timeout: float = 120, env: Mapping[str, str] | None = None):
@@ -485,6 +642,17 @@ def _docker(*args: str, timeout: float = 120, env: Mapping[str, str] | None = No
                               env=dict(env or host_env()), cwd=os.path.dirname(docker))
     except (OSError, subprocess.SubprocessError):
         return None
+
+
+def remove_copy(work: Path) -> None:
+    """Delete the cell's copy. Windows cannot delete a link that a Linux container made on the share (WinError 1920),
+    so a container of the cell image deletes what rmtree leaves; find does not follow links. ponytail: with docker
+    down, the copy stays in the temp folder."""
+    shutil.rmtree(work, ignore_errors=True)
+    if work.exists():
+        _docker("run", "--rm", "--network", "none", "--mount", f"type=bind,source={work},target=/w", "--entrypoint",
+                "find", CELL_IMAGE, "/w", "-mindepth", "1", "-delete")
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def cell_containers() -> list[str] | None:
