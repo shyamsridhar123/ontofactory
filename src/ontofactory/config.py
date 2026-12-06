@@ -9,6 +9,7 @@ load_operator_env reads the operator's variables from OPERATOR_ENV, outside ever
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import tomllib
@@ -103,9 +104,13 @@ class EngineConfig:
     model: str = ""  # empty: the CLI's default model
     max_turns: int = 60
     cell: bool = False  # true: each call in the agent cell (engine/claude.py, cell mode), where command is not used
-    # the most the repository's agent calls may cost in a UTC day by Claude Code's estimates: a call starts only while
-    # the day's spend is below it (lifecycle/runner.py). 0: no day cap; the shift refuses to start without one.
+    # the most the repository's agent calls may cost in a UTC day by Claude Code's estimates, and in cell mode by the
+    # model gateway's meter when that is more: a call starts only while the day's spend is below it
+    # (lifecycle/runner.py). 0: no day cap; the shift refuses to start without one.
     day_cap_usd: float = 0.0
+    # cell mode: US dollars per million tokens of input, cache write, cache read and output, the deployment's prices,
+    # at which the model gateway meters each reply (engine/cell/gateway.py). Empty: the gateway meters nothing.
+    usd_per_mtok: tuple = ()
 
 
 @dataclass
@@ -281,7 +286,11 @@ def _coerce(default: object, value: object, where: str) -> object:
         return value
     if isinstance(default, list) and isinstance(value, list) and all(isinstance(v, str) for v in value):
         return list(value)
-    kind = {float: "a number", int: "an integer", str: "a string", list: "a list of strings"}[type(default)]
+    if isinstance(default, tuple) and isinstance(value, list) and all(
+            isinstance(v, (int, float)) and not isinstance(v, bool) for v in value):
+        return tuple(float(v) for v in value)
+    kind = {float: "a number", int: "an integer", str: "a string", list: "a list of strings",
+            tuple: "a list of numbers"}[type(default)]
     raise ConfigError(f"{where}: expected {kind}, got {value!r}")
 
 
@@ -296,8 +305,11 @@ def _check(config: Config, where: str) -> None:
         problems.append(f"[router] needs 0 <= noul_no < noul_yes <= 1, got {router.noul_no} and {router.noul_yes}")
     if config.pdd.max_fix_attempts < 0:
         problems.append(f"[pdd] max_fix_attempts must be >= 0, got {config.pdd.max_fix_attempts}")
-    if config.engine.day_cap_usd < 0:
-        problems.append(f"[engine] day_cap_usd must be >= 0, got {config.engine.day_cap_usd}")
+    if not 0 <= config.engine.day_cap_usd < math.inf:  # nan or inf would never be reached
+        problems.append(f"[engine] day_cap_usd must be a finite number >= 0, got {config.engine.day_cap_usd}")
+    if (prices := config.engine.usd_per_mtok) and (len(prices) != 4 or not all(0 <= p < math.inf for p in prices)):
+        problems.append("[engine] usd_per_mtok must be four finite numbers >= 0 (input, cache write, cache read, "
+                        f"output), got {list(prices)}")
     if config.engine.max_turns < 1:
         problems.append(f"[engine] max_turns must be >= 1, got {config.engine.max_turns}")
     if config.ci.command and not config.project.github_app:

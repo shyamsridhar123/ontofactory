@@ -121,6 +121,15 @@ def test_negative_fix_attempts_and_empty_branch_are_rejected():
         from_dict({"project": {"default_branch": ""}})
 
 
+def test_the_gateways_prices_are_four_numbers_of_at_least_zero():
+    """[engine] usd_per_mtok: US dollars per million tokens of input, cache write, cache read and output."""
+    assert from_dict({"engine": {"usd_per_mtok": [5, 6.25, 0.5, 25]}}).engine.usd_per_mtok == (5.0, 6.25, 0.5, 25.0)
+    assert from_dict({}).engine.usd_per_mtok == ()
+    for bad in ([5, 25], [5, 6.25, 0.5, -1], ["5", 6.25, 0.5, 25], "5,6.25,0.5,25"):
+        with pytest.raises(ConfigError, match="usd_per_mtok"):
+            from_dict({"engine": {"usd_per_mtok": bad}})
+
+
 def test_invalid_toml_names_the_file(tmp_path):
     with pytest.raises(ConfigError, match="config.toml"):
         load_config(write(tmp_path, "[project\n"))
@@ -228,3 +237,14 @@ def test_the_operator_env_sets_only_what_the_environment_lacks(monkeypatch, tmp_
     assert load_operator_env(path) == ["ONTOFACTORY_T_A", "ONTOFACTORY_T_B"]
     assert env == {"ONTOFACTORY_T_SET": "shell", "ONTOFACTORY_T_A": "one", "ONTOFACTORY_T_B": "two=2"}
     assert load_operator_env(tmp_path / "missing.env") == []
+
+
+def test_a_price_or_day_cap_that_is_not_finite_is_refused():
+    """TOML has nan and inf. A nan price or day cap never compares as reached, so neither the gateway nor the shift
+    would ever stop."""
+    for prices in ([5, float("nan"), 0.5, 25], [5, 6.25, 0.5, float("inf")]):
+        with pytest.raises(ConfigError, match="usd_per_mtok"):
+            from_dict({"engine": {"usd_per_mtok": prices}})
+    for cap in (float("nan"), float("inf")):
+        with pytest.raises(ConfigError, match="day_cap_usd"):
+            from_dict({"engine": {"day_cap_usd": cap}})

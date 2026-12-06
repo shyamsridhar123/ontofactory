@@ -2,6 +2,8 @@
 is the model gateway. The cell's environment is built from nothing and names exactly the gateway's address, every
 refusal on the factory's own environment stays, and the gateway's token exists only while a call runs."""
 
+from types import SimpleNamespace
+
 import pytest
 from test_engine_claude import MODEL, OK, REFUSED, RESOURCE, TENANT, FakeProc
 
@@ -12,6 +14,7 @@ from ontofactory.lifecycle.runner import CODE_TOOLS
 HOST_SECRETS = {"GH_TOKEN": "ghp_" + "a" * 36, "AZURE_CLIENT_SECRET": "s3cret", "ANTHROPIC_API_KEY": "sk-ant-x",
                 "USERPROFILE": "C:\\Users\\someone", "PATH": "C:\\Windows"}
 DOCKER = "C:\\Program Files\\Docker\\docker.exe"  # docker_cli() hands back an absolute path only
+PRICES = (5.0, 6.25, 0.5, 25.0)  # [engine] usd_per_mtok: input, cache write, cache read, output
 
 
 def test_the_cell_env_names_exactly_the_gateway_and_nothing_from_the_host(monkeypatch):
@@ -46,12 +49,11 @@ class Cell:
     """Every docker and az step of a cell call, faked and recorded."""
 
     def __init__(self, monkeypatch, tmp_path):
-        self.steps, self.left, self.up_error, self.token_error = [], [], None, None
+        self.steps, self.left, self.up_error, self.token_error, self.gateway = [], [], None, None, None
         self.token = tmp_path / "secret" / "token"
         monkeypatch.setattr(claude, "CELL_SECRET", self.token)
         monkeypatch.setattr(claude, "cell_containers", lambda: self.steps.append("list") or self.left)
-        monkeypatch.setattr(claude, "cell_up", lambda resource, model: self.steps.append(("up", resource, model))
-                            or self.up_error)
+        monkeypatch.setattr(claude, "cell_up", self.up)
         monkeypatch.setattr(claude, "write_token", self.write)
         monkeypatch.setattr(claude, "_docker_kill", lambda name: self.steps.append(("kill", name)))
         monkeypatch.setattr(claude, "docker_cli", lambda: DOCKER)
@@ -60,6 +62,11 @@ class Cell:
             monkeypatch.delenv(name, raising=False)
         monkeypatch.setenv("ANTHROPIC_FOUNDRY_RESOURCE", RESOURCE)
         monkeypatch.setenv("ONTOFACTORY_ENGINE_TENANT", TENANT)
+
+    def up(self, resource, model, *gateway):
+        self.steps.append(("up", resource, model))
+        self.gateway = gateway  # the gateway's budget and prices
+        return self.up_error
 
     def write(self, path, env):
         self.steps.append("token")
@@ -137,3 +144,24 @@ def test_the_time_limit_kills_the_container_and_the_token_goes(cell, monkeypatch
     kills = [s for s in cell.steps if isinstance(s, tuple) and s[0] == "kill"]
     assert result.ok is False and "timed out" in result.error and len(kills) >= 1
     assert kills[0][1].startswith("ontofactory-cell-call-") and not cell.token.exists()
+
+
+def test_the_gateway_gets_the_day_cap_plus_one_calls_budget_and_the_prices(cell, monkeypatch, tmp_path):
+    """The gateway refuses once the UTC day's metered cost reaches [engine] day_cap_usd plus one call's budget
+    (MAX_BUDGET_USD): a call that started under the cap may finish, and nothing more gets through."""
+    monkeypatch.setattr(claude.subprocess, "Popen", FakeProc(OK))
+    ClaudeEngine(model=MODEL, cell=True, day_cap_usd=20.0, usd_per_mtok=PRICES).run("p", tmp_path, CODE_TOOLS)
+    assert cell.gateway == (30.0, PRICES)
+    monkeypatch.setattr(claude.subprocess, "Popen", FakeProc(OK))
+    engine().run("p", tmp_path, CODE_TOOLS)
+    assert cell.gateway == (0.0, ())  # no day cap: the gateway meters and refuses nothing
+
+
+def test_cell_up_hands_the_gateway_its_budget_and_prices(monkeypatch, tmp_path):
+    seen = []
+    monkeypatch.setattr(claude, "_docker", lambda *args, **kw: seen.append(kw["env"])
+                        or SimpleNamespace(returncode=0, stderr=""))
+    monkeypatch.setattr(claude, "CELL_SECRET", tmp_path / "secret" / "token")
+    monkeypatch.setattr(claude, "CELL_LOG", tmp_path / "log")
+    assert claude.cell_up("res", MODEL, 30.0, PRICES) is None
+    assert (seen[0]["CELL_BUDGET_USD"], seen[0]["CELL_USD_PER_MTOK"]) == ("30", "5,6.25,0.5,25")

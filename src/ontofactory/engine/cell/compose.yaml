@@ -4,6 +4,8 @@
 #   CELL_DEPLOYMENTS  the deployments the gateway passes, comma-separated
 #   CELL_SECRET_DIR   the folder that holds the token while a call runs (claude.CELL_SECRET)
 #   CELL_LOG_DIR      the folder for gateway.jsonl
+#   CELL_BUDGET_USD   the UTC day's budget, past which the gateway refuses with 402 (0: none)
+#   CELL_USD_PER_MTOK the prices the gateway meters each reply at, comma-separated (empty: no meter)
 # Each agent call is a `docker run` on the internal network (claude.cell_argv), where the gateway is the one other
 # container and the only one that also joins a network with a route out.
 name: ontofactory-cell
@@ -18,6 +20,8 @@ services:
       CELL_DEPLOYMENTS: ${CELL_DEPLOYMENTS:?}
       CELL_TOKEN_FILE: /run/cell-secret/token
       CELL_LOG_FILE: /run/cell-log/gateway.jsonl
+      CELL_BUDGET_USD: ${CELL_BUDGET_USD:-0}
+      CELL_USD_PER_MTOK: ${CELL_USD_PER_MTOK:-}
     volumes:
       - {type: bind, source: ./gateway.py, target: /gateway/gateway.py, read_only: true}
       - {type: bind, source: "${CELL_SECRET_DIR:?}", target: /run/cell-secret, read_only: true}
