@@ -104,6 +104,7 @@ HOST_ONLY = ("CLAUDE_CODE_GIT_BASH_PATH", "AZURE_TOKEN_CREDENTIALS", "NoDefaultC
 CELL_HOME = Path.home() / ".ontofactory" / "cell"
 CELL_SECRET = CELL_HOME / "secret" / "token"  # the gateway's token, there only while a call runs
 CELL_LOG = CELL_HOME / "log"  # the gateway's gateway.jsonl
+GATEWAY_LOG = CELL_LOG / "gateway.jsonl"  # its meter: the runner counts it toward [engine] day_cap_usd
 TOKEN_RESOURCE = "https://cognitiveservices.azure.com"
 TOKEN_REFRESH_S = 240  # az hands back a new token once the cached one has under 5 minutes left
 # sh -c PREAMBLE <sha256> <binary> <args>: a rebuilt image with another build of Claude Code refuses to run
@@ -229,7 +230,8 @@ def _error(last: dict | None, returncode: int, stderr: str) -> str:
 
 class ClaudeEngine:
     def __init__(self, command: str = "claude", model: str | None = None, max_turns: int = 60, timeout_s: float = 3600,
-                 foundry_resource: str | None = None, azure_tenant: str | None = None, cell: bool = False) -> None:
+                 foundry_resource: str | None = None, azure_tenant: str | None = None, cell: bool = False,
+                 day_cap_usd: float = 0.0, usd_per_mtok: Sequence[float] = ()) -> None:
         self.command = command
         self.model = model
         self.max_turns = max_turns
@@ -237,6 +239,9 @@ class ClaudeEngine:
         self.foundry_resource = foundry_resource  # else ANTHROPIC_FOUNDRY_RESOURCE of the factory's environment
         self.azure_tenant = azure_tenant  # else ONTOFACTORY_ENGINE_TENANT of the factory's environment
         self.cell = cell  # each call in the agent cell, a container with no credential and no route out but the gateway
+        # the cell's gateway meters each reply at these prices and refuses once the UTC day's metered cost reaches the
+        # day cap plus one call's budget: a call that started under the cap may finish, and nothing more gets through
+        self.day_cap_usd, self.usd_per_mtok = day_cap_usd, tuple(usd_per_mtok)
         self.left: list[tuple[int, int, str]] = []  # (pid, creation time, command line) left running: calls wait
 
     def argv(self, allowed_tools: Sequence[str], max_turns: int | None = None, binary: str | None = None) -> list[str]:
@@ -305,7 +310,8 @@ class ClaudeEngine:
         found = az_tenant(host)
         if (found or "").lower() != tenant.lower():
             return _refused(start, _wrong_tenant(found, tenant))
-        if error := cell_up(resource, self.model):
+        budget = self.day_cap_usd + float(MAX_BUDGET_USD) if self.day_cap_usd else 0.0
+        if error := cell_up(resource, self.model, budget, self.usd_per_mtok):
             return _refused(start, f"refusing to start: the cell's gateway is not up: {error}")
         docker = docker_cli()
         if not docker:
@@ -663,16 +669,18 @@ def cell_containers() -> list[str] | None:
     return [name for name in proc.stdout.split() if name.startswith(CELL_PREFIX)]
 
 
-def cell_up(resource: str, model: str) -> str | None:
-    """Start the gateway (cell/compose.yaml) for this resource and deployment, or say why not. Compose leaves a gateway
-    that runs with these settings as it is and recreates one that runs with others."""
+def cell_up(resource: str, model: str, budget_usd: float = 0.0, prices: Sequence[float] = ()) -> str | None:
+    """Start the gateway (cell/compose.yaml) for this resource and deployment, with the UTC day's budget (0: none) and
+    the prices it meters at (empty: none), or say why not. Compose leaves a gateway that runs with these settings as it
+    is and recreates one that runs with others."""
     try:
         for folder in (CELL_SECRET.parent, CELL_LOG):
             folder.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         return f"the gateway's folders could not be made: {exc}"
     env = {**host_env(), "CELL_UPSTREAM": f"https://{resource}.services.ai.azure.com/anthropic",
-           "CELL_DEPLOYMENTS": model, "CELL_SECRET_DIR": str(CELL_SECRET.parent), "CELL_LOG_DIR": str(CELL_LOG)}
+           "CELL_DEPLOYMENTS": model, "CELL_SECRET_DIR": str(CELL_SECRET.parent), "CELL_LOG_DIR": str(CELL_LOG),
+           "CELL_BUDGET_USD": f"{budget_usd:g}", "CELL_USD_PER_MTOK": ",".join(f"{p:g}" for p in prices)}
     proc = _docker("compose", "--file", str(CELL / "compose.yaml"), "up", "--detach", "--wait", timeout=300, env=env)
     if proc is None:
         return "no docker CLI at an absolute path on PATH, or it could not run"

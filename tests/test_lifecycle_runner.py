@@ -3077,30 +3077,72 @@ def test_stop_set_mid_stage_starts_no_later_stage_and_the_run_ends_stopped(f, mo
     assert statuses(item)[-1] == ("smoke", "passed")
 
 
-def test_stop_set_during_a_call_refuses_the_stages_next_call(f, monkeypatch):
+def test_stop_set_during_a_call_refuses_the_stages_next_call_and_the_stage_waits(f, monkeypatch):
+    """STOP refuses the stage's next agent call. The stage waits, so a later shift pass resumes it, and the run ends
+    stopped. Once STOP is gone, the next run goes on from that stage."""
     stop = f.tmp / "STOP"
     monkeypatch.setattr(runner_mod, "STOP_FILE", stop)
     f.engine.actions["plan"] = lambda root, spec: stop.write_text("stop\n")  # the plan stage makes more calls
     item = f.runner().run("LFS-1", issue=1)
     assert [c.name for c in f.engine.calls] == ["plan"]
-    assert statuses(item)[-1] == ("plan", "failed") and "STOP" in item.stage("plan").evidence
+    assert statuses(item)[-1] == ("plan", "waiting") and "STOP" in item.stage("plan").evidence
     assert [r["outcome"] for r, _ in log_lines(f) if r["kind"] == "end"] == ["stopped"]
+    stop.unlink()
+    del f.engine.actions["plan"]
+    item = f.runner().run("LFS-1")
+    assert item.stage("plan").status == "passed"
 
 
 def test_a_call_over_the_day_cap_is_refused_before_it_starts_for_every_item_until_the_next_utc_day(f):
     """[engine] day_cap_usd counts every item's agent calls in the factory log on the UTC day, by Claude Code's
-    estimates (each fake call costs 0.0122305 USD). A call starts only while the day's spend is below the cap."""
+    estimates (each fake call costs 0.0122305 USD). A call starts only while the day's spend is below the cap, and the
+    stage whose call it refused waits for the next day."""
     f.route = TEST_LANE
     f.config.engine.day_cap_usd = 0.01
     item = f.runner().run("LFS-1", issue=1)
     assert [c.name for c in f.engine.calls] == ["plan_test"]
-    assert statuses(item)[-1] == ("implement", "failed") and "day cap" in item.stage("implement").evidence
+    assert statuses(item)[-1] == ("implement", "waiting") and "day cap" in item.stage("implement").evidence
     other = f.runner().run("LFS-2", issue=2)
     assert len(f.engine.calls) == 1 and "day cap" in other.stage("plan").evidence
+    assert other.stage("plan").status == "waiting"  # held back, not failed: a later shift pass resumes it
     assert f.runner().day_spent() == pytest.approx(0.0122305)
     f.clock.t += timedelta(days=1)
     other = f.runner().run("LFS-2")
     assert other.stage("plan").status == "passed" and len(f.engine.calls) == 2
+
+
+def test_in_the_cell_the_day_cap_counts_what_the_model_gateway_metered(f, monkeypatch):
+    """A call made through the gateway some other way than Claude Code, by a script an agent wrote and ran in the cell,
+    is in no Claude Code estimate. In cell mode the day's spend is the gateway's meter when that is more, so once the
+    gateway's log of the UTC day costs the cap, no agent call starts and the stage waits."""
+    from ontofactory.engine import claude
+
+    f.route = TEST_LANE
+    f.config.engine.cell, f.config.engine.day_cap_usd = True, 1.0
+    gateway_log = f.tmp / "gateway.jsonl"
+    monkeypatch.setattr(claude, "GATEWAY_LOG", gateway_log, raising=False)
+    day = f.clock.now().date().isoformat()
+    lines = [{"time": f"{day}T00:00:01Z", "status": 200, "cost_usd": 0.75},
+             {"time": f"{day}T00:00:09Z", "status": 200, "cost_usd": 0.5},
+             {"time": "2001-01-01T00:00:01Z", "status": 200, "cost_usd": 9.0}]
+    gateway_log.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+    assert f.runner().day_spent() == pytest.approx(1.25)
+    item = f.runner().run("LFS-1", issue=1)
+    assert f.engine.calls == [] and statuses(item)[-1] == ("plan", "waiting")
+    assert "day cap" in item.stage("plan").evidence and "gateway" in item.stage("plan").evidence
+    f.config.engine.cell = False  # the gateway meters the cell's calls only
+    assert f.runner().day_spent() == 0.0
+
+
+def test_dirty_branch_names_the_branch_whose_tracked_files_changed(f):
+    """The shift runs only that branch's item while it has uncommitted changes: a person may be answering decision cards
+    there (lifecycle/shift.py). An untracked file is no such change."""
+    runner = f.runner()
+    (f.repo / "notes.txt").write_text("untracked\n")
+    assert runner.dirty_branch() is None
+    git(f.repo, "checkout", "-q", "-b", "factory/LFS-1")
+    (f.repo / "README.md").write_text("an answer\n")
+    assert runner.dirty_branch() == "factory/LFS-1"
 
 
 def test_the_check_runs_summary_names_no_home_folder(monkeypatch):

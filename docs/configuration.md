@@ -81,7 +81,8 @@ crosshair = "../ontofactory/.tools/verify/Scripts/crosshair.exe"
 | | `model` | empty | The Foundry deployment; the engine needs it |
 | | `max_turns` | 60 | Turns per agent call |
 | | `cell` | `false` | Each agent call runs in the agent cell: a Linux container with no credential, on a copy of the checkout, on a network whose one route out is the model gateway. prove runs in the prove cell, a container with no network |
-| | `day_cap_usd` | 0 (no cap) | An agent call starts only while the agent calls of the UTC day cost less than this, by Claude Code's estimates. The shift needs it |
+| | `day_cap_usd` | 0 (no cap) | An agent call starts only while the agent calls of the UTC day cost less than this. The cost is Claude Code's estimates. In the agent cell, it is the model gateway's meter when that is more. A refused call makes its stage wait, and a later run resumes the stage. The shift needs it |
+| | `usd_per_mtok` | empty (no meter) | The agent cell: the deployment's prices in US dollars per million tokens of input, cache write, cache read and output, as four numbers such as `[5, 6.25, 0.5, 25]`. The model gateway meters each reply at these prices. Once the UTC day's metered cost reaches `day_cap_usd` plus 10 USD, one call's budget, the gateway refuses each model call. The shift needs it in the agent cell |
 | `[ci]` | `command` | empty (Actions) | The check cell. It runs on a clean checkout of the head that an item pushed, the App posts the result as the `factory-ci` check run, and the ci stage decides on it alone. It needs `[project] github_app`. The command gets only the system variables that the engine keeps, such as `PATH`, `TEMP` and the home folder, because its output is public |
 | `[deploy]` | `command` | empty (skipped) | The deploy command |
 | | `good_command` | empty | The release guard. After smoke passes, it marks the running release as the last good one |
@@ -164,9 +165,9 @@ The operator's files are in `~/.ontofactory/`, outside every repository. Do not 
 | File | What it holds |
 | --- | --- |
 | `operator.env` | `NAME=value` lines for the variables above. A process that did not start from the operator's shell, such as a scheduled shift, gets its variables from this file. A variable that the environment sets wins |
-| `STOP` | The kill switch. While it exists, the shift starts nothing, a run starts no stage, and no agent call starts. A smoke stage that already runs still rolls back |
+| `STOP` | The kill switch. While it exists, the shift starts nothing, a run starts no stage, and no agent call starts. A stage whose agent call it refused waits, and the next run after you remove `STOP` resumes that stage. A smoke stage that already runs still rolls back |
 | `github-app/` | The App's `app.json` and its private key, which `tools/github_app.py` saves |
-| `cell/` | The model gateway's log, `log/gateway.jsonl`, and its token while an agent call runs |
+| `cell/` | The model gateway's log, `log/gateway.jsonl`, and its token while an agent call runs. Each line of the log holds the token counts and the cost of one reply. The day cap reads the log, so do not edit or delete it |
 | `shift.log`, `shift.lease` | One line for each shift pass, and the lock that lets one shift run at a time |
 
 ## Commits and commands

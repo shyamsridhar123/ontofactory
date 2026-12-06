@@ -1,8 +1,9 @@
 """Stage machine for one work item, resumable from lifecycle.json.
 
 Stages run in order (model.STAGES; incidents start with observe). Each records its start,
-finish and evidence. A stage passes (or is skipped), waits for a person (decide, approve), or
-fails; waiting or failing stops the run and the next run() starts again at that stage.
+finish and evidence. A stage passes (or is skipped), waits, or fails. It waits for a person at
+decide and approve, and for a later run when STOP or the day cap refused its agent call (Paused).
+Waiting or failing stops the run and the next run() starts again at that stage.
 Human-lane items stop after route.
 
 Lanes. A proof-lane item takes the PDD path: plan writes intent, decision cards and contracts;
@@ -55,6 +56,9 @@ agent calls, and a repository's own commands may run it on the host (docs/DESIGN
 runs"), so .git/config and .git/hooks/ must stay as run() found them: a change seen before a call starts refuses the
 call, and one seen when a stage ends fails the stage, both as systemic. The runner's own git never writes either.
 Once the item's calls cost spend_ceiling_usd by Claude Code's estimates, the next call is refused, starting nothing.
+While STOP is set, or once the UTC day's agent calls cost [engine] day_cap_usd, the next call is refused too, and its
+stage waits for a later run instead of failing. In cell mode the day's cost is the model gateway's meter when that is
+more than Claude Code's estimates, since a script an agent wrote can call the gateway too (engine/cell/gateway.py).
 
 The factory log. lifecycle.json keeps one record per stage and a restart drops records, so every
 stage attempt, route decision, agent call, human action, push, CI round and end of an item is also
@@ -211,6 +215,10 @@ class StageError(Exception):
     """A stage failed for a stated reason; the message becomes the stage evidence."""
 
 
+class Paused(StageError):
+    """STOP or the day cap refused an agent call: the stage waits, so a later run resumes it."""
+
+
 @dataclass
 class Proof:
     """What prove found for one spec: the receipt, and everything that sends verify to the fix prompt."""
@@ -276,7 +284,8 @@ class Runner:
         self._stop: tuple[object, str] | None = None  # (result, why) of the call that stops this run (_call)
         self._stopped: str | None = None  # the stage evidence for it, naming its line once that is written
         self._git_seen: dict | None = None  # .git/config and .git/hooks/ as run() found them (_call, _run_stage)
-        self._day: tuple[str, float, float] = ("", 0.0, 0.0)  # (UTC day, its logged spend, item spend) at run()
+        self._day: tuple[str, float, float] = ("", 0.0, 0.0)  # (UTC day, its day_spent(), item spend) at run()
+        self._paused = False  # a refused call (Paused) left a stage waiting: the run ends stopped
 
     # ------------------------------------------------------------ public
     def run(self, item_id: str, issue: int | str | None = None, restart_from: str | None = None,
@@ -291,6 +300,7 @@ class Runner:
         the runner does not time people, so a driver that does passes them (default: _person)."""
         self._ready()
         self._stop = self._stopped = None  # a rerun after a systemic stop is the protocol's to decide
+        self._paused = False
         self._git_seen = self._git_state()
         person = self._person(approver_kind, active_minutes)
         if restart_from is not None and restart_from not in STAGES:  # observe is recorded once, and always kept
@@ -324,23 +334,42 @@ class Runner:
             if not self._run_stage(item, todo[0]):
                 break
         self._save(item)
-        if ran is not None and (stopped or not self.pending(item) or item.stage(ran).status == "failed"):
+        if ran is not None and (stopped or self._paused or not self.pending(item)
+                                or item.stage(ran).status == "failed"):
             # delivered once merged, even when a later stage (deploy, smoke) failed
             self._record(item, "end", "end", outcome="delivered" if item.done("merge") else "stopped")
         return item
 
     def day_spent(self, day: str | None = None) -> float:
-        """What the agent lines of the factory log dated day (UTC, YYYY-MM-DD; default today) cost, every item's, by
-        Claude Code's estimates."""
+        """What the agent calls of day (UTC, YYYY-MM-DD; default today) cost, every item's: the factory log's agent
+        lines by Claude Code's estimates, or in cell mode the model gateway's meter when that is more."""
         day = day or self.clock.now().date().isoformat()
-        return sum(rec.get("cost_usd") or 0.0 for rec, _ in attempts.read(self.log_path)
-                   if rec["kind"] == "agent" and str(rec["ts"]).startswith(day))
+        estimated = sum(rec.get("cost_usd") or 0.0 for rec, _ in attempts.read(self.log_path)
+                        if rec["kind"] == "agent" and str(rec["ts"]).startswith(day))
+        return max(estimated, self._metered(day))
+
+    def _metered(self, day: str) -> float:
+        """What the model gateway metered on day (UTC): every model call in the agent cell, Claude Code's or a script's.
+        0 outside cell mode, where no gateway runs."""
+        if not self.config.engine.cell:
+            return 0.0
+        from ontofactory.engine import claude
+        from ontofactory.engine.cell.gateway import spent
+
+        return spent(claude.GATEWAY_LOG, day)
 
     def pending(self, item: Item) -> list[str]:
         """Stages still to run, in order; none once a human-lane item has been routed."""
         if item.done("route") and (item.route or {}).get("lane") == "human":
             return []
         return [name for name in _order(item) if not item.done(name)]
+
+    def dirty_branch(self) -> str | None:
+        """The branch checked out in the repository when it has uncommitted changes to tracked files, else None.
+        A person answers decision cards there, and decide commits the answers."""
+        if not self._git("status", "--porcelain", "--untracked-files=no"):
+            return None
+        return self._git("branch", "--show-current") or "a detached HEAD"
 
     def observe_incident(self, title: str, body: str, suspects_pr_url: str | None = None) -> Item:
         """Open an issue labeled incident and record an incident item with a passed observe stage.
@@ -408,6 +437,8 @@ class Runner:
         self._stage = name
         try:
             status, evidence = getattr(self, f"_{name}")(item)
+        except Paused as exc:  # STOP or the day cap refused an agent call: a later run resumes the stage
+            status, evidence, self._paused = "waiting", str(exc), True
         except Exception as exc:  # the stage boundary: record any failure and stop
             status, evidence = "failed", str(exc) if isinstance(exc, StageError) else f"{type(exc).__name__}: {exc}"
         moved = _changed(self._git_seen, self._git_state()) if self._stop is None else []  # a stop names it already
@@ -1530,15 +1561,16 @@ class Runner:
         if self._stop is not None:
             raise StageError(self._stopped or self._stop[1])
         if STOP_FILE.exists():
-            raise StageError(f"refused: STOP is set ({STOP_FILE.name} in the operator's .ontofactory folder), so no "
-                             "agent call starts")
+            raise Paused(f"refused: STOP is set ({STOP_FILE.name} in the operator's .ontofactory folder), so no "
+                         "agent call starts")
         spent = item.metrics.get("agent_cost_usd", 0.0)
         # ponytail: a run that crosses midnight UTC counts its spend on the day it started, so it stops early, not late
         day, logged, at_start = self._day
-        today = logged + spent - at_start
+        today = max(logged + spent - at_start, self._metered(day))
         if (cap := self.config.engine.day_cap_usd) and today >= cap:
-            raise StageError(f"refused: the agent calls of {day} (UTC) cost {today:.4f} USD by Claude Code's "
-                             f"estimates, the day cap of {cap:g} USD ([engine] day_cap_usd), so no agent call starts")
+            raise Paused(f"refused: the agent calls of {day} (UTC) cost {today:.4f} USD by Claude Code's estimates "
+                         f"or, in the agent cell, the model gateway's meter, the day cap of {cap:g} USD ([engine] "
+                         "day_cap_usd), so no agent call starts")
         if spent >= self.spend_ceiling_usd:
             raise StageError(f"refused: {item.id}'s agent calls cost {spent:.4f} USD by Claude Code's estimates, the "
                              f"per-run ceiling of {self.spend_ceiling_usd:g} USD, so no further agent call starts")
@@ -1989,11 +2021,13 @@ def _sandbox_notes(config: Config) -> list[str]:
 # ---------------------------------------------------------------- default wiring
 def _default_engine(config: Config):
     """Headless Claude Code on Microsoft Foundry (engine/claude.py), the factory's one engine, in the agent cell when
-    [engine] cell is true."""
+    [engine] cell is true, where the model gateway meters every call at [engine] usd_per_mtok and refuses past the day
+    cap."""
     from ontofactory.engine.claude import ClaudeEngine
 
     return ClaudeEngine(command=config.engine.command, model=config.engine.model or None,
-                        max_turns=config.engine.max_turns, cell=config.engine.cell)
+                        max_turns=config.engine.max_turns, cell=config.engine.cell,
+                        day_cap_usd=config.engine.day_cap_usd, usd_per_mtok=config.engine.usd_per_mtok)
 
 
 def _default_github(config: Config):
