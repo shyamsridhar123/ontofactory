@@ -19,7 +19,7 @@ ontofactory needs Python 3.11 or later and [uv](https://docs.astral.sh/uv/). The
    uv sync
    ```
 
-3. Check that the command runs. It lists the thirteen commands.
+3. Check that the command runs. It lists the fourteen commands.
 
    ```bash
    uv run ontofactory --help
@@ -198,3 +198,5 @@ A full run needs the sandbox site, the pinned Claude Code build, a Decision-1.1 
 9. Run the same command again. Decide commits the answered cards and freezes the spec.
 
 Approvals in the sandbox are simulated. The approve stage records `sandbox-operator (simulated Larkspur approver)`. It also comments on the pull request that the approval is simulated, not a review by a real person.
+
+[Commands](commands.md#shift) explains how to run the factory on a schedule. [Architecture in plain words](architecture.md#guards-for-runs-with-no-person) lists the guards for runs with no person.

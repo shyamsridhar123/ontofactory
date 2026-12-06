@@ -12,7 +12,7 @@ ontofactory index --repo ../larkspur-erp
 
 ## ontology
 
-`ontology build` builds the ontology from what the enabled adapters read, source, specs, receipts and the code graph, and saves `.ontofactory/ontology.json`. For the Larkspur sandbox the Frappe adapter reads DocType metadata and hooks. For a Django app, the Django adapter reads the models, signals, transitions, URL names and role maps under `code_paths`. This config turns it on for InvenTree, whose apps are in `src/backend/InvenTree`:
+`ontology build` builds the ontology from what the enabled [adapters](configuration.md#adapters) read, source, specs, receipts and the code graph, and saves `.ontofactory/ontology.json`. For the Larkspur sandbox the Frappe adapter reads DocType metadata and hooks. For a Django app, the Django adapter reads the models, signals, transitions, URL names and role maps under `code_paths`. This config turns it on for InvenTree, whose apps are in `src/backend/InvenTree`:
 
 ```toml
 [ontology]
@@ -26,7 +26,7 @@ role_maps = ["users.ruleset:get_ruleset_models"]
 
 `ontology migrate --in FILE --out FILE` writes a saved ontology of an older version as the current version 2. `Ontology.load` runs the same migration on each file it reads.
 
-`ontology export` writes the saved ontology, or the file `--in` names, as RDF. It writes to `--out`, or to standard output. Both get the same bytes: UTF-8 with LF line ends, whatever the console's code page. `--format` chooses the output:
+`ontology export` writes the saved ontology, or the file `--in` names, as [RDF](DESIGN.md#rdf-export). It writes to `--out`, or to standard output. Both get the same bytes: UTF-8 with LF line ends, whatever the console's code page. `--format` chooses the output:
 
 - `nt`, the default: the graph as N-Triples. The lines are sorted and there are no blank nodes, so one graph always gives the same bytes. `--check` reads the N-Triples back and compares the nodes and edges with the source. It exits 1 when a record differs.
 - `owl`: the schema as OWL, in Turtle. This format reads no ontology.
@@ -52,7 +52,7 @@ ontofactory ontology shacl --repo ../larkspur-erp
 - `docker-postgres:<container>/<db>?user=<role>` runs `psql` in the container through `docker exec`, in a read-only session.
 - `docker-mysql:<container>/<db>?user=<role>` runs `mariadb`, or else `mysql`, in the container the same way.
 
-A password comes from `ONTOFACTORY_DB_PASSWORD`. It reaches the container through docker's environment, never on a command line.
+A password comes from [`ONTOFACTORY_DB_PASSWORD`](configuration.md#environment-variables). It reaches the container through docker's environment, never on a command line.
 
 ```bash
 ontofactory catalog dump --repo ../shop --name shop --dsn sqlite:../shop/data/shop.sqlite
@@ -61,9 +61,9 @@ ontofactory catalog dump --repo ../shop --name sales --dsn "docker-postgres:shop
 
 ## infer
 
-`infer` works on the facts that NVIDIA Auto Ontology inferred from a database (docs/DESIGN.md, "Auto Ontology's inferred facts").
+`infer` works on the facts that NVIDIA Auto Ontology inferred from a database ([docs/DESIGN.md, "Auto Ontology's inferred facts"](DESIGN.md#auto-ontologys-inferred-facts)).
 
-- `infer normalize --name N` reads the files a harvest wrote under `.ontofactory/inferred/` with the catalog `N.json`. It writes `.ontofactory/inferred/autoontology.json`, one fact per line. The same files always give the same bytes.
+- `infer normalize --name N` reads [the files a harvest wrote](../tools/autoontology/README.md#what-a-harvest-writes) under `.ontofactory/inferred/` with the catalog `N.json`. It writes `.ontofactory/inferred/autoontology.json`, one fact per line. The same files always give the same bytes.
 - `infer certify KEY --by NAME [--note TEXT]` records that a person certified the fact KEY. A certified term, description, join or pii fact reaches the ontology.
 - `infer reject KEY --by NAME --reason TEXT` records that a person rejected it. The build lists a rejected fact in its drop report.
 
@@ -85,7 +85,7 @@ ontofactory brief --repo ../larkspur-erp "Sales orders with big discounts need a
 
 ## route
 
-`route` routes an issue text as the factory would, from the text alone. It prints the lane, the part of the lane policy that set it, the work type, each answer's probabilities and the reasons. `--json` prints the full decision. `--backend` overrides `[router] backend`.
+`route` routes an issue text as the factory would, from the text alone. It prints the lane, the part of the [lane policy](how-it-works.md#routing) that set it, the work type, each answer's probabilities and the reasons. `--json` prints the full decision. `--backend` overrides `[router] backend`.
 
 ```bash
 ontofactory route --repo ../larkspur-erp "Approval before big discounts go out on Sales Orders" --body "Above 10% needs a Sales Manager"
@@ -101,7 +101,7 @@ ontofactory plan LFS-1 --issue 1 --repo ../larkspur-erp
 
 ## run
 
-`run` starts or resumes an item. It stops when a stage waits for a person or fails, and its `next:` line says why.
+`run` starts or resumes an item. It stops when a [stage](how-it-works.md#stages) waits for a person or fails, and its `next:` line says why.
 
 - `--restart-from <stage>` runs a stage and every later stage again.
 - `--incident TITLE --body TEXT --suspects PR_URL` opens an incident issue and runs it.
@@ -118,8 +118,8 @@ ontofactory run LFS-1 --repo ../larkspur-erp
 
 `shift` is one scheduled pass of the factory. It moves one item on at most and writes one line to `~/.ontofactory/shift.log`. It starts nothing when one of these is true:
 
-- The kill switch, `~/.ontofactory/STOP`, exists. While it exists, `run` also starts no stage and no agent call.
-- `[intake] allow` or `[engine] day_cap_usd` is not set, or in the agent cell `[engine] usd_per_mtok` is not set.
+- The [kill switch](configuration.md#operator-files), `~/.ontofactory/STOP`, exists. While it exists, `run` also starts no stage and no agent call.
+- [`[intake] allow`](configuration.md) or `[engine] day_cap_usd` is not set, or in the [agent cell](architecture.md#guards-for-runs-with-no-person) `[engine] usd_per_mtok` is not set.
 - Another shift holds the lease, `~/.ontofactory/shift.lease`.
 - The agent calls of the UTC day cost `[engine] day_cap_usd` or more. In the agent cell, the cost is the model gateway's meter when that is more than Claude Code's estimates.
 
@@ -151,7 +151,7 @@ ontofactory receipt LFS-1 --repo ../larkspur-erp
 
 ## metrics
 
-`metrics` summarizes `factory-runs/lifecycle.json`: items by lane, abstentions, agent cost, change failure rate, escaped defects, and per item the stage results, receipt counts and lead time. `--router` adds the local router's scores on the held-out set.
+`metrics` summarizes [`factory-runs/lifecycle.json`](DESIGN.md#lifecyclejson): items by lane, abstentions, agent cost, change failure rate, escaped defects, and per item the stage results, receipt counts and lead time. `--router` adds the local router's scores on the held-out set.
 
 ```bash
 ontofactory metrics --router --repo ../larkspur-erp
@@ -159,7 +159,7 @@ ontofactory metrics --router --repo ../larkspur-erp
 
 ## replay
 
-`replay` recomputes an item's decision lines in the factory log and prints `<seq> match` or `<seq> MISMATCH <detail>` for each line. It reads only the log, git objects in the repository and the untracked `.ontofactory/upstream/` snapshot. It never calls GitHub or Decision-1.1, and it leaves the working tree as it found it. It answers only the lines that the ontofactory commit given as `--at` wrote, so run it from a checkout of that commit. It exits 0 only when every line matches.
+`replay` recomputes an item's decision lines in the [factory log](how-it-works.md#the-factory-log) and prints `<seq> match` or `<seq> MISMATCH <detail>` for each line. It reads only the log, git objects in the repository and the untracked `.ontofactory/upstream/` snapshot. It never calls GitHub or Decision-1.1, and it leaves the working tree as it found it. It answers only the lines that the ontofactory commit given as `--at` wrote, so run it from a checkout of that commit. It exits 0 only when every line matches.
 
 - `--lean` prints the lean factory's verdict for each line instead.
 - `--graph FILE` and `--ontology FILE` recompute with a saved code graph or ontology in place of the ones replay builds.

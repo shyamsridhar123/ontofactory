@@ -8,6 +8,7 @@ app_package = "larkspur"
 github = "shyamsridhar123/larkspur-erp"
 default_branch = "main"
 protected_paths = ["sandbox/", "tests/smoke/run.py", "tests/smoke/observe.py"]
+github_app = true
 
 [ontology]
 doctype_sources = ["larkspur", ".ontofactory/upstream/erpnext", ".ontofactory/upstream/frappe-core"]
@@ -19,6 +20,9 @@ graph_paths = ["larkspur"]
 command = "../ontofactory/.tools/claude/2.1.295/claude.exe"
 model = "claude-opus-5"
 max_turns = 60
+cell = true
+day_cap_usd = 20.0
+usd_per_mtok = [5, 6.25, 0.5, 25]
 
 [router]
 backend = "md1"
@@ -30,6 +34,9 @@ router-downgrade = "block"
 command = "bash sandbox/test-app.sh"
 trusted_command = "bash sandbox/test-app.sh --module {module} --test {name}"
 reset_command = "bash sandbox/test-app.sh --drop"
+
+[ci]
+command = "bash sandbox/test-app.sh"
 
 [deploy]
 command = "bash sandbox/deploy.sh"
@@ -43,6 +50,9 @@ command = "bash sandbox/smoke.sh"
 approver = "sandbox-operator (simulated Larkspur approver)"
 card_approvers = ["sandbox-operator"]
 
+[intake]
+allow = ["shyamsridhar123"]
+
 [tools]
 graphify = "../ontofactory/.tools/graphify/Scripts/graphify.exe"
 crosshair = "../ontofactory/.tools/verify/Scripts/crosshair.exe"
@@ -55,19 +65,19 @@ crosshair = "../ontofactory/.tools/verify/Scripts/crosshair.exe"
 | | `app_package` | empty | The app under change, such as `larkspur` |
 | | `default_branch` | `main` | The branch items start from and merge into |
 | | `protected_paths` | empty | Paths implement and fix may not change; a trailing `/` names a folder |
-| | `github_app` | `false` | The factory acts as its GitHub App: gh and git push use an installation token from the App's key in `~/.ontofactory/github-app/`. An SSH origin is refused |
+| | `github_app` | `false` | The factory acts as its [GitHub App](DESIGN.md#guards-for-runs-with-no-person): gh and git push use an installation token from the App's key in [`~/.ontofactory/github-app/`](#operator-files). An SSH origin is refused |
 | `[ontology]` | `adapters` | empty | The adapters to use, in order. When it is empty, each adapter whose own keys are set is used |
 | | `code_paths` | empty | Source folders the ontology build reads for handlers, controllers, custom fields and spec targets |
 | | `graph_paths` | empty | Source folders for the code graph |
 | | `money_fields` | empty | `"Entity.fieldname"` of fields R-MONEY treats as money besides fields of semtype money or percent |
 | | `framework_packages` | empty | Top-level packages that B1 and R-ACCESS count as the framework, besides the adapters' own |
 | | `access_calls` | empty | Dotted functions that check access; R-ACCESS flags a changed function that calls one |
-| | `inferred` | empty | Snapshots of Auto Ontology's facts that `infer normalize` writes; the build applies them with the decisions in `.ontofactory/inferred/decisions.jsonl` |
+| | `inferred` | empty | Snapshots of [Auto Ontology's facts](DESIGN.md#auto-ontologys-inferred-facts) that [`infer normalize`](commands.md#infer) writes; the build applies them with the decisions in `.ontofactory/inferred/decisions.jsonl` |
 | | `doctype_sources` | empty | Frappe adapter: folders with `*/doctype/<name>/<name>.json`, or single DocType files |
 | | `modules` | empty (all) | Frappe adapter: the Frappe modules to keep |
 | | `role_maps` | empty | Django adapter: `module:function` or `module:NAME` entries whose value is a dict literal of role to table names |
 | | `transition_decorators` | empty | Django adapter: dotted decorators that mark a state transition, besides `django_fsm.transition` |
-| | `catalogs` | empty | SQL adapter: catalog snapshots that `catalog dump` writes, such as `.ontofactory/catalog/shop.json` |
+| | `catalogs` | empty | SQL adapter: catalog snapshots that [`catalog dump`](commands.md#catalog) writes, such as `.ontofactory/catalog/shop.json` |
 | | `tables` | empty (all) | SQL adapter: globs over `<table>` or `<schema>.<table>`; only matching tables and views become entities |
 | `[router]` | `backend` | `auto` | `auto`, `md1`, `local` or `rule` |
 | | `act_threshold` | 0.70 | A choice question is decided at this top probability |
@@ -80,12 +90,12 @@ crosshair = "../ontofactory/.tools/verify/Scripts/crosshair.exe"
 | `[engine]` | `command` | `claude` | The pinned Claude Code binary |
 | | `model` | empty | The Foundry deployment; the engine needs it |
 | | `max_turns` | 60 | Turns per agent call |
-| | `cell` | `false` | Each agent call runs in the agent cell: a Linux container with no credential, on a copy of the checkout, on a network whose one route out is the model gateway. prove runs in the prove cell, a container with no network |
-| | `day_cap_usd` | 0 (no cap) | An agent call starts only while the agent calls of the UTC day cost less than this. The cost is Claude Code's estimates. In the agent cell, it is the model gateway's meter when that is more. A refused call makes its stage wait, and a later run resumes the stage. The shift needs it |
+| | `cell` | `false` | Each agent call runs in the [agent cell](DESIGN.md#where-agent-written-code-runs): a Linux container with no credential, on a copy of the checkout, on a network whose one route out is the model gateway. prove runs in the prove cell, a container with no network |
+| | `day_cap_usd` | 0 (no cap) | An agent call starts only while the agent calls of the UTC day cost less than this. The cost is Claude Code's estimates. In the agent cell, it is the model gateway's meter when that is more. A refused call makes its stage wait, and a later run resumes the stage. The [shift](commands.md#shift) needs it |
 | | `usd_per_mtok` | empty (no meter) | The agent cell: the deployment's prices in US dollars per million tokens of input, cache write, cache read and output, as four numbers such as `[5, 6.25, 0.5, 25]`. The model gateway meters each reply at these prices. Once the UTC day's metered cost reaches `day_cap_usd` plus 10 USD, one call's budget, the gateway refuses each model call. The shift needs it in the agent cell |
-| `[ci]` | `command` | empty (Actions) | The check cell. It runs on a clean checkout of the head that an item pushed, the App posts the result as the `factory-ci` check run, and the ci stage decides on it alone. It needs `[project] github_app`. The command gets only the system variables that the engine keeps, such as `PATH`, `TEMP` and the home folder, because its output is public |
+| `[ci]` | `command` | empty (Actions) | The [check cell](DESIGN.md#guards-for-runs-with-no-person). It runs on a clean checkout of the head that an item pushed, the App posts the result as the `factory-ci` check run, and the ci stage decides on it alone. It needs `[project] github_app`. The command gets only the system variables that the engine keeps, such as `PATH`, `TEMP` and the home folder, because its output is public |
 | `[deploy]` | `command` | empty (skipped) | The deploy command |
-| | `good_command` | empty | The release guard. After smoke passes, it marks the running release as the last good one |
+| | `good_command` | empty | The [release guard](DESIGN.md#guards-for-runs-with-no-person). After smoke passes, it marks the running release as the last good one |
 | | `rollback_command` | empty (no guard) | The release guard. After smoke fails, it deploys the last good release again, and smoke runs on it. The smoke stage still fails |
 | `[smoke]` | `command` | empty (skipped) | The smoke command |
 | `[approval]` | `approver` | empty (a person approves) | A simulated approver for a sandbox |
@@ -122,7 +132,7 @@ transition_decorators = ["generic.states.inventree_transition"]
 
 A Django model is an entity keyed `<app_label>.<Model>`, such as `order.SalesOrder`. Its table is `Meta.db_table`, else `<app_label>_<model>`. A field's semtype comes from its field class, followed through the project's own field classes: a djmoney `MoneyField` is money and adds a `<name>_currency` field, and a field that a transition names in `field=` is a status. Each name in a role map grants `canRead` and `canWrite` on the entity whose table, or `<app_label>_<model>` name, it is. A statement that changes the role map after the dict is built is skipped with a warning.
 
-The SQL adapter reads a database through a catalog snapshot, never through a connection. Run `ontofactory catalog dump` to write the snapshot, and commit it. This config reads the fictitious Cedar Ridge database of the tests, and applies the Auto Ontology facts that a harvest found in it:
+The SQL adapter reads a database through a catalog snapshot, never through a connection. Run `ontofactory catalog dump` to write the snapshot, and commit it. This config reads the fictitious Cedar Ridge database of the tests, and applies the Auto Ontology facts that [a harvest](../tools/autoontology/README.md) found in it:
 
 ```toml
 [ontology]
@@ -139,11 +149,11 @@ A table is an entity keyed by its name, such as `ORD_HDR`. A declared foreign ke
 
 | Rule | Default | In `block` mode |
 | --- | --- | --- |
-| `router-escalation` | block | A router lane above the keyword lane sets the lane |
+| `router-escalation` | block | A router lane above the [keyword lane](how-it-works.md#routing) sets the lane |
 | `strictest-path-abstention` | block | A router abstention above the keyword lane sets the lane |
 | `router-downgrade` | shadow | A router lane below the keyword lane sets the lane |
 | `brief-impact` | block | Agents get the ontology brief and the impact text; in `shadow` or `off` they get neither |
-| `B1`, `B2`, `B3`, `R-COPY`, `R-MONEY`, `R-ACCESS`, `R-GUARD` | shadow | A rule that fires fails verify, and the fix agent gets its findings until it stops firing or `max_fix_attempts` runs out. No head with a failing `ontofactory/check` status is pushed. |
+| `B1`, `B2`, `B3`, `R-COPY`, `R-MONEY`, `R-ACCESS`, `R-GUARD` | shadow | A [rule that fires](commands.md#check) fails verify, and the fix agent gets its findings until it stops firing or `max_fix_attempts` runs out. No head with a failing `ontofactory/check` status is pushed. |
 
 ## Environment variables
 
@@ -164,10 +174,10 @@ The operator's files are in `~/.ontofactory/`, outside every repository. Do not 
 
 | File | What it holds |
 | --- | --- |
-| `operator.env` | `NAME=value` lines for the variables above. A process that did not start from the operator's shell, such as a scheduled shift, gets its variables from this file. A variable that the environment sets wins |
+| `operator.env` | `NAME=value` lines for the variables above. A process that did not start from the operator's shell, such as a [scheduled shift](commands.md#shift), gets its variables from this file. A variable that the environment sets wins |
 | `STOP` | The kill switch. While it exists, the shift starts nothing, a run starts no stage, and no agent call starts. A stage whose agent call it refused waits, and the next run after you remove `STOP` resumes that stage. A smoke stage that already runs still rolls back |
 | `github-app/` | The App's `app.json` and its private key, which `tools/github_app.py` saves |
-| `cell/` | The model gateway's log, `log/gateway.jsonl`, and its token while an agent call runs. Each line of the log holds the token counts and the cost of one reply. The day cap reads the log, so do not edit or delete it |
+| `cell/` | The [model gateway](DESIGN.md#guards-for-runs-with-no-person)'s log, `log/gateway.jsonl`, and its token while an agent call runs. Each line of the log holds the token counts and the cost of one reply. The day cap reads the log, so do not edit or delete it |
 | `shift.log`, `shift.lease` | One line for each shift pass, and the lock that lets one shift run at a time |
 
 ## Commits and commands
