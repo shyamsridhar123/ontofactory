@@ -89,6 +89,7 @@ def link(target: Path, at: Path) -> None:
         os.symlink(target, at, target_is_directory=True)
 
 
+@pytest.mark.skipif(os.name != "nt", reason="PATHEXT and the current-folder lookup are Windows only")
 def test_a_configured_program_comes_from_path_and_never_from_the_current_folder(tmp_path, monkeypatch):
     """Windows looks in the current folder before PATH (NeedCurrentDirectoryForExePath), and the factory may run in a
     folder an agent wrote, so a planted tool.bat there must not stand in for the tool on PATH."""
