@@ -44,7 +44,7 @@
 
 ## Lights out
 
-`ontofactory shift` is one pass of the factory. `tools/shift_task.py` registers it with Task Scheduler to run every 30 minutes, and each pass moves at most one item on. A shift starts nothing until [`[intake] allow`](docs/configuration.md) and `[engine] day_cap_usd` are set. In the test lane, with `[approval] approver` set, no stage waits for a person. The larkspur-erp sandbox sets a simulated approver. A proof-lane item waits for a person at decide, and an agent or a check rule can move a test-lane item to the proof lane. A failed stage waits for a person.
+`ontofactory shift` is one pass of the factory. `tools/shift_task.py` registers it with Task Scheduler to run every 30 minutes, and each pass moves at most one item on. A shift starts nothing until [`[intake] allow`](docs/configuration.md) and `[engine] day_cap_usd` are set, plus `usd_per_mtok` in the agent cell. In the test lane, with `[approval] approver` set, no stage waits for a person. The larkspur-erp sandbox sets a simulated approver. A proof-lane item waits for a person at decide, and an agent or a check rule can move a test-lane item to the proof lane. A failed stage waits for a person.
 
 | Guard | Setting | What it does |
 | --- | --- | --- |
@@ -53,7 +53,7 @@
 | Model gateway | `[engine] cell` | Gives the agent cell its one way out, and passes model calls to the allowed deployments only. With `usd_per_mtok` set, it meters each reply and refuses calls at the day cap plus 10 USD |
 | Prove cell | `[engine] cell` | Runs `ontofactory prove` with no network and no credential |
 | GitHub App | `[project] github_app`, `[ci] command` | Posts the `factory-ci` check run. larkspur-erp's ruleset requires that check from the App |
-| Release guard | `[deploy] rollback_command` | Brings back the last good release when smoke fails |
+| Release guard | `[smoke] command`, `[deploy] good_command` and `rollback_command` | Brings back the last good release when smoke fails |
 | [STOP](docs/configuration.md#operator-files) and day cap | `~/.ontofactory/STOP`, `[engine] day_cap_usd` | STOP stops a shift, a stage or an agent call before it starts. The day cap refuses agent calls once the UTC day's calls cost that much |
 
 Three gaps are open: the larkspur-erp test and smoke containers can reach services on the host's loopback, agent code in the prove cell can still change the clause verdicts that the cell reports, and a rollback does not undo a migration that the failed release ran. [Architecture](docs/architecture.md#guards-for-runs-with-no-person) explains each guard.
@@ -81,7 +81,7 @@ The proof lane follows Proof-Driven Development as GitHub Next and Microsoft Res
 
 ### A log you can replay
 
-Each stage attempt, route decision, agent call, human action, push and CI round adds a line to `factory-runs/attempts.jsonl`, and each line holds the sha256 of the line before it. `ontofactory replay` recomputes the decision lines from the log and the checkout, with no call to GitHub or Decision-1.1, and prints `match` or `MISMATCH` for each line.
+Each stage attempt, route decision, agent call, human action, push and CI round adds a line to `factory-runs/attempts.jsonl`, and each line holds the sha256 of the line before it. `ontofactory replay` recomputes the decision lines from the log and local files, with no call to GitHub or Decision-1.1, and prints `match` or `MISMATCH` for each line.
 
 ## The ontology
 
@@ -117,7 +117,7 @@ Every command takes `--repo`, the target repository (default: the current folder
 Command | What it does
 --- | ---
 `index` | Builds the code graph
-`ontology build` | Builds the ontology; `ontology stats` and `ontology validate` read the saved file; `ontology migrate` writes a saved version 1 ontology as version 2; `ontology export` writes it as RDF; `ontology shacl` checks it with SHACL
+`ontology build` | Builds the ontology; `ontology stats` and `ontology validate` read the saved file; `ontology migrate` writes a saved version 1 ontology as version 2; `ontology export` writes it as RDF; `ontology shacl` checks it with SHACL, with the `semantica` extra
 `catalog dump` | Writes a database's catalog snapshot, which the SQL adapter reads
 `infer normalize` | Writes the snapshot of an [Auto Ontology harvest](tools/autoontology/README.md); `infer certify` and `infer reject` record a person's decision on one fact
 `brief` | Prints the ontology brief that an agent gets for a text
