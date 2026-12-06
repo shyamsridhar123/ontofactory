@@ -51,7 +51,7 @@ These guards let the factory run on a schedule. [DESIGN.md](DESIGN.md#guards-for
 | --- | --- |
 | Intake filter | An issue from a stranger that reaches the agents. The repositories are public, so anyone can open an issue. |
 | [Agent cell](DESIGN.md#where-agent-written-code-runs) | An agent call that reaches the operator's files, keys or the internet. Each call runs in a Linux container on a copy of the checkout, with no `.git` and no credential. |
-| Model gateway | Calls to anything except the allowed model deployments. The gateway is the agent cell's only route out. It meters each reply, and it refuses calls at the day cap plus 10 USD. |
+| Model gateway | Calls to anything except the allowed model deployments. The gateway is the agent cell's only route out. With [`[engine] usd_per_mtok`](configuration.md) set, it meters each reply, and it refuses calls at the day cap plus 10 USD. |
 | Prove cell | Agent-written spec code that runs on the host during prove. The prove cell has no network and no credential. |
 | Check cell, GitHub App and ruleset | A merge without the factory's own test result. Only a GitHub App can post a check run, and the default branch requires `factory-ci` from the factory's App. |
 | [Shift](commands.md#shift), STOP and day cap | A run that nobody can stop. Task Scheduler starts one pass every 30 minutes. The [STOP file](configuration.md#operator-files) stops a run before its next stage and refuses each agent call. The day cap refuses agent calls once the UTC day's calls cost [`[engine] day_cap_usd`](configuration.md). |
@@ -80,7 +80,7 @@ These guards let the factory run on a schedule. [DESIGN.md](DESIGN.md#guards-for
 
 ## Status and limits on 2026-12-06
 
-- ontofactory is at version 0.2.0. The current build has run no item yet.
+- ontofactory is at version 0.2.0. Earlier builds took three items in the larkspur-erp sandbox through to smoke. No item has run since the shift and its guards were added.
 - Approvals in the larkspur-erp sandbox are simulated.
 - The larkspur-erp test and smoke containers can reach services on the host's loopback.
 - Agent code in the [prove cell](DESIGN.md#where-agent-written-code-runs) can still change the clause verdicts that the cell reports.

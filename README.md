@@ -10,7 +10,7 @@
 <h3 align="center">Lights out. Keep the receipts.</h3>
 
 <p align="center">
-  A software factory for enterprise apps, built for the night shift. Label a GitHub issue <code>factory:go</code>, and a scheduled shift takes it from intake to a merged pull request, then deploys and smoke-tests it. The router picks a lane from the issue text: tests for an ordinary change, an executable spec for finance and policy logic, or a human decision first. Test-lane work can go the whole way with nobody at the console.
+  A software factory for enterprise apps, built for the night shift. Label a GitHub issue <code>factory:go</code>, and a scheduled shift can take it from intake to a merged pull request, then deploy and smoke-test it. The router picks a lane from the issue text: tests for an ordinary change, an executable spec for finance and policy logic, or a human decision first. Test-lane work can go the whole way with nobody at the console.
 </p>
 
 <p align="center">
@@ -44,19 +44,19 @@
 
 ## Lights out
 
-`ontofactory shift` is one pass of the factory. `tools/shift_task.py` registers it with Task Scheduler to run every 30 minutes, and each pass moves at most one item on. In the test lane, with [`[approval] approver`](docs/configuration.md) set, no stage waits for a person. The larkspur-erp sandbox sets a simulated approver. A proof-lane item still waits for a person at decide, and a failed stage waits for a person.
+`ontofactory shift` is one pass of the factory. `tools/shift_task.py` registers it with Task Scheduler to run every 30 minutes, and each pass moves at most one item on. A shift starts nothing until [`[intake] allow`](docs/configuration.md) and `[engine] day_cap_usd` are set. In the test lane, with `[approval] approver` set, no stage waits for a person. The larkspur-erp sandbox sets a simulated approver. A proof-lane item waits for a person at decide, and an agent or a check rule can move a test-lane item to the proof lane. A failed stage waits for a person.
 
-| Guard | What it does |
-| --- | --- |
-| Intake filter | Takes an issue only when a login in [`[intake] allow`](docs/configuration.md) opened it and added the `factory:go` label |
-| [Agent cell](docs/DESIGN.md#where-agent-written-code-runs) | Runs each agent call in a container with no credential, on a copy of the checkout without `.git` |
-| Model gateway | Is the agent cell's one way out. It passes model calls only, meters each reply, and refuses calls at the day cap plus 10 USD |
-| Prove cell | Runs `ontofactory prove` with no network and no credential |
-| GitHub App | Posts the `factory-ci` check run. larkspur-erp's ruleset requires that check from the App |
-| Release guard | Brings back the last good release when smoke fails |
-| [STOP](docs/configuration.md#operator-files) and day cap | STOP stops a shift, a stage or an agent call before it starts. The day cap refuses agent calls once the UTC day's calls cost `[engine] day_cap_usd` |
+| Guard | Setting | What it does |
+| --- | --- | --- |
+| Intake filter | `[intake] allow` | Takes an issue only when an allowed login opened it and added the `factory:go` label |
+| [Agent cell](docs/DESIGN.md#where-agent-written-code-runs) | `[engine] cell` | Runs each agent call in a container with no credential, on a copy of the checkout without `.git` |
+| Model gateway | `[engine] cell` | Gives the agent cell its one way out, and passes model calls to the allowed deployments only. With `usd_per_mtok` set, it meters each reply and refuses calls at the day cap plus 10 USD |
+| Prove cell | `[engine] cell` | Runs `ontofactory prove` with no network and no credential |
+| GitHub App | `[project] github_app`, `[ci] command` | Posts the `factory-ci` check run. larkspur-erp's ruleset requires that check from the App |
+| Release guard | `[deploy] rollback_command` | Brings back the last good release when smoke fails |
+| [STOP](docs/configuration.md#operator-files) and day cap | `~/.ontofactory/STOP`, `[engine] day_cap_usd` | STOP stops a shift, a stage or an agent call before it starts. The day cap refuses agent calls once the UTC day's calls cost that much |
 
-Two gaps are open: the larkspur-erp test and smoke containers can reach services on the host's loopback, and agent code in the prove cell can still change the clause verdicts that the cell reports. [Architecture](docs/architecture.md#guards-for-runs-with-no-person) explains each guard.
+Three gaps are open: the larkspur-erp test and smoke containers can reach services on the host's loopback, agent code in the prove cell can still change the clause verdicts that the cell reports, and a rollback does not undo a migration that the failed release ran. [Architecture](docs/architecture.md#guards-for-runs-with-no-person) explains each guard.
 
 ## How it works
 
@@ -67,7 +67,7 @@ Two gaps are open: the larkspur-erp test and smoke containers can reach services
   </picture>
 </p>
 
-Each issue moves through twelve stages. Route picks the lane, and a human-lane item stops there. In the proof lane, decide waits until a person answers every decision card. Verify runs the tests, the proof and the seven check rules, and sends failures to a fix agent. A stage that waits for a person, or fails, stops the run, and the next run starts again at that stage. [How it works](docs/how-it-works.md) covers each stage, the lanes and what verify checks.
+Each issue moves through twelve stages. Route picks the lane, and a human-lane item stops there. In the proof lane, decide waits until a person answers every decision card. Verify runs the tests, and in the proof lane the proof, and sends failures to a fix agent. The check rules only log what they find, unless `[rules]` sets a rule to `block`. A stage that waits for a person, or fails, stops the run, and the next run starts again at that stage. [How it works](docs/how-it-works.md) covers each stage, the lanes and what verify checks.
 
 ## What makes it different
 
@@ -81,11 +81,11 @@ The proof lane follows Proof-Driven Development as GitHub Next and Microsoft Res
 
 ### A log you can replay
 
-Each stage attempt, route decision, agent call, human action, push and CI round adds a line to `factory-runs/attempts.jsonl`, and each line holds the sha256 of the line before it. `ontofactory replay` recomputes the decision lines from the log and git objects alone, and prints `match` or `MISMATCH` for each line.
+Each stage attempt, route decision, agent call, human action, push and CI round adds a line to `factory-runs/attempts.jsonl`, and each line holds the sha256 of the line before it. `ontofactory replay` recomputes the decision lines from the log and the checkout, with no call to GitHub or Decision-1.1, and prints `match` or `MISMATCH` for each line.
 
 ## The ontology
 
-ontofactory builds two maps of an app: an AST code graph, and an ontology of its entities, fields, roles, lifecycle events, requirements and contracts. Every agent gets a brief from the ontology, and the seven check rules read both maps and the diff. Adapters for Frappe, Django and SQL read the app's declarations from files, and never run its code. A term that NVIDIA Auto Ontology proposes goes in only after a person certifies it. `ontology export` writes the ontology as RDF, with an OWL schema and SHACL shapes. [Configuration](docs/configuration.md#adapters) covers the adapters, and [DESIGN.md](docs/DESIGN.md#ontology) the schema.
+ontofactory builds two maps of an app: an AST code graph, and an ontology of its entities, fields, roles, lifecycle events, requirements and contracts. Every agent gets a brief from the ontology, and the seven check rules read both maps and the diff. Adapters for Frappe, Django and SQL read the app's declarations from files, and never run its code. A term that NVIDIA Auto Ontology proposes goes in only after a person certifies it. `ontology export` writes the ontology, its OWL schema or its SHACL shapes as RDF. [Configuration](docs/configuration.md#adapters) covers the adapters, and [DESIGN.md](docs/DESIGN.md#ontology) the schema.
 
 ## Quickstart
 
@@ -117,9 +117,9 @@ Every command takes `--repo`, the target repository (default: the current folder
 Command | What it does
 --- | ---
 `index` | Builds the code graph
-`ontology build` | Builds the ontology; `stats`, `validate`, `migrate`, `export` (RDF) and `shacl` work on the saved file
+`ontology build` | Builds the ontology; `ontology stats` and `ontology validate` read the saved file; `ontology migrate` writes a saved version 1 ontology as version 2; `ontology export` writes it as RDF; `ontology shacl` checks it with SHACL
 `catalog dump` | Writes a database's catalog snapshot, which the SQL adapter reads
-`infer normalize` | Saves an [Auto Ontology harvest](tools/autoontology/README.md); `infer certify` and `infer reject` record a person's decision on one fact
+`infer normalize` | Writes the snapshot of an [Auto Ontology harvest](tools/autoontology/README.md); `infer certify` and `infer reject` record a person's decision on one fact
 `brief` | Prints the ontology brief that an agent gets for a text
 `route` | Routes an issue text as the factory would
 `plan` | Runs intake, route and plan for an item
@@ -133,7 +133,7 @@ Command | What it does
 
 ## Status
 
-ontofactory is at version 0.2.0, and its test suite passes in CI. Its test bed is [larkspur-erp](https://github.com/shyamsridhar123/larkspur-erp), an ERPNext v16.61.0 sandbox for Larkspur Field Supply Co., a fictitious firm, where approvals are simulated. The current build has run no item yet, on a shift or by hand.
+ontofactory is at version 0.2.0, and its test suite passes in CI. Its test bed is [larkspur-erp](https://github.com/shyamsridhar123/larkspur-erp), an ERPNext v16.61.0 sandbox for Larkspur Field Supply Co., a fictitious firm, where approvals are simulated. Earlier builds took three items there through to smoke. No item has run since the shift and its guards were added.
 
 ## Docs
 
@@ -143,7 +143,7 @@ ontofactory is at version 0.2.0, and its test suite passes in CI. Its test bed i
 | [Architecture in plain words](docs/architecture.md) | See the whole system on one page: a sketch, the stages, the parts, the guards for runs with no person, and where each part runs |
 | [How it works](docs/how-it-works.md) | Follow an issue through the stages, the routing policy, the lanes, verify, the factory log and the engine |
 | [Configuration](docs/configuration.md) | Set up `.ontofactory/config.toml`, the adapters, the rule modes, the environment variables and the operator files, such as STOP |
-| [Commands](docs/commands.md) | Look up each command's options, with an example, from `index` to `shift` |
+| [Commands](docs/commands.md) | Look up each command's options, with an example, including the scheduled `shift` |
 | [Auto Ontology harvest](tools/autoontology/README.md) | Run NVIDIA Auto Ontology on a database, then review what it found |
 | [Design](docs/DESIGN.md) | Change ontofactory itself: package layout, ontology schema, router, PDD engine, agent cell, guards, factory log and replay |
 

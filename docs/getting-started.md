@@ -199,4 +199,4 @@ A full run needs the sandbox site, the pinned Claude Code build, a Decision-1.1 
 
 Approvals in the sandbox are simulated. The approve stage records `sandbox-operator (simulated Larkspur approver)`. It also comments on the pull request that the approval is simulated, not a review by a real person.
 
-[Commands](commands.md#shift) explains how to run the factory on a schedule. [Architecture in plain words](architecture.md#guards-for-runs-with-no-person) lists the guards for runs with no person.
+[Commands](commands.md#shift) describes one scheduled pass and the script that registers it. [Architecture in plain words](architecture.md#guards-for-runs-with-no-person) lists the guards for runs with no person.

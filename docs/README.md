@@ -8,7 +8,7 @@ Start with [Getting started](getting-started.md). The other pages are references
 | [Architecture in plain words](architecture.md) | See the whole system on one page: a sketch, the stages, the parts, the guards for runs with no person, and where each part runs |
 | [How it works](how-it-works.md) | Follow an issue through the stages, the routing policy, the lanes, verify, the factory log and the engine |
 | [Configuration](configuration.md) | Set up `.ontofactory/config.toml`, the adapters, the rule modes, the environment variables and the operator files, such as STOP |
-| [Commands](commands.md) | Look up each command's options, with an example, from `index` to `shift` |
+| [Commands](commands.md) | Look up each command's options, with an example, including the scheduled `shift` |
 | [Auto Ontology harvest](../tools/autoontology/README.md) | Run NVIDIA Auto Ontology on a database, then review what it found |
 | [Design](DESIGN.md) | Change ontofactory itself: package layout, ontology schema, router, PDD engine, agent cell, guards, factory log and replay |
 
