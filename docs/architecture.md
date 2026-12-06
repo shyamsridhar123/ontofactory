@@ -17,14 +17,14 @@ The sketch column gives the number of the step in the sketch.
 
 | Stage | What happens | Sketch |
 | --- | --- | --- |
-| intake | Takes the issue only when it has the `factory:go` label, and an allowed login opened it and added the label. | 1, 2 |
+| intake | With `[intake] allow` set, as in larkspur-erp, takes the issue only when it has the `factory:go` label, and an allowed login opened it and added the label. | 1, 2 |
 | route | Picks a lane from the issue text alone, never from the code. Microsoft Decision-1.1 answers, and a keyword rule sets the minimum lane. | 3 |
 | plan | Agents write the requirements and a build plan. In the proof lane, they also write decision cards, an executable spec and frozen checks. | 4 |
 | decide | In the proof lane only, waits until a person answers every decision card. Then it freezes the spec. | 4 |
 | implement | An agent writes the code on the branch `factory/<item-id>`. | 5 |
 | verify | Runs the tests, the proof and the seven check rules. A fix agent gets up to three tries by default. A branch that weakens the tests stops for a person. | 6 |
 | pr | Opens a pull request. The pull request body holds the receipt. | 7 |
-| ci | With `[ci] command` set, as in larkspur-erp, runs that command on a clean checkout. The factory's GitHub App posts the result as the `factory-ci` check run. | 8 |
+| ci | With [`[ci] command`](configuration.md) set, as in larkspur-erp, runs that command on a clean checkout. The factory's GitHub App posts the result as the `factory-ci` check run. | 8 |
 | approve | Records the approver. In larkspur-erp the approver is simulated, and every artifact says so. | 9 |
 | merge | Squash-merges the pull request at the verified head. | 9 |
 | deploy | Runs the deploy command, `bash sandbox/deploy.sh` in larkspur-erp. | 10 |
@@ -50,11 +50,11 @@ These guards let the factory run on a schedule. [DESIGN.md](DESIGN.md#guards-for
 | Guard | What it prevents |
 | --- | --- |
 | Intake filter | An issue from a stranger that reaches the agents. The repositories are public, so anyone can open an issue. |
-| Agent cell | An agent call that reaches the operator's files, keys or the internet. Each call runs in a Linux container on a copy of the checkout, with no `.git` and no credential. |
-| Model gateway | Calls to anything except the allowed model deployments. The gateway is the agent cell's only route out. It meters each reply, and it refuses calls at the day cap plus 10 USD. |
+| [Agent cell](DESIGN.md#where-agent-written-code-runs) | An agent call that reaches the operator's files, keys or the internet. Each call runs in a Linux container on a copy of the checkout, with no `.git` and no credential. |
+| Model gateway | Calls to anything except the allowed model deployments. The gateway is the agent cell's only route out. With [`[engine] usd_per_mtok`](configuration.md) set, it meters each reply, and it refuses calls at the day cap plus 10 USD. |
 | Prove cell | Agent-written spec code that runs on the host during prove. The prove cell has no network and no credential. |
 | Check cell, GitHub App and ruleset | A merge without the factory's own test result. Only a GitHub App can post a check run, and the default branch requires `factory-ci` from the factory's App. |
-| Shift, STOP and day cap | A run that nobody can stop. Task Scheduler starts one pass every 30 minutes. The STOP file stops a run before its next stage and refuses each agent call. The day cap refuses agent calls once the UTC day's calls cost `[engine] day_cap_usd`. |
+| [Shift](commands.md#shift), STOP and day cap | A run that nobody can stop. Task Scheduler starts one pass every 30 minutes. The [STOP file](configuration.md#operator-files) stops a run before its next stage and refuses each agent call. The day cap refuses agent calls once the UTC day's calls cost [`[engine] day_cap_usd`](configuration.md). |
 | Release guard | A broken release that stays up. When smoke fails, the last good release goes back, and smoke runs on it. |
 
 ## larkspur-erp
@@ -80,10 +80,10 @@ These guards let the factory run on a schedule. [DESIGN.md](DESIGN.md#guards-for
 
 ## Status and limits on 2026-12-06
 
-- ontofactory is at version 0.2.0. The current build has run no item yet.
+- ontofactory is at version 0.2.0. Earlier builds took three items in the larkspur-erp sandbox through to smoke. No item has run since the shift and its guards were added.
 - Approvals in the larkspur-erp sandbox are simulated.
 - The larkspur-erp test and smoke containers can reach services on the host's loopback.
-- Agent code in the prove cell can still change the clause verdicts that the cell reports.
+- Agent code in the [prove cell](DESIGN.md#where-agent-written-code-runs) can still change the clause verdicts that the cell reports.
 - A rollback does not undo a migration that the failed release ran.
 - A requirement is proved only when its domains are finite and have at most 2,000,000 inputs.
 

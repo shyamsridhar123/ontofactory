@@ -1,6 +1,6 @@
 # Auto Ontology harvest
 
-These tools run NVIDIA Auto Ontology on a database and write what it found under `.ontofactory/inferred/`. A person then reviews the facts with `ontofactory infer certify` and `infer reject`. The design is in SPEC.md section 3.3. The ontology build never runs these tools and never calls a model. It reads only the files that a harvest writes.
+These tools run NVIDIA Auto Ontology on a database and write what it found under `.ontofactory/inferred/`. A person then reviews [the facts](../../docs/DESIGN.md#auto-ontologys-inferred-facts) with [`ontofactory infer certify`](../../docs/commands.md#infer) and `infer reject`. The ontology build never runs these tools and never calls a model. It reads only the files that a harvest writes.
 
 | File | What it is |
 | --- | --- |
@@ -23,7 +23,7 @@ These tools run NVIDIA Auto Ontology on a database and write what it found under
 
 You need Docker Desktop, the Azure CLI signed in to the resource's tenant, git, uv, and a clone of github.com/NVIDIA/auto-ontology that has commit d5217e0.
 
-1. Write the catalog of the database:
+1. Write the [catalog](../../docs/commands.md#catalog) of the database:
 
    ```
    ontofactory catalog dump --repo R --name N --dsn sqlite:PATH
@@ -38,7 +38,7 @@ You need Docker Desktop, the Azure CLI signed in to the resource's tenant, git, 
    `--data` states what the database holds: `fictitious` or `masked`. `--resource` is the name of the Azure AI resource with the two deployments. `--budget-usd` sets the spend at which the gateway refuses further calls. The default is 0.80.
 
 3. Read the summary line. It gives the calls, the tokens and the estimated cost at list prices.
-4. Review the facts with `ontofactory infer certify KEY --by NAME` and `ontofactory infer reject KEY --by NAME --reason TEXT`.
+4. Review the facts with [`ontofactory infer certify KEY --by NAME`](../../docs/commands.md#infer) and `ontofactory infer reject KEY --by NAME --reason TEXT`.
 5. Commit the catalog, the four files under `.ontofactory/inferred/` and `decisions.jsonl`.
 
 ## What a harvest writes
@@ -48,7 +48,7 @@ You need Docker Desktop, the Azure CLI signed in to the resource's tenant, git, 
 | `autoontology.export.json` | Auto Ontology's model document as JSON, without sample values. A top-level `pii` object holds each column's PII decision and the counts of the tagging pass. |
 | `autoontology.evidence.json` | The provenance of the harvest, and the measurements of each join Auto Ontology proposed: containment, joined rows, distinct counts and the sha256 of each side's distinct values. |
 | `autoontology.gateway.jsonl` | The gateway's log, one line per request. |
-| `autoontology.json` | The snapshot that `ontofactory infer normalize` writes from the three files above and the catalog. |
+| `autoontology.json` | The [snapshot](../../docs/DESIGN.md#auto-ontologys-inferred-facts) that [`ontofactory infer normalize`](../../docs/commands.md#infer) writes from the three files above and the catalog. |
 
 `harvest.py` measures each join with read-only SELECTs on the database. Auto Ontology's export keeps no evidence for its joins.
 

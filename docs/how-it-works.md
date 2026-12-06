@@ -20,7 +20,7 @@ This page follows a GitHub issue through ontofactory: the stages, how route pick
 | implement | An agent writes the code on branch `factory/<item-id>`. | test, proof |
 | verify | Runs the tests, the proof and the checks. A fix agent works on the failures until verify passes or `[pdd] max_fix_attempts` runs out. A weakened test suite or frozen check stops for a person. | test, proof |
 | pr | Opens a pull request whose body carries the receipt. | test, proof |
-| ci | Waits for the GitHub Actions checks on the pushed head. With `[ci] command` set, it runs that command on a clean checkout of the head instead, and the App posts the result as the `factory-ci` check run. | test, proof |
+| ci | Waits for the GitHub Actions checks on the pushed head. With `[ci] command` set, it runs that command on a clean checkout of the head instead, and the [App](DESIGN.md#guards-for-runs-with-no-person) posts the result as the `factory-ci` check run. | test, proof |
 | approve | Records the configured approver, or waits for a person. | test, proof |
 | merge | Squash-merges the pull request at the verified head. | test, proof |
 | deploy | Runs `[deploy] command` on the default branch. | test, proof |
@@ -59,6 +59,13 @@ The router ignores `lane:` and `type:` labels on the issue, because route posts 
 The code graph and the ontology are not part of routing. They feed the ontology brief and the impact list that agents get, and the `ontofactory check` rules that end verify.
 
 ## Proof lane and test lane
+
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/lanes-dark.svg">
+    <img src="assets/lanes-light.svg" alt="The three lanes. Test: a short plan and tests. Proof: decision cards, a spec and a proof. Human: a person decides first." width="100%">
+  </picture>
+</p>
 
 The proof lane follows Proof-Driven Development (PDD) as GitHub Next and Microsoft Research describe it for PDD Kit:
 
@@ -130,7 +137,7 @@ The engine refuses to start when:
 - managed settings would apply;
 - az's default account is in another tenant than `ONTOFACTORY_ENGINE_TENANT`.
 
-Three events stop the run: a call without an accounting record, a call whose events hold a credential shape, and a change to `.git/config` or `.git/hooks/`. In the agent cell, a change to any other file under `.git` also stops the run, because the cell mounts `.git` read-only. Nothing such a call changed is committed.
+Three events stop the run: a call without an accounting record, a call whose events hold a credential shape, and a change to `.git/config` or `.git/hooks/`. In the [agent cell](DESIGN.md#where-agent-written-code-runs), a change to any other file under `.git` also stops the run. The cell works on a copy that has no `.git`, so such a change did not come through the cell. Nothing such a call changed is committed.
 
 The runner fences paths too. The planning agents may change only `specs/<item-id>/`. Implement and fix may change nothing under `specs/` (except to append a card to their own item's `decision-cards.md`), `.ontofactory/`, `.claude/`, `.github/`, `.gitattributes`, `.gitmodules`, `factory-runs/` or `[project] protected_paths`. A stage that changes anything else fails, and the runner restores those paths. Only a person answers a card: the runner empties any answer or approver an agent writes on a new card. The runner's own git never runs repository hooks. `gh` makes every GitHub API call: issues, labels, comments, pull requests, checks, merges and commit statuses. git pushes and pulls.
 
@@ -139,7 +146,7 @@ The runner fences paths too. The planning agents may change only `specs/<item-id
 - Python verification is exhaustive or checked. A requirement is proved only when its domains are finite and their product is at most 2,000,000 inputs. Anything larger is checked at best. Verus proves Rust crates only, so no Python spec gets a Verus proof.
 - The verifier imports the target into its own process, so every label assumes that the code under test does not tamper with the verifier. The proof runs in a separate `python -I` process whose working folder is outside the repository. In the prove cell, the host's own results of the trusted tests replace what the cell reports about them. The clause verdicts and the receipt counts are still what the cell's process printed.
 - A trusted-boundary test counts as trusted only when its run reports at least one test, every test passed, and the command exited 0. A skip, an xfail or an empty collection is not a pass. A custom command whose output has no pytest or unittest summary is judged by its exit code alone.
-- Without `[engine] cell`, agents run as the operator's user. Issue text reaches them only as quoted data. A test is still code, so an implement or fix agent that follows an injected instruction can run code on the host. With `[engine] cell` on, agent calls and prove run in containers, but the repository's own commands decide where the tests, the ci stage, deploy and smoke run. A test command that runs pytest on the host, or no test command, still runs agent-written code as the operator (`DESIGN.md`, "Where agent-written code runs").
+- Without `[engine] cell`, agents run as the operator's user. Issue text reaches them only as quoted data. A test is still code, so an implement or fix agent that follows an injected instruction can run code on the host. With `[engine] cell` on, agent calls and prove run in containers, but the repository's own commands decide where the tests, the ci stage, deploy and smoke run. A test command that runs pytest on the host, or no test command, still runs agent-written code as the operator ([DESIGN.md, "Where agent-written code runs"](DESIGN.md#where-agent-written-code-runs)).
 - The path guard sees what git sees, and ignored files only under `[project] protected_paths`. With `[engine] cell` on, an agent call cannot plant or change an ignored file anywhere, because the cell's copy holds none and new ones are dropped. It cannot change a `.gitignore` either.
 - `[rules]` has a soft block mode only: a block rule stops the push. A hard mode, where merge also waits for a person, is not built.
 - Approvals in the Larkspur sandbox are simulated. The approve stage records `sandbox-operator (simulated Larkspur approver)` and comments on the pull request that the approval is simulated, not a review by a real person. The receipt says that approvals in the sandbox are simulated.
