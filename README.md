@@ -42,6 +42,9 @@
   <a href="docs/commands.md">Commands</a>
 </p>
 
+> [!WARNING]
+> ontofactory is experimental and is not ready for production use. Its commands, files and settings can change in any version. With `[approval] approver` set, a shift can merge and deploy test-lane work with no person present, and [three gaps](#lights-out) in its guards are still open. Run it only against a sandbox, such as [larkspur-erp](https://github.com/shyamsridhar123/larkspur-erp). It comes with no warranty, as the [MIT License](LICENSE) says.
+
 ## Lights out
 
 `ontofactory shift` is one pass of the factory. `tools/shift_task.py` registers it with Task Scheduler to run every 30 minutes, and each pass moves at most one item on. A shift starts nothing until [`[intake] allow`](docs/configuration.md) and `[engine] day_cap_usd` are set, plus `usd_per_mtok` in the agent cell. In the test lane, with `[approval] approver` set, no stage waits for a person. The larkspur-erp sandbox sets a simulated approver. A proof-lane item waits for a person at decide, and an agent or a check rule can move a test-lane item to the proof lane. A failed stage waits for a person.
@@ -133,7 +136,7 @@ Command | What it does
 
 ## Status
 
-ontofactory is at version 0.2.0, and its test suite passes in CI. Its test bed is [larkspur-erp](https://github.com/shyamsridhar123/larkspur-erp), an ERPNext v16.61.0 sandbox for Larkspur Field Supply Co., a fictitious firm, where approvals are simulated. Earlier builds took three items there through to smoke. No item has run since the shift and its guards were added.
+ontofactory is an experimental project at version 0.2.0, and its test suite passes in CI. Its test bed is [larkspur-erp](https://github.com/shyamsridhar123/larkspur-erp), an ERPNext v16.61.0 sandbox for Larkspur Field Supply Co., a fictitious firm, where approvals are simulated. Earlier builds took three items there through to smoke. No item has run since the shift and its guards were added.
 
 ## Docs
 
@@ -148,6 +151,14 @@ ontofactory is at version 0.2.0, and its test suite passes in CI. Its test bed i
 | [Design](docs/DESIGN.md) | Change ontofactory itself: package layout, ontology schema, router, PDD engine, agent cell, guards, factory log and replay |
 
 The [docs index](docs/README.md) lists the same pages.
+
+## Contributing
+
+[CONTRIBUTING.md](CONTRIBUTING.md) tells you how to set up a development copy, run the tests and open a pull request.
+
+## License
+
+ontofactory is under the [MIT License](LICENSE). The two vendored Auto Ontology files stay under the Apache License 2.0, as the notice below says.
 
 ## Notice
 
