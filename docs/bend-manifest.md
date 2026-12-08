@@ -38,7 +38,7 @@ The factory asks two different questions. First, does the independent Bend kerne
 
 Run on a clean candidate branch with the approved specification, pinned Linux checker/compiler image, and pinned Python test image already available locally. Normally the previous product is the merge base with the local default branch. For detached CI checkouts, provision `ONTOFACTORY_BEND_BASE` with the full, distinct ancestor commit from the trusted CI event. The pilot supports an offline pytest application, not project-supplied test or reset commands. It refuses to run legacy host-side verification in a checkout containing Bend work; ordinary Python-only projects keep the legacy behavior.
 
-Passing verification is **not** release approval. The delivery stages remain on hold until independent CI and release identity are integrated.
+Passing verification is **not** release approval. Without an explicit operator release policy the item waits at PR. With one, [the release path](bend-release.md) checks the pushed commit independently, waits for a real review, and deploys only the executable retained by CI.
 
 ## Read a receipt or replay a decision
 

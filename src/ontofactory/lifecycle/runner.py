@@ -287,6 +287,7 @@ class Runner:
         self._day: tuple[str, float, float] = ("", 0.0, 0.0)  # (UTC day, its day_spent(), item spend) at run()
         self._paused = False  # a refused call (Paused) left a stage waiting: the run ends stopped
         self._bend_lease = None  # set only while a trusted host holds this enrolled item's lock
+        self._bend_transport_policy = None
 
     # ------------------------------------------------------------ public
     def run(self, item_id: str, issue: int | str | None = None, restart_from: str | None = None,
@@ -313,11 +314,32 @@ class Runner:
             if not self.config.engine.cell or getattr(self.engine, "cell", False) is not True:
                 raise ValueError("Bend verification is required; native authoring needs the isolated agent cell")
             with item_lease(self.repo, item_id) as lease:
+                from ..config import bend_release_policy
+                from ..engine.github import GitHub
+                from .bend_release import abort_pending, require_binding
+                try:
+                    if isinstance(self.github, GitHub):
+                        self.github.bind_checkout(self.repo)
+                    policy = bend_release_policy(self.repo)
+                    if policy:
+                        require_binding(self, policy)
+                    saved = lease.delivery_checkpoint()
+                    if (saved.get("activation") and not saved.get("smoked") and
+                            (not policy or saved["context"]["policy"] != policy.sha256)):
+                        raise ValueError("operator release authorization changed during provisional activation")
+                except Exception:
+                    abort_pending(lease)
+                    raise
+                self._bend_transport_policy = policy
                 self._bend_lease = lease
                 try:
                     return self._run_item(*args)
+                except (Exception, KeyboardInterrupt):
+                    abort_pending(lease)
+                    raise
                 finally:
                     self._bend_lease = None
+                    self._bend_transport_policy = None
 
     def _run_item(self, item_id, issue, restart_from, stop_after, approver_kind, active_minutes):
         self._ready()
@@ -341,10 +363,20 @@ class Runner:
             # a person sends a human-lane item on by having it routed again: check 8 wants their line before a plan
             self._log(item, "human", action="override", **person, restart_from=restart_from)
         if restart_from:
+            if self._bend_lease is not None and STAGES.index(restart_from) < STAGES.index("merge"):
+                from .bend_release import reconciled_rejection
+                saved = self._bend_lease.delivery_checkpoint()
+                if saved.get("intent"):
+                    reset = reconciled_rejection(self.github, self._bend_transport_policy, saved)
+                    if not reset:
+                        raise ValueError("cannot rewind across a merged or unresolved request; reconcile the pull request")
+                    self._bend_lease.save_delivery(reset)
             self._restart(item, restart_from)
         if self._bend_lease is not None and item.done("decide"):
             from .bend_gate import refresh_stage
+            from .bend_release import audit_progress
             refresh_stage(self, item, reset=True)
+            audit_progress(self, item)
         self._human = person
         day = self.clock.now().date().isoformat()
         self._day = (day, self.day_spent(day), item.metrics.get("agent_cost_usd", 0.0))
@@ -354,6 +386,9 @@ class Runner:
             if last is not None and _order(item).index(todo[0]) > last:
                 break
             if stopped := STOP_FILE.exists():  # the kill switch: no stage starts
+                if self._bend_lease is not None:
+                    from .bend_release import abort_pending
+                    abort_pending(self._bend_lease)
                 break
             ran = todo[0]
             if not self._run_stage(item, todo[0]):
@@ -483,11 +518,8 @@ class Runner:
         self._stage = name
         try:
             if self._bend_lease is not None and name in ("pr", "ci", "approve", "merge", "deploy", "smoke"):
-                from .bend_gate import refresh_stage
-                stale = refresh_stage(self, item, reset=False)
-                # U6/U7 must bind receipts, CI, and the released binary before enabling these side effects.
-                status, evidence = "waiting", (f"missing fresh Bend {stale} evidence" if stale else
-                                              "Bend candidate verified; release integration not enabled")
+                from .bend_release import run_stage
+                status, evidence = run_stage(self, item, name)
             else:
                 status, evidence = getattr(self, f"_{name}")(item)
         except Paused as exc:  # STOP or the day cap refused an agent call: a later run resumes the stage
@@ -508,7 +540,8 @@ class Runner:
         if self._bend_lease is not None and STAGES.index(name) <= STAGES.index("verify"):
             item.receipt = None
             for key in ("verified_sha", "bend_gate_sha256", "bend_receipt_commit", "bend_tested_commit",
-                        "receipt_counts", "bend_receipt_counts", "bend_last_check_commit", "bend_last_check_gate_sha256"):
+                        "receipt_counts", "bend_receipt_counts", "bend_last_check_commit", "bend_last_check_gate_sha256",
+                        "bend_delivery"):
                 item.metrics.pop(key, None)
 
     # ------------------------------------------------------------ stages
@@ -1494,7 +1527,11 @@ class Runner:
         workflow and opens no PR round."""
         if sha not in self._published:
             if not self._git("branch", "-r", "--contains", sha):
-                self._push(f"{sha}:refs/ontofactory/{item_id}/{sha}")
+                if self._bend_transport_policy is not None:
+                    from .bend_transport import push_log
+                    push_log(self.repo, self._bend_transport_policy, self.github, item_id, sha)
+                else:
+                    self._push(f"{sha}:refs/ontofactory/{item_id}/{sha}")
             self._published.add(sha)
 
     def _base(self, item: Item) -> str:
@@ -1819,7 +1856,8 @@ class Runner:
         # never a git.exe in the folder the factory runs from (resolve_program)
         hardened = ["-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false"]
         return subprocess.run([*resolve_program(["git"]), *hardened, *args], cwd=self.repo, capture_output=True,
-                              encoding="utf-8", errors="replace", env=env)
+                              encoding="utf-8", errors="replace", env=env, stdin=subprocess.DEVNULL,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
     def _push(self, refspec: str) -> None:
         """git push to origin; as the App when the GitHub wrapper has its token (GitHub.git_env), never the operator."""

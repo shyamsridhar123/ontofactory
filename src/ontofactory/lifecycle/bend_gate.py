@@ -128,25 +128,33 @@ def _gates(repo, config, item, lease, approval, *, author=None, method="auto", n
         runner, work_item = author
         check, checkpoint = check_and_repair(runner, work_item, lease)
     rev = checkpoint.revision
+    base = base_commit(repo, config, rev)
+    gate, _ = application_check(repo, config, m, approval, base, rev, check.evidence.to_bytes(), checkpoint.record_sha256, image)
+    if base_commit(repo, config, rev) != base:
+        raise ValueError("base changed while running Bend application tests")
+    lease.record_application(approval, revision=rev, gate=gate)
+    return gate
+
+
+def application_check(repo, config, m, approval, base, rev, kernel, kernel_pin, image):
+    """Run the same build, policy, boundary, regression and before/after checks locally and at the remote head."""
     if head_commit(repo) != rev:
         raise ValueError("Bend candidate changed during proof")
     require_clean(repo, m.spec)
-    base = base_commit(repo, config, rev)
-    rules = _policy(repo, config, item, base, rev)
-    built = build_bend(repo, m, revision=rev, evidence=check.evidence.to_bytes(), host_record_sha256=checkpoint.record_sha256,
+    rules = _policy(repo, config, m.item, base, rev)
+    built = build_bend(repo, m, revision=rev, evidence=kernel, host_record_sha256=kernel_pin,
                        expected_approval=approval.native_sha256, image=CPU_IMAGE, entry=entrypoint(m))
     results = run_application_tests(repo, m, revision=rev, base=base, artifact=built, python_image=image)
-    gate = dict(version=1, item=item, epoch=approval.epoch, revision=rev, base=base,
+    gate = dict(version=1, item=m.item, epoch=approval.epoch, revision=rev, base=base,
                 content_sha256=content_digest(repo, rev, m.spec), approval_sha256=approval.native_sha256,
                 spec_sha256=approval.spec_sha256, snapshot_sha256=built.binding.snapshot_sha256,
                 toolchain_sha256=CPU_IMAGE[7:], python_image=image, entry=built.binding.entry,
-                kernel_sha256=checkpoint.record_sha256, binary_sha256=built.binding.binary_sha256,
+                kernel_sha256=kernel_pin, binary_sha256=built.binding.binary_sha256,
                 boundary=sorted(results.boundary), suite=results.suite, fail_to_pass=results.fail_to_pass, rules=rules)
     require_clean(repo, m.spec)
-    if head_commit(repo) != rev or base_commit(repo, config, rev) != base:
-        raise ValueError("candidate/base changed while running Bend application tests")
-    lease.record_application(approval, revision=rev, gate=gate)
-    return gate
+    if head_commit(repo) != rev:
+        raise ValueError("candidate changed while running Bend application tests")
+    return gate, built
 
 
 def direct_gate(repo, config, item, *, method="auto", no_trusted_run=False):
@@ -179,8 +187,10 @@ def refresh_stage(runner, item, *, reset):
     lease = runner._bend_lease
     if not item.done("decide"):
         return "decide"
-    if not item.done("merge"):
-        runner._checkout(item)
+    if item.done("merge") and runner._git_proc("rev-parse", "--verify", "--quiet",
+                                               f"refs/heads/factory/{item.id}").returncode:
+        raise ValueError("the local receipt-bearing branch is missing after merge")
+    runner._checkout(item)  # release correspondence is checked against the *remote* squash, not a local main
     try:
         pins = bend_state.contract_pins(runner.repo, item.id, runner.config.pdd.specs_dir)
         approval = lease.approval(*pins)

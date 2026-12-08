@@ -824,6 +824,30 @@ class ItemLease:
         data = self._publication(gate_sha256, receipt_commit)
         return self._blob("receipt-publication", hashlib.sha256(data).hexdigest()) == data
 
+    def delivery_checkpoint(self):
+        """Optional release extension, provisioned only after a host has selected an enrolled release destination."""
+        if not self._db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='delivery'").fetchone():
+            return {}
+        row = self._db.execute("SELECT payload FROM delivery WHERE slot=1").fetchone()
+        return json.loads(row[0], object_pairs_hook=_unique_pairs) if row else {}
+
+    def save_delivery(self, record, *, blobs=()):
+        """Replace the host journal and persist any immutable CI payloads in the same transaction."""
+        data = json.dumps(record, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        with self._db:
+            self._db.execute("CREATE TABLE IF NOT EXISTS delivery(slot INTEGER PRIMARY KEY CHECK(slot=1), payload TEXT NOT NULL)")
+            for kind, pin, payload in blobs:
+                if kind not in {"ci-gate", "release-file", "kernel", "diagnostics"} or self._store(kind, payload) != pin:
+                    raise ValueError("Bend release payload does not match the host pin")
+            self._db.execute("INSERT INTO delivery VALUES(1,?) ON CONFLICT(slot) DO UPDATE SET payload=excluded.payload",
+                             (data,))
+
+    def release_blob(self, kind, pin):
+        data = self._blob(kind, _digest(pin))
+        if data is None:
+            raise ValueError("missing or corrupted Bend release evidence: " + kind)
+        return data
+
     def application(self, approval) -> dict | None:
         """Freshness of committed inputs, not of arbitrary working files, external policy or a new run."""
         if self._active() != approval or not isinstance(approval, Approval):

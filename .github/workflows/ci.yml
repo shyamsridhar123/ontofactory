@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -13,11 +16,14 @@ jobs:
       ONTOFACTORY_ERPNEXT_SRC: ${{ github.workspace }}/.upstream/erpnext/erpnext
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       # ERPNext is GPL-3.0, so its files are fetched for the test run and never committed here.
       - name: Fetch ERPNext v16.61.0 Sales Order, Sales Order Item and Customer
         uses: actions/checkout@v6
         with:
+          persist-credentials: false
           repository: frappe/erpnext
           ref: v16.61.0
           path: .upstream/erpnext
@@ -50,6 +56,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - id: python
         uses: actions/setup-python@v6
@@ -61,3 +69,18 @@ jobs:
       - run: uv sync --extra semantica --python "${{ steps.python.outputs.python-path }}"
 
       - run: uv run pytest -q tests_extras
+
+  # This is factory regression evidence, not the protected target-repository release check.
+  bend-regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Acquire pinned public build inputs
+        run: python3 -I -B tools/bend_ci.py acquire
+
+      - name: Build from cache and verify the reference discount component offline
+        run: python3 -I -B tools/bend_ci.py verify

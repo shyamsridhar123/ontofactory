@@ -1,5 +1,7 @@
 # Configuration
 
+For an enrolled Bend item, [proof enrollment](bend-manifest.md) selects verification. A separate [operator release policy](bend-release.md) selects the sandbox, GitHub App and eligible human reviewers. The target's `[ci]`, `[approval]` and `[deploy]` settings cannot grant Bend release authority.
+
 Each target repository has `.ontofactory/config.toml`. Every key has a default. An unknown section or key is an error. The Larkspur sandbox uses:
 
 ```toml

@@ -56,11 +56,12 @@ class GitHub:
         self.calls.append(("status", args))
 
 
-def test_real_kernel_repair_and_application_gate_across_runner_cli_and_ci(tmp_path, monkeypatch, capsys):
+def authored_case(tmp_path, monkeypatch, *, github=None):
     from ontofactory.engine import claude
 
     # Test the real host gates without reading operator credentials, the actual kill switch, or enrollment.
     monkeypatch.setattr(factory_config, "OPERATOR_ENV", tmp_path / "no-operator.env")
+    monkeypatch.setattr(factory_config, "BEND_RELEASE_POLICY", tmp_path / "no-bend-release.json")
     monkeypatch.setattr(bend_manifest, "OPERATOR_REGISTRY", tmp_path / "test-enrollment.json")
     monkeypatch.setattr(lifecycle, "STOP_FILE", tmp_path / "STOP")
     monkeypatch.setattr(claude, "GATEWAY_LOG", tmp_path / "gateway.jsonl")
@@ -91,7 +92,7 @@ def test_real_kernel_repair_and_application_gate_across_runner_cli_and_ci(tmp_pa
     config = from_dict({"project":{"github":"test/store"}, "engine":{"cell": True},
                         "pdd":{"bend_items":["SALE"],"max_fix_attempts":1}, "rules":{"brief-impact":"shadow"},
                         "router":{"backend":"rule"}})
-    author, github = Author(), GitHub()
+    author, github = Author(), github or GitHub()
     def runner():
         return lifecycle.Runner(repo, config, engine=author, github=github)
     def write(path, data):
@@ -129,6 +130,11 @@ def test_real_kernel_repair_and_application_gate_across_runner_cli_and_ci(tmp_pa
                                        max_repairs=1, state_dir=store)
     config.approval.approver = "simulated sandbox approver"  # not the person who issued the real test grant
     author.steps = [code, broken, repair]
+    return repo, config, m, author, github, grant, actual_lease, store, runner
+
+
+def test_real_kernel_repair_and_application_gate_across_runner_cli_and_ci(tmp_path, monkeypatch, capsys):
+    repo, config, m, author, github, grant, actual_lease, store, runner = authored_case(tmp_path, monkeypatch)
     item = runner().run("SALE")
     assert item.stage("decide").status == "passed", item.stage("decide").evidence
     assert grant.by in item.stage("decide").evidence and "simulated" not in item.stage("decide").evidence
