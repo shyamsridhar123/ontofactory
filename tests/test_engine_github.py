@@ -272,13 +272,37 @@ def test_gh_that_cannot_run_raises_gh_error(monkeypatch, problem):
     assert gh.calls == [{"argv": ["gh", "pr", "view", "3", "--json", github.PR_FIELDS, "--repo", REPO], "returncode": None}]
 
 
-def test_with_the_app_token_each_gh_call_sets_gh_token_and_without_it_gh_signs_in_itself(fake_gh):
+def test_with_the_app_token_each_gh_call_sets_gh_token_and_without_it_gh_signs_in_itself(fake_gh, monkeypatch):
+    monkeypatch.setenv("GH_HOST", "example.invalid")
     fake = fake_gh(ok("{}"), ok("{}"))
     tokens = iter(["ghs_one", "ghs_two"])
     GitHub(REPO, token=lambda: next(tokens)).pr_view(3)
     GitHub(REPO).pr_view(3)
     assert fake.kwargs[0]["env"]["GH_TOKEN"] == "ghs_one" and fake.kwargs[1]["env"] is None
+    assert fake.kwargs[0]["env"]["GH_HOST"] == "github.com"
     assert "ghs_one" not in str(fake.calls)
+
+
+def test_enrolled_host_calls_use_external_program_and_working_directory(tmp_path, fake_gh, monkeypatch):
+    import os
+    repo, tools = tmp_path / "candidate", tmp_path / "operator-bin"
+    repo.mkdir()
+    tools.mkdir()
+    name = "gh.exe" if os.name == "nt" else "gh"
+    for folder in (repo, tools):
+        stub = folder / name
+        stub.touch()
+        stub.chmod(0o755)
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("PATH", os.pathsep.join(map(str, (repo, tools))))
+    fake = fake_gh(ok("{}"))
+    gh = GitHub(REPO, token=lambda: "fixture")
+    gh.bind_checkout(repo)
+    gh.pr_view(1)
+    assert Path(fake.calls[0][0]) == tools / name
+    assert Path(fake.kwargs[0]["cwd"]) == tools
+    with pytest.raises(ValueError):
+        GitHub(REPO, gh=str(repo / name)).bind_checkout(repo)
 
 
 def test_a_token_that_cannot_be_minted_fails_the_call_before_gh_starts(fake_gh):

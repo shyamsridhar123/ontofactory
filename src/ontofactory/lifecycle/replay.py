@@ -1,9 +1,8 @@
 """`ontofactory replay`: recompute an item's decision lines from the factory log (gates/MISSION.md, "Commands").
 
-Every input comes from the line itself (the issue text the router read, its labels, the base and head), from
-git objects in --repo and from the untracked <repo>/.ontofactory/upstream/ snapshot. Replay reads the
-repository through `git archive` into a temporary directory, so the --repo working tree stays as it was, and it
-never consults GitHub or any other remote service.
+Inputs come from the line itself (the issue text the router read, its labels, the base and head), git objects
+in --repo, the untracked <repo>/.ontofactory/upstream/ snapshot and, for Bend, the protected evidence archive.
+Replay reads git objects without changing the --repo working tree or consulting GitHub or any other remote service.
 
 The runner routes with route_at, the function replay recomputes route lines with: the [router] config and [rules]
 modes of the base's tree, read from git objects, and the local model trained in this process, over the issue text
@@ -28,6 +27,8 @@ changes (read from git objects), it stopped at the first that failed on the base
 them all, and its verdict and the test it names follow from the outcomes it records; replay runs no test. A
 frozen-check line matches when the manifest, the check and its frozen version at the commit, read from git objects,
 give its digests and assertion floor, and its verdict follows from the floor and the reviewer reply it records.
+A bend-verification line checks the protected historical receipt, kernel diagnostics and exact Git anchors in
+every mode. It neither runs a checker nor consults live approval; graph, ontology and lean do not replace evidence.
 Every other line it cannot recompute is a MISMATCH, and under --graph or --ontology an ERROR.
 """
 
@@ -64,7 +65,7 @@ def replay(repo: str | Path, record: str | Path, item: str, at: str, *, lean: bo
     of the lean factory. graph or ontology: `<seq> <verdict> graph=<sha256> ontology=<sha256>`, the
     digests of the files the recomputation used (for an input replay built, as saved), and `<seq> ERROR
     <reason>` with exit 1 for a line it cannot recompute, so an ablation that decided nothing is never read
-    as a changed verdict."""
+    as a changed verdict. Native lines report historical matches or mismatches in every mode, never a new verdict."""
     if not Path(record).is_file():
         raise FileNotFoundError(f"no factory log at {record}")
     mine = [rec for rec, _ in attempts.read(record) if rec.get("item") == item]
@@ -74,21 +75,25 @@ def replay(repo: str | Path, record: str | Path, item: str, at: str, *, lean: bo
         inputs = Inputs(repo, tmp, graph, ontology)
         for rec in lines:
             seq = rec["seq"]
-            if lean:
+            native = rec.get("rule") == attempts.BEND_VERIFICATION
+            if lean and not native:
                 out.append(f"{seq} {lean_verdict(rec)}")
                 continue
             before = [r for r in mine if r["seq"] < seq]
             got = recompute(rec, inputs, before)
-            if (graph or ontology) and isinstance(got, str):
-                out.append(f"{seq} ERROR {got}")
-                code = 1
-            elif graph or ontology:
-                used = inputs.at(rec.get("head") or rec.get("base") or rec["sha"])
-                out.append(f"{seq} {got['verdict']} graph={used.graph_sha256} ontology={used.ontology_sha256}")
-            else:
-                found = [got] if isinstance(got, str) else differences(got, rec)
-                out.append(f"{seq} MISMATCH {'; '.join(found)}" if found else f"{seq} match")
-                code = code or int(bool(found))
+            if not native and (graph or ontology):
+                if isinstance(got, str):
+                    out.append(f"{seq} ERROR {got}")
+                    code = 1
+                else:
+                    used = inputs.at(rec.get("head") or rec.get("base") or rec["sha"])
+                    out.append(f"{seq} {got['verdict']} graph={used.graph_sha256} ontology={used.ontology_sha256}")
+                continue
+            found = [got] if isinstance(got, str) else differences(got, rec)
+            status = "MISMATCH " + "; ".join(found) if found else "match"
+            note = " (historical Bend verification; no fresh checker run)" if native else ""
+            out.append(f"{seq} {status}{note}")
+            code = code or int(bool(found))
     return out, code
 
 
@@ -96,6 +101,8 @@ def recompute(rec: dict, inputs: Inputs, before: list[dict] = ()) -> dict | str:
     """The fields replay compares, recomputed, or why this commit cannot recompute the line. before: the item's lines
     before rec, which give a router-downgrade line its route line, an agent-escalation line the agent line before it,
     and every line the item's lane (lane_of)."""
+    if rec.get("rule") == attempts.BEND_VERIFICATION:
+        return _historical_bend(rec, inputs)
     from .runner import CHECK_ESCALATION, ESCALATION, FAIL_TO_PASS, FROZEN_CHECK
 
     rule, lane = rec.get("rule"), lane_of(before)
@@ -119,6 +126,20 @@ def recompute(rec: dict, inputs: Inputs, before: list[dict] = ()) -> dict | str:
             return f"{rule}: no route, escalation or lane line of the item comes before it, so its lane is unknown"
         return {"verdict": "fail" if _checks(inputs, rec, lane)[rule] else "pass", "rule_version": CHECK_RULE_VERSION}
     return f"this ontofactory commit cannot recompute rule {rule!r}"
+
+
+def _historical_bend(rec: dict, inputs: Inputs) -> dict | str:
+    from .bend_receipt import historical_receipt
+
+    if found := attempts.problems(rec):
+        return "; ".join(found)
+    try:
+        receipt = historical_receipt(inputs.repo, rec["item"], rec["gate_sha256"], rec["head"])
+        if receipt is None:
+            return "archived receipt, gate, kernel or diagnostics missing, stale or corrupt at the recorded commit"
+        return attempts.native_decision(receipt, rec["head"])
+    except (ValueError, OSError) as exc:
+        return f"cannot read historical Bend evidence: {exc}"
 
 
 def _commits(rec: dict) -> None:

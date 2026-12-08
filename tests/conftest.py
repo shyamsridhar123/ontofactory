@@ -7,12 +7,15 @@ import pytest
 from ontofactory import config
 from ontofactory.engine import claude
 from ontofactory.lifecycle import runner, shift
+from ontofactory.pdd import bend_manifest
 
 
 @pytest.fixture(autouse=True)
 def no_operator_env(monkeypatch, tmp_path_factory):
     base = tmp_path_factory.getbasetemp()
     monkeypatch.setattr(config, "OPERATOR_ENV", base / "no-operator.env")
+    monkeypatch.setattr(config, "BEND_RELEASE_POLICY", base / "no-bend-release.json")
+    monkeypatch.setattr(bend_manifest, "OPERATOR_REGISTRY", base / "no-bend-enrollments.json")
     monkeypatch.setattr(runner, "STOP_FILE", base / "no-STOP")
     monkeypatch.setattr(shift, "LEASE", base / "shift.lease")
     monkeypatch.setattr(shift, "LOG", base / "shift.log")

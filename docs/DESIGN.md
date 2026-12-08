@@ -17,7 +17,7 @@ Each rule comes from a measurement or a failure.
 
 ## PDD Kit mapping
 
-PDD Kit (GitHub Next and Microsoft Research, a research prototype, November 2026) has no public package. It runs inside Chopin and proves Rust with Verus. ERPNext is Python, so the factory keeps PDD's artifacts and gates and swaps the prover.
+The installed factory implements its own PDD path. The Python path for ERPNext keeps the artifacts and gates of GitHub Next and Microsoft Research's PDD Kit, but does not require Chopin or a PDD Kit install. The table describes this default path; [Bend verification](#bend-verification) is selected by item enrollment, not by changing the Python prover method.
 
 | PDD Kit element | ontofactory element |
 | --- | --- |
@@ -31,7 +31,7 @@ PDD Kit (GitHub Next and Microsoft Research, a research prototype, November 2026
 | LLM verifier for uncovered requirements | `prove` lists requirements with neither a proved clause nor a passing test |
 | Mutation check per `ensures` clause | AST mutants of the target; every clause must kill at least one mutant |
 | PR as receipt | The `## Receipt` section of the pull request body, with proved, checked and trusted labels |
-| CI runs the check | larkspur-erp's `factory-verify` workflow runs `ontofactory prove --ci --no-trusted-run`; the `Server` job in `ci.yml` runs the trusted-boundary tests on a real site |
+| CI runs the check | In the Python-only Larkspur checkout, `factory-verify` runs `ontofactory prove --ci --no-trusted-run`; the `Server` job in `ci.yml` runs trusted-boundary tests on a real site. Bend CI rejects `--no-trusted-run`. |
 
 The labels mean exactly this. Proved: every input in a declared finite domain was checked. Checked: a property-based or symbolic search found no counterexample; this is not a proof. Trusted: an assumed contract at a boundary the factory does not verify, paired with a test. Uncovered: no evidence. A green receipt on a wrong spec is worse than no receipt, so decision cards come first.
 
@@ -41,7 +41,7 @@ Python 3.11 or later. The core runtime has no third-party dependency.
 
 ```
 src/ontofactory/
-  cli.py              argparse entry: index | ontology | catalog | infer | route | plan | prove | receipt | brief | run | shift | metrics | replay | check
+  cli.py              argparse entry: index | ontology | catalog | infer | route | plan | bend-approval | prove | receipt | brief | run | shift | metrics | replay | check
   config.py           load <repo>/.ontofactory/config.toml (tomllib) into a Config dataclass
   pyast.py            stdlib ast facts for Python files
   ast_index.py        code graph: graphify adapter (subprocess, optional) with a pyast fallback
@@ -140,7 +140,7 @@ Field props: `entity`, `fieldname`, `fieldtype` (the native type, such as `Curre
 
 `readsField` and `writesField` come from attribute access on a seeded name, such as a hook handler's document, on the child rows it loops over, and in the module functions either is passed to. The adapter's idioms add accessor calls: `get`, `set`, `db_set` and `append` with a literal name for Frappe. For Django they add queryset calls that end a chain of rows, such as `for line in self.lines.all()`, and `getattr` and `setattr` with a literal name. An access is kept only when the entity has the field.
 
-Status rule. An edge that an LLM or a name match proposes starts as `proposed`. `build.py` promotes it to `confirmed` only when a deterministic check passes: the field exists in the declarations, the handler resolves to a symbol in the AST, or the test exists and ran. It drops proposed edges that fail. `certified` needs a recorded human approver. graphify labels map EXTRACTED to confirmed, INFERRED to proposed and AMBIGUOUS to ambiguous. Impact analysis follows confirmed calls only. `ontology build` also reads each spec's `receipt.json` and confirms the contracts and trusted entries it shows proved, checked or passed, while the spec still has the hash the receipt was written for.
+Status rule. An edge that an LLM or a name match proposes starts as `proposed`. `build.py` promotes it to `confirmed` only when a deterministic check passes: the field exists in the declarations, the handler resolves to a symbol in the AST, or the test exists and ran. It drops proposed edges that fail. `certified` needs a recorded human approver. graphify labels map EXTRACTED to confirmed, INFERRED to proposed and AMBIGUOUS to ambiguous. Impact analysis follows confirmed calls only. For Python, `ontology build` reads `receipt.json` and confirms contracts and trusted entries it shows proved, checked or passed while the spec hash still matches. For Bend, the receipt must also match the current candidate and protected host evidence.
 
 A saved ontology is version 2: `{"version": 2, "meta": {"adapters": {name: VERSION}}, "report": ..., "nodes": [...], "edges": [...]}`. `Ontology.load` migrates a version 1 file through the Frappe adapter, which wrote it: it renames classes, ids and props, then computes `semtype`, `target`, `table` and `pii` with the functions the build uses. `ontofactory ontology migrate --in v1.json --out v2.json` runs the same migration.
 
@@ -320,7 +320,15 @@ spec.trusted("T1", guards="frappe.get_roles", assumes="returns the session user'
 
 `receipt(spec_result, mutation_report, trusted_results, requirements) -> (markdown, json)`. A requirement takes the weakest status of its evidence: refuted, uncovered, trusted, checked, proved. A clause or trusted id without a result counts as uncovered.
 
-The proof runs in a separate `python -I` process whose working folder is the system temp folder, so no file in the repository can stand in for ontofactory or the standard library at startup.
+The Python proof runs in a separate `python -I` process whose working folder is the system temp folder, so no file in the repository can stand in for ontofactory or the standard library at startup.
+
+### Bend verification
+
+`pdd/bend_manifest.py` takes the union of protected enrollment and target declarations. The manifest identifies a production function, its approved domain and interface, named laws, proofs and boundary tests. It cannot grant approval. `lifecycle/bend_agents.py` limits authors to declared files; `lifecycle/bend_state.py` binds the human's law and spec digests to the reviewed plan and records repair use outside the checkout.
+
+`lifecycle/bend_gate.py` serves both the runner and the installed `prove` command. The direct command checks, never authors. `pdd/bend.py` reads declared Git blobs; an offline inspector checks the subject and law inventory before the independent Bend kernel checks the proof. Only the complete expected law set counts. `pdd/bend_build.py` binds the CPU executable to that snapshot, the checker/compiler image and the host's proof record. Isolated pytest then exercises the exact executable through the Python bridge. Neither compilation nor Python behavior is a theorem about the source.
+
+`lifecycle/bend_receipt.py` renders the host's result, not a writer's claim. Verify records both the tested commit and its receipt-only child. Ontology promotion needs current authenticated evidence; a `bend-verification` replay uses archived evidence and immutable Git objects to check an old decision, not to prove today's source. See the [receipt contract](bend-manifest.md#read-a-receipt-or-replay-a-decision), [recovery procedure](commands.md#recover-a-bend-item) and [release checks](bend-release.md).
 
 ## Engine
 
@@ -355,7 +363,7 @@ A `.cmd` or `.bat` shim is refused, because cmd.exe would parse the arguments.
 
 ### Stage machine
 
-Stages run in order: `intake, route, plan, decide, implement, verify, pr, ci, approve, merge, deploy, smoke`. Incidents add `observe` before `intake` and record `suspects`, the pull request the incident points to. Each stage records its start, finish and evidence. A stage passes or is skipped, waits, or fails. It waits for a person at decide, and at approve unless `[approval] approver` is set. It also waits when STOP or the day cap refused its agent call, and a later run resumes it without a person. Waiting or failing stops the run, and the next `run()` starts again at that stage. Human-lane items stop after route, with a comment on the issue.
+Stages run in order: `intake, route, plan, decide, implement, verify, pr, ci, approve, merge, deploy, smoke`. Incidents add `observe` before `intake` and record `suspects`, the pull request the incident points to. Each stage records its start, finish and evidence. A wait or failure stops the run. Human-lane items stop after route; STOP and the day cap can pause agent work. The [stage comparison](how-it-works.md#stages) shows where Bend requires human approval and remote evidence. The following plan, lane and delivery details describe the Python path.
 
 Proof-lane plan writes `intent.md`, `decision-cards.md`, `contracts.py` and `build-plan.md` through three agent calls (planner, intent reviewer, over-promise reviewer), then a fourth call (`plan_checks.md`) writes the trusted-boundary tests and smoke scenarios the spec names. Test-lane plan writes `intent.md` and `build-plan.md`. Decide waits for every card, then writes the spec hash to `approved.sha256`; `prove --ci` checks that the spec still has it.
 
@@ -365,7 +373,7 @@ Merge squash-merges at the verified head (`--match-head-commit`). Deploy checks 
 
 ### Agent fences
 
-Issue text reaches a prompt only as quoted data. After each agent run, the runner restores, and fails the stage on, any path that stage may not change:
+Issue text reaches a prompt only as quoted data. After each agent run, the runner restores changes to forbidden paths and fails the stage. [Bend authors](#bend-verification) have per-role file lists. On the Python path:
 
 - The planning agents may touch only `specs/<id>/`.
 - Implement and fix may touch nothing under `specs/`, `.ontofactory/`, `.claude/`, `.github/`, `.gitattributes`, `.gitmodules`, the run record or `[project] protected_paths`, except to append a card to the item's own `decision-cards.md`.
@@ -385,7 +393,7 @@ Each of these stops the run as systemic. No other agent call starts, nothing the
 
 ### Where agent-written code runs
 
-Agent-written code is any file that an agent wrote: the code, its tests, `contracts.py` and the smoke scenarios. On the host it runs as the operator, whose user can read the App key in [`~/.ontofactory/github-app/`](configuration.md#operator-files) and the secrets in `~/.ontofactory/operator.env`. With [`[engine] cell`](configuration.md) on, the factory's own steps run it in containers, and the repository's commands decide for themselves:
+On the Python path, agent-written code includes tests, `contracts.py` and smoke scenarios. On the host it runs as the operator, whose user can read the App key in [`~/.ontofactory/github-app/`](configuration.md#operator-files) and the secrets in `~/.ontofactory/operator.env`. The table describes the Python cells, not [Bend verification](#bend-verification). With [`[engine] cell`](configuration.md) on, the factory's own steps run in containers, and the repository's commands decide where their code runs:
 
 | Step | Where the code runs | What it can reach |
 | --- | --- | --- |
@@ -408,7 +416,7 @@ Programs from PATH. git, docker, the router's az, graphify and the program of ea
 
 ### Verification
 
-Before every verification attempt (both lanes, including after each fix), `lifecycle/integrity.py` compares the item branch with its merge base on the default branch. It refuses the stage when a test file was deleted or moved, a `test_` function disappeared, or skip or expected-failure markers were added. Removing an obsolete test is a decision for a person.
+For the Python test and proof lanes, before every verification attempt (including after each fix), `lifecycle/integrity.py` compares the item branch with its merge base on the default branch. It refuses the stage when a test file was deleted or moved, a `test_` function disappeared, or skip or expected-failure markers were added. Removing an obsolete test is a decision for a person.
 
 A test that fails on the base. Once the tests pass, verify runs each test the branch adds or changes (`integrity.changed_tests`, read from git objects) on its own with `[tests] trusted_command`. It runs at the head and then at the base, with the branch's test-side files laid over the base, between two runs of `[tests] reset_command`, until one test fails at the base. The receipt names that test. Without one, verify fails the attempt and the fix agent is told to write one.
 
@@ -516,6 +524,7 @@ How each line is recomputed:
 - Check line: recomputed with `ontofactory check` on the base and head it names, in the lane the item's earlier lines set. It matches when the verdict and `rule_version` agree.
 - Fail-to-pass line: matches when three things hold. The tests it ran are the first of the tests that base..commit adds or changes. It stopped at the first test that failed on the base, or ran them all. Its verdict and named test follow from the outcomes it records. Replay runs no test.
 - Frozen-check line: matches when the manifest, the check and its frozen version at its commit give its digests and floor, and its verdict follows from the floor and the reviewer reply it records.
+- Bend-verification line: matches only when the protected historical verification record, kernel diagnostics, tested commit and receipt-bearing commit corroborate the logged decision.
 
 Any other rule is a MISMATCH. `--lean` prints `<seq> <verdict>` of the lean factory instead: `policy.keyword_lane` for a route line, `pass` for a check line and `none` for any other rule. `--graph FILE` and `--ontology FILE` recompute with those files in place of the code graph or the ontology replay builds. They print `<seq> <verdict> graph=<sha256> ontology=<sha256>`, with the digests of the files used (`none` when there is no code graph), or `<seq> ERROR <reason>` with exit 1 for a line they cannot recompute. A route line keeps its lane under either, since routing reads neither.
 
@@ -523,7 +532,7 @@ Route lines of rule version 7 or earlier can record `concepts`, `ontology_sha256
 
 ### Guards for runs with no person
 
-These guards let the factory run issues on a schedule, with no person at the console. They are the lean cut of the dark factory research.
+These guards let the Python sandbox run issues on a schedule, with no person at the console. They do not replace Bend's protected law approval, independent CI check or current-head human review.
 
 | Guard | Code | What it does |
 | --- | --- | --- |
@@ -552,6 +561,8 @@ The test script runs the tests in a one-off container of the deployed image, on 
 Approvals in the sandbox are simulated and say so in every artifact.
 
 ## Measurement
+
+The [Bend campaign protocol](evaluations/bend-campaign-protocol.md) specifies the comparison workloads and negative controls. Keep local kernel and application observations separate from scripted authoring or delivery, and both separate from a real model call, hosted review and deployed smoke. See the [evaluation directory](evaluations/) for evidence, not the presence of a fixture or a green factory regression.
 
 The factory records, per item:
 

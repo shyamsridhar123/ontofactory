@@ -9,15 +9,19 @@ load_operator_env reads the operator's variables from OPERATOR_ENV, outside ever
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import os
 import re
+import stat
 import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 
 CONFIG_FILE = Path(".ontofactory") / "config.toml"
 OPERATOR_ENV = Path.home() / ".ontofactory" / "operator.env"
+BEND_RELEASE_POLICY = Path.home() / ".ontofactory" / "bend-release.json"
 ENV_NAME = re.compile(r"[A-Z_][A-Z0-9_]*")
 # auto: Microsoft-Decision-1.1 decides when its endpoint is set; rule: the lean factory's keyword lane, no model
 ROUTER_BACKENDS = ("auto", "local", "md1", "rule")
@@ -38,6 +42,115 @@ DEFAULT_MODES = {**dict.fromkeys(RULES, "shadow"), "router-escalation": "block",
 
 class ConfigError(ValueError):
     """config.toml has an unknown key, a wrong type, or an out-of-range value."""
+
+
+@dataclass(frozen=True)
+class ReleasePolicy:
+    repository: str
+    base_branch: str
+    reviewers: frozenset[int]
+    app_id: int
+    destination: Path
+    sha256: str
+
+
+def _outside_git(path: Path) -> None:
+    def present(marker):
+        try:
+            marker.lstat()
+        except FileNotFoundError:
+            return False
+        return True  # Never follow a gitfile or treat a permission error as absence.
+
+    for parent in (path, *path.parents):
+        if present(parent / ".git") or all(present(parent / name) for name in ("HEAD", "objects", "refs")):
+            raise ConfigError("release policy and destination must be outside all Git trees")
+
+
+def _operator_owned(path: Path, info) -> None:
+    if os.name != "nt":
+        if info.st_uid != os.geteuid() or info.st_mode & 0o077:
+            raise ConfigError("release policy and destination must be private and operator-owned")
+        return
+    # The shared ACL validator also trusts Administrators and SYSTEM as owners
+    # of ancestors. The two release endpoints must belong to the operator itself.
+    import ctypes as c
+
+    api, ptr = c.windll.advapi32, c.c_void_p
+    owner, sd = ptr(), ptr()
+    err = api.GetNamedSecurityInfoW(str(path), 1, 1, c.byref(owner), None, None, None, c.byref(sd))
+    if err:
+        raise c.WinError(err)
+    try:
+        token = c.create_string_buffer(256)
+        if not api.GetTokenInformation(ptr(-6), 1, token, len(token), c.byref(c.c_ulong())):
+            raise c.WinError()
+        if not owner or not api.EqualSid(owner, ptr.from_buffer(token)):
+            raise ConfigError("release policy and destination must be owned by the operator")
+    finally:
+        c.windll.kernel32.LocalFree(sd)
+
+
+def _release_path(value) -> Path:
+    if not isinstance(value, str) or not (path := Path(value)).is_absolute() or ".." in path.parts:
+        raise ConfigError("release policy needs literal absolute checkout and destination paths")
+    if os.name == "nt" and (path.drive.startswith("\\\\") or any(
+            ":" in p or p.endswith((" ", ".")) or Path(p).is_reserved() for p in path.parts[1:])):
+        raise ConfigError("release policy requires local, non-device paths")
+    return path
+
+
+def bend_release_policy(repo: str | Path) -> ReleasePolicy | None:
+    """Read ~/.ontofactory/bend-release.json, never project TOML or a path supplied by a caller.
+
+    One JSON object: checkout, repository, base_branch, reviewers (positive integer IDs),
+    app_id and destination (an existing private directory). sha256 pins the exact file bytes.
+    No file or another bound checkout means no grant; malformed/unsafe policy fails closed.
+    """
+    from .engine.github import _positive_id, _release_branch, _release_repo
+    from .lifecycle.bend_state import _directory, _inspect, _windows_acl
+    from .pdd.bend_manifest import _unique_pairs
+
+    path = _release_path(str(BEND_RELEASE_POLICY))
+    try:
+        _directory(path.parent)
+        initial = _inspect(path, directory=False)
+    except FileNotFoundError:
+        return None
+    parent = _directory(path.parent, private=True)
+    checkout = _directory(repo)
+    if parent.is_relative_to(checkout):
+        raise ConfigError("release policy cannot come from the selected checkout")
+    _outside_git(parent)
+    if os.name == "nt":
+        _windows_acl(path, private=True)
+    _operator_owned(path, initial)
+    with path.open("rb") as stream:
+        if not os.path.samestat(initial, os.fstat(stream.fileno())):
+            raise ConfigError("release policy changed during lookup")
+        raw = stream.read(65537)
+    if len(raw) > 65536:
+        raise ConfigError("release policy exceeds 64 KiB")
+    data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_pairs)
+    if not isinstance(data, dict) or set(data) != {
+            "checkout", "repository", "base_branch", "reviewers", "app_id", "destination"}:
+        raise ConfigError("unexpected or missing Bend release policy fields")
+    bound = _release_path(data["checkout"])
+    if bound != checkout or not bound.samefile(checkout):
+        return None
+    marker = checkout / ".git"
+    _inspect(marker, directory=stat.S_ISDIR(marker.lstat().st_mode))  # includes regular worktree gitfiles
+    reviewers = data["reviewers"]
+    if (not isinstance(reviewers, list) or not reviewers or not all(_positive_id(r) for r in reviewers)
+            or len(set(reviewers)) != len(reviewers) or not _positive_id(data["app_id"])):
+        raise ConfigError("release policy requires distinct numeric reviewer IDs and a numeric App ID")
+    dest = _directory(_release_path(data["destination"]), private=True)
+    _outside_git(dest)
+    if checkout.is_relative_to(dest):
+        raise ConfigError("release destination cannot contain the checkout")
+    _operator_owned(dest, dest.stat())
+    return ReleasePolicy(_release_repo(data["repository"]), _release_branch(data["base_branch"]),
+                         frozenset(reviewers), data["app_id"], dest, hashlib.sha256(raw).hexdigest())
 
 
 @dataclass
@@ -82,6 +195,7 @@ class RouterConfig:
 class PddConfig:
     specs_dir: str = "specs"
     max_fix_attempts: int = 3
+    bend_items: list[str] = field(default_factory=list)  # explicit enrollment, not inferred from candidate files
 
 
 @dataclass
@@ -305,6 +419,13 @@ def _check(config: Config, where: str) -> None:
         problems.append(f"[router] needs 0 <= noul_no < noul_yes <= 1, got {router.noul_no} and {router.noul_yes}")
     if config.pdd.max_fix_attempts < 0:
         problems.append(f"[pdd] max_fix_attempts must be >= 0, got {config.pdd.max_fix_attempts}")
+    if config.pdd.bend_items:
+        from .pdd.bend_manifest import validate_items
+
+        try:
+            validate_items(config.pdd.bend_items)
+        except ValueError as exc:
+            problems.append(f"[pdd] bend_items: {exc}")
     if not 0 <= config.engine.day_cap_usd < math.inf:  # nan or inf would never be reached
         problems.append(f"[engine] day_cap_usd must be a finite number >= 0, got {config.engine.day_cap_usd}")
     if (prices := config.engine.usd_per_mtok) and (len(prices) != 4 or not all(0 <= p < math.inf for p in prices)):

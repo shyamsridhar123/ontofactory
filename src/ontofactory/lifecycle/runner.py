@@ -122,7 +122,7 @@ from ..router.policy import DOWNGRADE
 from . import attempts, intake
 from .integrity import (
     FROZEN_FILE, changed_tests, check_digest, diff, first_fail_to_pass, frozen_check_edits, frozen_manifest,
-    frozen_paths, integrity_problems, run_outcome, test_side,
+    integrity_problems, run_outcome, test_side,
 )
 from .metrics import add_engine_result, counted, item_metrics
 from .model import DONE, OBSERVE, STAGES, Item, Stage, WorkItem, load, route_record, save_items
@@ -286,6 +286,8 @@ class Runner:
         self._git_seen: dict | None = None  # .git/config and .git/hooks/ as run() found them (_call, _run_stage)
         self._day: tuple[str, float, float] = ("", 0.0, 0.0)  # (UTC day, its day_spent(), item spend) at run()
         self._paused = False  # a refused call (Paused) left a stage waiting: the run ends stopped
+        self._bend_lease = None  # set only while a trusted host holds this enrolled item's lock
+        self._bend_transport_policy = None
 
     # ------------------------------------------------------------ public
     def run(self, item_id: str, issue: int | str | None = None, restart_from: str | None = None,
@@ -298,6 +300,48 @@ class Runner:
         active_minutes describe who acted in this run and for how long: who answered the decision
         cards it accepts, or who sent a human-lane item on by restarting it from intake or route;
         the runner does not time people, so a driver that does passes them (default: _person)."""
+        from ..pdd.bend_manifest import proof_inventory, requires_bend
+        from .bend_state import item_lease
+        from .checkout_lease import checkout_lease
+
+        args = (item_id, issue, restart_from, stop_after, approver_kind, active_minutes)
+        with checkout_lease(self.repo):
+            if not requires_bend(self.repo, self.config.pdd, item_id):
+                if proof_inventory(self.repo, self.config.pdd)[1]:
+                    # The legacy suite executes the whole checkout, not just this item's files.
+                    raise ValueError("no isolated legacy runner for a Bend checkout")
+                return self._run_item(*args)
+            if not self.config.engine.cell or getattr(self.engine, "cell", False) is not True:
+                raise ValueError("Bend verification is required; native authoring needs the isolated agent cell")
+            with item_lease(self.repo, item_id) as lease:
+                from ..config import bend_release_policy
+                from ..engine.github import GitHub
+                from .bend_release import abort_pending, require_binding
+                try:
+                    if isinstance(self.github, GitHub):
+                        self.github.bind_checkout(self.repo)
+                    policy = bend_release_policy(self.repo)
+                    if policy:
+                        require_binding(self, policy)
+                    saved = lease.delivery_checkpoint()
+                    if (saved.get("activation") and not saved.get("smoked") and
+                            (not policy or saved["context"]["policy"] != policy.sha256)):
+                        raise ValueError("operator release authorization changed during provisional activation")
+                except Exception:
+                    abort_pending(lease)
+                    raise
+                self._bend_transport_policy = policy
+                self._bend_lease = lease
+                try:
+                    return self._run_item(*args)
+                except (Exception, KeyboardInterrupt):
+                    abort_pending(lease)
+                    raise
+                finally:
+                    self._bend_lease = None
+                    self._bend_transport_policy = None
+
+    def _run_item(self, item_id, issue, restart_from, stop_after, approver_kind, active_minutes):
         self._ready()
         self._stop = self._stopped = None  # a rerun after a systemic stop is the protocol's to decide
         self._paused = False
@@ -319,7 +363,20 @@ class Runner:
             # a person sends a human-lane item on by having it routed again: check 8 wants their line before a plan
             self._log(item, "human", action="override", **person, restart_from=restart_from)
         if restart_from:
+            if self._bend_lease is not None and STAGES.index(restart_from) < STAGES.index("merge"):
+                from .bend_release import reconciled_rejection
+                saved = self._bend_lease.delivery_checkpoint()
+                if saved.get("intent"):
+                    reset = reconciled_rejection(self.github, self._bend_transport_policy, saved)
+                    if not reset:
+                        raise ValueError("cannot rewind across a merged or unresolved request; reconcile the pull request")
+                    self._bend_lease.save_delivery(reset)
             self._restart(item, restart_from)
+        if self._bend_lease is not None and item.done("decide"):
+            from .bend_gate import refresh_stage
+            from .bend_release import audit_progress
+            refresh_stage(self, item, reset=True)
+            audit_progress(self, item)
         self._human = person
         day = self.clock.now().date().isoformat()
         self._day = (day, self.day_spent(day), item.metrics.get("agent_cost_usd", 0.0))
@@ -329,6 +386,9 @@ class Runner:
             if last is not None and _order(item).index(todo[0]) > last:
                 break
             if stopped := STOP_FILE.exists():  # the kill switch: no stage starts
+                if self._bend_lease is not None:
+                    from .bend_release import abort_pending
+                    abort_pending(self._bend_lease)
                 break
             ran = todo[0]
             if not self._run_stage(item, todo[0]):
@@ -374,6 +434,12 @@ class Runner:
     def observe_incident(self, title: str, body: str, suspects_pr_url: str | None = None) -> Item:
         """Open an issue labeled incident and record an incident item with a passed observe stage.
         run(item.id) then takes it through intake, route and the rest."""
+        from .checkout_lease import checkout_lease
+
+        with checkout_lease(self.repo):
+            return self._observe_incident(title, body, suspects_pr_url)
+
+    def _observe_incident(self, title, body, suspects_pr_url):
         self._ready()
         started = self._now()
         text = body + (f"\n\nSuspected change: {suspects_pr_url}" if suspects_pr_url else "")
@@ -391,6 +457,15 @@ class Runner:
         The route record keeps the router's answer and its abstention and names who decided; the
         router is not asked again. run(item_id) then goes on from plan. approver_kind and
         active_minutes go on the log's lane line, as for run()."""
+        from .checkout_lease import checkout_lease
+        from ..pdd.bend_manifest import refuse_python_fallback
+
+        with checkout_lease(self.repo):
+            if lane == "test":
+                refuse_python_fallback(self.repo, self.config.pdd, [item_id])
+            return self._assign_lane(item_id, lane, by, approver_kind, active_minutes)
+
+    def _assign_lane(self, item_id, lane, by, approver_kind, active_minutes):
         if lane not in ("proof", "test"):
             raise ValueError(f"a person assigns the proof or test lane, not {lane!r}")
         item = load(self.record_path).item(item_id)
@@ -414,6 +489,12 @@ class Runner:
         infrastructure failure did, so the run does not count as finished (gates/MISSION.md, "Factory log"). The
         last end line counts, so a later run() that merges the item still ends it delivered. A merged item is
         delivered, and run() writes that end line, so it is refused here."""
+        from .checkout_lease import checkout_lease
+
+        with checkout_lease(self.repo):
+            return self._end_item(item_id, outcome)
+
+    def _end_item(self, item_id, outcome):
         if outcome not in ("stopped", "infra"):
             raise ValueError(f"an end line outside run() has outcome stopped or infra, not {outcome!r}")
         item = load(self.record_path).item(item_id)
@@ -436,7 +517,11 @@ class Runner:
         self._save(item)
         self._stage = name
         try:
-            status, evidence = getattr(self, f"_{name}")(item)
+            if self._bend_lease is not None and name in ("pr", "ci", "approve", "merge", "deploy", "smoke"):
+                from .bend_release import run_stage
+                status, evidence = run_stage(self, item, name)
+            else:
+                status, evidence = getattr(self, f"_{name}")(item)
         except Paused as exc:  # STOP or the day cap refused an agent call: a later run resumes the stage
             status, evidence, self._paused = "waiting", str(exc), True
         except Exception as exc:  # the stage boundary: record any failure and stop
@@ -452,6 +537,12 @@ class Runner:
     def _restart(self, item: Item, name: str) -> None:
         keep = {OBSERVE, *STAGES[:STAGES.index(name)]}  # observe is recorded once, by observe_incident, and kept
         item.stages = [s for s in item.stages if s.name in keep]
+        if self._bend_lease is not None and STAGES.index(name) <= STAGES.index("verify"):
+            item.receipt = None
+            for key in ("verified_sha", "bend_gate_sha256", "bend_receipt_commit", "bend_tested_commit",
+                        "receipt_counts", "bend_receipt_counts", "bend_last_check_commit", "bend_last_check_gate_sha256",
+                        "bend_delivery"):
+                item.metrics.pop(key, None)
 
     # ------------------------------------------------------------ stages
     def _intake(self, item: Item) -> tuple[str, str]:
@@ -510,6 +601,17 @@ class Runner:
         from ..pdd.intent import parse_cards
 
         branch = self._checkout(item)
+        if self._bend_lease is not None:
+            from . import bend_agents
+            from .bend_state import review_pins
+
+            self._bend_lease.invalidate_review()
+            authored = bend_agents.plan(self, item)
+            if authored.blocked:
+                raise StageError(f"Bend plan needs a person: {authored.blocked}")
+            sha = self._commit(f"{item.id}: draft Bend laws and independent boundary checks")
+            self._bend_lease.record_review(*review_pins(self.repo, item.id, specs_dir=self.config.pdd.specs_dir))
+            return "passed", f"{branch} at {sha or self._git('rev-parse', 'HEAD')}: Bend laws drafted, not approved"
         wi = self._work_item(item)
         if item.metrics.get("issue_sha") not in (None, _issue_sha(wi)):
             raise StageError(f"{item.issue_url} changed since intake read it: rerun with --restart-from intake "
@@ -547,8 +649,10 @@ class Runner:
         call of their own, which may change those files and nothing else, before the spec is approved. Their digests go
         to specs/<id>/checks.json, inside the spec hash decide freezes. A check on a path implement and fix may not
         change, or outside the repository, is refused before any agent writes it. Returns the checks."""
+        from ..pdd.bend_manifest import frozen_bend_paths
+
         spec_dir = self._spec_dir(item)
-        paths, manifest = frozen_paths(spec_dir), spec_dir / FROZEN_FILE
+        paths, manifest = frozen_bend_paths(self.repo, self.config.pdd, item.id), spec_dir / FROZEN_FILE
         if not paths:
             manifest.unlink(missing_ok=True)  # the runner alone writes it, and a replan may drop every check
             return []
@@ -613,16 +717,27 @@ class Runner:
 
         self._checkout(item)
         lane = self._lane(item)
-        if lane != "proof":
+        native = self._bend_lease is not None
+        if not native and lane != "proof":
             return "skipped", f"{lane} lane: no formal spec and no decision cards; a person reviews the pull request"
         spec_dir = self._spec_dir(item)
-        if self._abstained(item):
+        if not native and self._abstained(item):
             d0 = self._card_d0(item, spec_dir)
             if d0 is not None:
                 return d0
         problems = self.prover.validate_cards(spec_dir)
         if problems:
             return "waiting", f"{len(problems)} decision card(s) need an answer and an approver: " + "; ".join(problems)
+        if native:
+            from .bend_workflow import assert_current_issue, current_approval
+
+            assert_current_issue(self, item)
+            approval = current_approval(self, item, self._bend_lease)
+            if approval is None:
+                return "waiting", f"review both law pins with `ontofactory bend-approval {item.id}`"
+            item.metrics["bend_epoch"] = approval.epoch
+            # The protected operator action, not the identity of this resume caller, is what decide records.
+            self._human = {"approver_kind": "person", "active_minutes": 0.0}
         cards = parse_cards((spec_dir / CARDS_FILE).read_text(encoding="utf-8"))
         approvals = {str(c.number): _card_sig(c) for c in cards}
         contract = spec_hash(spec_dir, skip=(CARDS_FILE,))
@@ -641,7 +756,8 @@ class Runner:
         if answered:  # the answers a person gave since decide last passed
             self._log(item, "human", action="card", **(self._human or self._person(None, 0.0)), cards=answered,
                       by=names)
-        simulated = "; approvals in this sandbox are simulated" if self.config.approval.approver else ""
+        simulated = (f"; Bend laws approved by local operator {approval.by}" if native else
+                     "; approvals in this sandbox are simulated" if self.config.approval.approver else "")
         return "passed", (f"every decision card answered; approved by {names}{simulated}; spec frozen at "
                           f"{frozen[:12]}" + (f"; commit {sha}" if sha else ""))
 
@@ -683,6 +799,20 @@ class Runner:
         the proof lane, as a plan_test agent does: what it changed is undone, an acted agent-escalation line comes
         before the lane:proof label, and plan starts again in the proof lane (this stage is skipped)."""
         branch = self._checkout(item)
+        if self._bend_lease is not None:
+            from . import bend_agents
+            from .bend_workflow import assert_current_issue, current_approval
+
+            assert_current_issue(self, item)
+            approval = current_approval(self, item, self._bend_lease)
+            if approval is None or approval.epoch != item.metrics.get("bend_epoch"):
+                return "waiting", "Bend approval changed; restart from decide"
+            self._bend_lease.reserve_implementation(approval)
+            authored = bend_agents.implement(self, item)
+            sha = self._commit(f"{item.id}: author approved Bend component and proof")
+            if authored.blocked:
+                self._block(item, "Bend implementation", authored.blocked, list(authored.new_cards), [])
+            return "passed", f"{branch} at {sha or self._git('rev-parse', 'HEAD')}: proof authored, not verified"
         name = "implement" if self._lane(item) == "proof" else "implement_test"
         # before the snapshot: a rebuilt ontology writes its cache
         prompt, brief = self._render(name, self._values(item))
@@ -708,6 +838,30 @@ class Runner:
 
     def _verify(self, item: Item) -> tuple[str, str]:
         self._checkout(item)
+        if self._bend_lease is not None:
+            from .attempts import native_decision
+            from .bend_gate import runner_gate
+            from .bend_receipt import publish, record_publication
+
+            gate = runner_gate(self, item)
+            receipt = publish(self.repo, self.config, item.id, self._bend_lease)
+            outputs = [f"{self._spec_rel(item)}/{f}" for f in (RECEIPT_FILE, RECEIPT_JSON)]
+            commit = self._git("rev-parse", "HEAD")
+            if not self._bend_lease.has_publication(receipt["gate_sha256"], commit):
+                self._git("add", "--", *outputs)
+                self._git("commit", "--no-verify", "--only", "-m", f"{item.id}: verified Bend receipt", "--", *outputs)
+                commit = self._git("rev-parse", "HEAD")
+                record_publication(self.repo, self.config, item.id, self._bend_lease, receipt, commit)
+            counts = {s: sum(r["status"] == s for r in receipt["requirements"].values())
+                      for s in ("bend-proved", "runtime-tested")}
+            item.receipt = {"schema": receipt["schema"], "gate_sha256": receipt["gate_sha256"], "requirements": counts}
+            approval = self._bend_lease.approval(gate["approval_sha256"], gate["spec_sha256"])
+            item.metrics.update(bend_gate_sha256=receipt["gate_sha256"], bend_tested_commit=receipt["gate"]["revision"],
+                                bend_receipt_commit=commit, verified_sha=commit, bend_last_check_commit=gate["revision"],
+                                bend_last_check_gate_sha256=self._bend_lease.checkpoint(approval).application_sha256)
+            self._log(item, "decision", **native_decision(receipt, commit))
+            return "passed", (f"Bend kernel and application gates passed; {gate['suite']}; "
+                              f"fails before this change: {gate['fail_to_pass']}")
         if self._lane(item) != "proof":
             return self._verify_tests(item)
         spec_dir = self._spec_dir(item)
@@ -1102,7 +1256,7 @@ class Runner:
         """An agent stopped on a contract problem. In the proof lane its new card reopens decide, so
         the next run waits there until a person answers it. Always raises StageError."""
         still = "; open problems: " + "; ".join(problems) if problems else ""
-        if self._lane(item) != "proof" or not new:
+        if (self._bend_lease is None and self._lane(item) != "proof") or not new:
             missing = "" if new else f" but appended no decision card to {CARDS_FILE}"
             raise StageError(f"{who} stopped with {line!r}{missing}: a person must look{still}")
         decide = item.stage("decide")
@@ -1373,7 +1527,11 @@ class Runner:
         workflow and opens no PR round."""
         if sha not in self._published:
             if not self._git("branch", "-r", "--contains", sha):
-                self._push(f"{sha}:refs/ontofactory/{item_id}/{sha}")
+                if self._bend_transport_policy is not None:
+                    from .bend_transport import push_log
+                    push_log(self.repo, self._bend_transport_policy, self.github, item_id, sha)
+                else:
+                    self._push(f"{sha}:refs/ontofactory/{item_id}/{sha}")
             self._published.add(sha)
 
     def _base(self, item: Item) -> str:
@@ -1698,7 +1856,8 @@ class Runner:
         # never a git.exe in the folder the factory runs from (resolve_program)
         hardened = ["-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false"]
         return subprocess.run([*resolve_program(["git"]), *hardened, *args], cwd=self.repo, capture_output=True,
-                              encoding="utf-8", errors="replace", env=env)
+                              encoding="utf-8", errors="replace", env=env, stdin=subprocess.DEVNULL,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
     def _push(self, refspec: str) -> None:
         """git push to origin; as the App when the GitHub wrapper has its token (GitHub.git_env), never the operator."""
@@ -2065,11 +2224,15 @@ def _default_router(config: Config, client=None):
 
 def _default_ontology(repo: Path, config: Config):
     from ontofactory.ontology import brief, impact_text
+    from ontofactory.pdd.bend_manifest import proof_inventory
 
     built: list = []
     words = adapter_words(config)
 
     def ontology_fn(work_item: WorkItem) -> tuple:
+        if built and (proof_inventory(repo, config.pdd)[1] or
+                      any(n["prov"].get("source", "").startswith("bend.") for n in built[0].nodes.values())):
+            built.clear()
         if not built:  # one build per runner until refresh(): declarations, code graph, source and every spec on disk
             built.append(repo_ontology(repo, config)[0])
         onto = built[0]
@@ -2085,8 +2248,11 @@ def repo_ontology(repo: Path, config: Config, graph=None) -> tuple:
     every spec under [pdd] specs_dir, and the code graph of [ontology] graph_paths, or `graph` in
     its place (replay --graph)."""
     from ontofactory.ontology import build_ontology
+    from ontofactory.pdd.bend_manifest import proof_inventory
 
-    graph = graph if graph is not None else repo_code_graph(repo, config)
+    if graph is None:
+        graph = (repo_code_graph(repo, config, "pyast") if proof_inventory(repo, config.pdd)[1]
+                 else repo_code_graph(repo, config))
     return build_ontology(config, root=repo, specs_dir=repo / config.pdd.specs_dir, code_graph=graph), graph
 
 

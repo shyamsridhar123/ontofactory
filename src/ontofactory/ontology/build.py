@@ -12,8 +12,9 @@ that come from name matching (a handler's dotted path, a naming convention, attr
 on the rows it loops over and in the helpers it passes them to) or that the code graph only inferred (graphify
 INFERRED and AMBIGUOUS) start proposed; a deterministic check against the source promotes them to confirmed or drops
 them, and each drop lands in onto.report["dropped"] with its reason. Spec edges (refinedBy, constrains, guards,
-verifies) stay proposed until verification evidence exists: the receipt.json that verify writes next to a spec, when
-it was made for the spec as it is now.
+verifies) stay proposed until verification evidence exists. Python receipts must match the spec hash. Bend claims
+require a current host-authenticated receipt in the same checkout; a saved graph records that observation, not a
+new verification.
 Source is read with ontofactory.pyast and never imported.
 """
 
@@ -28,6 +29,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from ontofactory import pyast
+from ontofactory.config import CONFIG_FILE, Config, PddConfig, load_config
+from ontofactory.pdd import bend_manifest
 from ontofactory.pdd.intent import parse_intent, spec_dir_hash
 
 from .autoontology import ColumnInput, evaluate_rules
@@ -38,6 +41,7 @@ GOOD = ("confirmed", "certified")
 EVIDENCE = ("proved", "checked")
 SPEC_PROPOSED = {"status": "proposed", "confidence": 0.5}
 RECEIPT_JSON = "receipt.json"  # verify's evidence for one spec (lifecycle runner, `ontofactory receipt`)
+BEND_RECEIPT_V1 = "ontofactory.bend-receipt/v1"
 
 # Field flags a definition states: copy, edit after the record is locked, field-level access and derived values. A
 # field keeps each one its source states, an explicit 0 included, and no other.
@@ -71,6 +75,65 @@ class Source:
         return _rel(path, self.base)
 
 
+@dataclass(frozen=True)
+class _SpecInput:
+    directory: Path
+    root: Path
+    authority: Config | None
+    legacy: dict | None
+
+
+def _spec_inputs(specs: Path, repo: Path, config: object, warnings: list[str]) -> tuple[list[_SpecInput], set[str]]:
+    pdd = config.pdd if isinstance(config, Config) else PddConfig(bend_items=_setting(config, "bend_items") or [])
+    # An explicit specs path may belong to a different checkout. Its enrollment can only add obligations.
+    owner = next((p for p in specs.parents if p == repo or (p / ".git").exists() or (p / CONFIG_FILE).is_file()),
+                 specs.parent)
+    try:
+        enrolled = bend_manifest.enrolled_items(repo, pdd)
+        required = set(enrolled)
+        if owner != repo:
+            required.update(bend_manifest.enrolled_items(owner, PddConfig()))
+        for checkout in {owner, repo}:
+            if (checkout / CONFIG_FILE).is_file():
+                required.update(load_config(checkout).pdd.bend_items)
+    except (OSError, ValueError):
+        warnings.append("cannot read Bend enrollment; no spec evidence used")
+        enrolled = None
+        required = set()
+    native_items = {name.casefold() for name in required}
+    inputs = []
+    if not specs.is_dir():
+        warnings.append(f"specs dir {specs.name} does not exist")
+        return inputs, native_items
+    for directory in sorted(p for p in specs.iterdir() if p.is_dir()):
+        item = directory.name
+        try:
+            marker = bend_manifest.has_manifest(specs, item)
+        except (OSError, ValueError) as exc:
+            warnings.append(f"{item}: {exc}")
+            native_items.add(item.casefold())
+            continue
+        native = marker or enrolled is None or item.casefold() in native_items
+        data = None
+        path = directory / RECEIPT_JSON
+        if not native and path.is_file():
+            try:
+                data = json.loads(path.read_bytes(), object_pairs_hook=bend_manifest._unique_pairs)
+                if not isinstance(data, dict):
+                    raise ValueError("expected a receipt object")
+                # Detached or unknown-version native receipts can deny a fallback, never authorize one.
+                native = not {"schema", "gate_sha256", "kernel"}.isdisjoint(data)
+            except (OSError, ValueError, RecursionError) as exc:
+                warnings.append(f"{_rel(path, specs.parent)}: unreadable ({exc})")
+                data = None
+        if native:
+            native_items.add(item.casefold())
+        authority = (config if isinstance(config, Config) and enrolled and item in enrolled and owner == repo
+                     and specs == repo / pdd.specs_dir else None)
+        inputs.append(_SpecInput(directory, owner, authority, None if native else data))
+    return inputs, native_items
+
+
 def build_ontology(config: object = None, *, root: str | Path | None = None, specs_dir: str | Path | None = None,
                    code_paths: Iterable[PathSpec] | None = None, code_graph: object = None,
                    **settings: Iterable[PathSpec]) -> Ontology:
@@ -102,8 +165,14 @@ def build_ontology(config: object = None, *, root: str | Path | None = None, spe
 
     onto = Ontology()
     onto.meta = {"adapters": {adapter.name: adapter.VERSION for adapter, _ in chosen}}
-    if code_graph is not None:
-        onto.merge(code_graph if isinstance(code_graph, Ontology) else from_code_graph(code_graph))
+    spec_warnings = []
+    repo = base.absolute()
+    inputs, native_items = _spec_inputs(_abs(specs, base).absolute(), repo, config, spec_warnings) \
+        if specs else ([], set())
+    if isinstance(code_graph, Ontology):
+        onto.merge(code_graph, exclude=_native_records(code_graph, native_items))
+    elif code_graph is not None:
+        onto.merge(from_code_graph(code_graph))
     adapters = [adapter for adapter, _ in chosen]
     emit = Emit(onto, Code(roots + [(s.package, s.root) for s in code], registry.idioms(adapters)), code,
                 frozenset().union(*(adapter.ignored_attrs for adapter in adapters)))
@@ -113,8 +182,12 @@ def build_ontology(config: object = None, *, root: str | Path | None = None, spe
     emit.flow()
     fill_pii(onto.nodes.values())
     apply_inferred(emit, [str(p) for p in _pick(inferred, config, "inferred")], base)
-    if specs:
-        emit.specs(_abs(specs, base))
+    onto.report["warnings"].extend(spec_warnings)
+    for entry in inputs:
+        if entry.directory.name.casefold() in native_items:
+            emit.bend_spec(entry.directory, entry.root, entry.authority)
+        else:
+            emit.python_spec(entry.directory, entry.legacy)
     promote_evidenced(onto)
     onto.report["dropped"].sort(key=lambda d: (d["src"], d["rel"], d["dst"], d["reason"]))
     return onto
@@ -137,7 +210,7 @@ def from_code_graph(graph: object) -> Ontology:
     ids: dict[str, str] = {}
     for n in graph.nodes:
         cls = CODE_CLASSES.get(n.get("kind"))
-        if cls is None:
+        if cls is None or n["id"].startswith("bend:"):
             continue
         ids[n["id"]] = f"{cls}:{n['id']}"
         where = f"{_graph_ref(n['file'], roots)}:{n.get('line') or 1}" if n.get("file") else ""
@@ -164,16 +237,19 @@ def promote_evidenced(onto: Ontology) -> None:
     props.status is proved or checked is confirmed, with its refinedBy and constrains edges; otherwise
     they are proposed. A Requirement is confirmed when it has contracts and all are confirmed. A
     Trusted entry, its guards edge, its test and the verifies edge are confirmed when the test node's
-    props.result is "passed". Records not from a spec, and certified or ambiguous ones, are untouched.
+    props.result is "passed". Bend records never take their authority from graph edges. Records not
+    from a Python spec, and certified or ambiguous ones, are untouched.
     """
     for contract in onto.nodes_of("Contract"):
+        if _bend_id(contract["id"]):
+            continue  # Native status is set only by the authenticated receipt, never inferred from graph edges.
         ok = any(_proves(onto, e) for e in onto.inn(contract["id"], "evidences"))
         _settle([contract, *onto.inn(contract["id"], "refinedBy"), *onto.out(contract["id"], "constrains")], ok)
     for req in onto.nodes_of("Requirement"):
         contracts = [onto.nodes[e["dst"]] for e in onto.out(req["id"], "refinedBy") if e["dst"] in onto.nodes]
-        _settle([req], bool(contracts) and all(c["status"] in GOOD for c in contracts))
+        _settle([req], bool(contracts) and all(c["status"] in GOOD and not _bend_id(c["id"]) for c in contracts))
     for trusted in onto.nodes_of("Trusted"):
-        checks = onto.inn(trusted["id"], "verifies")
+        checks = [e for e in onto.inn(trusted["id"], "verifies") if not _bend_id(e["src"])]
         tests = [onto.nodes[e["src"]] for e in checks if e["src"] in onto.nodes]
         ok = any(t["props"].get("result") == "passed" for t in tests)
         _settle([trusted, *onto.out(trusted["id"], "guards"), *checks, *tests], ok)
@@ -188,7 +264,7 @@ def record_evidence(onto: Ontology, item: str, clause_results: Iterable = (), tr
     """
     for r in clause_results:
         contract = f"Contract:{item}.{r.clause}"
-        if contract not in onto.nodes:
+        if contract not in onto.nodes or _bend_id(contract):
             continue
         ver = f"Verification:{item}.{r.clause}"
         prov = {"source": "pdd.verify", "ref": f"{item}.{r.clause}"}
@@ -196,7 +272,7 @@ def record_evidence(onto: Ontology, item: str, clause_results: Iterable = (), tr
             "status": r.status, "method": r.method, "inputs_checked": getattr(r, "inputs_checked", 0)})
         onto.add_edge(ver, "evidences", contract, prov=prov)
     for t in trusted_results:
-        if f"Test:{t.test}" in onto.nodes:
+        if f"Test:{t.test}" in onto.nodes and not _bend_id(f"Test:{t.test}"):
             onto.add_node(f"Test:{t.test}", props={"result": t.status}, status="proposed")
     promote_evidenced(onto)
 
@@ -222,7 +298,26 @@ def fill_pii(nodes: Iterable[dict]) -> None:
 def _proves(onto: Ontology, edge: dict) -> bool:
     src = onto.nodes.get(edge["src"])
     return (edge["status"] in GOOD and src is not None and src["cls"] == "Verification"
-            and src["props"].get("status") in EVIDENCE)
+            and not _bend_id(src["id"]) and src["props"].get("status") in EVIDENCE)
+
+
+def _bend_id(nid: str) -> bool:
+    return nid.partition(":")[2].startswith("bend:")
+
+
+def _native_records(graph: Ontology, items: set[str]) -> frozenset[str]:
+    """A code graph, even an exported ontology, cannot supply native evidence to a new build."""
+    spec_classes = {"Requirement", "Contract", "Verification", "Trusted", "Receipt"}
+    excluded = {n["id"] for n in graph.nodes.values() if n["prov"].get("source", "").startswith("bend.")
+                or (n["cls"] in spec_classes and str(n["props"].get("item", "")).casefold() in items)}
+    # Include dangling endpoints: a spec read later can supply the other half of an imported edge.
+    endpoints = graph.nodes.keys() | {nid for src, _, dst in graph.edges for nid in (src, dst)}
+    for nid in endpoints:
+        cls, _, key = nid.partition(":")
+        if ((cls in {"Contract", "Verification", "Test", "Symbol", "Receipt"} and key.startswith("bend:"))
+                or (cls in spec_classes and key.rpartition(".")[0].casefold() in items)):
+            excluded.add(nid)
+    return frozenset(excluded)
 
 
 def _settle(records: Iterable[dict], ok: bool) -> None:
@@ -478,40 +573,88 @@ class Emit:
                            prov={"source": "ast", "ref": ref})
 
     # ---------------------------------------------------------------- specs (proposed until evidence)
-    def specs(self, specs_dir: Path) -> None:
-        if not specs_dir.is_dir():  # named from its parent, as spec refs are, so copies of a repo build the same bytes
-            self.warn(f"specs dir {specs_dir.name} does not exist")
-            return
-        for item_dir in sorted(p for p in specs_dir.iterdir() if p.is_dir()):
-            reqs = self.requirements(item_dir, specs_dir.parent)
-            path = item_dir / "contracts.py"
-            if path.is_file():
-                self.contracts(item_dir.name, path, reqs, specs_dir.parent)
-                self.evidence(item_dir, specs_dir.parent)
+    def python_spec(self, item_dir: Path, data: dict | None) -> None:
+        base = item_dir.parent.parent  # retain legacy provenance refs
+        reqs = self.requirements(item_dir, base)
+        path = item_dir / "contracts.py"
+        if path.is_file():
+            self.contracts(item_dir.name, path, reqs, base)
+            if data is not None:
+                if data.get("spec_hash") != spec_dir_hash(item_dir):
+                    ref = _rel(item_dir / RECEIPT_JSON, base)
+                    self.warn(f"{ref}: written for another version of the spec; its evidence is not used")
+                    return
+                record_evidence(self.onto, item_dir.name, [SimpleNamespace(**c) for c in data.get("clauses", [])],
+                                [SimpleNamespace(**t) for t in data.get("trusted", [])])
 
-    def evidence(self, item_dir: Path, base: Path) -> None:
-        """Clause and trusted-test results from receipt.json, used only when verify wrote it for the
-        spec exactly as it is now (its spec_hash matches)."""
-        path = item_dir / RECEIPT_JSON
-        if not path.is_file():
-            return
+    def bend_spec(self, item_dir: Path, base: Path, authority: Config | None) -> None:
+        from ontofactory.lifecycle.bend_receipt import authenticated_receipt
+
+        spec = item_dir.relative_to(base).as_posix()
+        item = item_dir.name
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except ValueError as exc:
-            self.warn(f"{_rel(path, base)}: unreadable ({exc})")
+            bend_manifest._checked_path(base, f"{spec}/intent.md")
+            reqs = self.requirements(item_dir, base, source="bend.intent")
+            manifest = bend_manifest.load_manifest(base, item_dir.parent.relative_to(base).as_posix(), item)
+        except (ValueError, OSError, RecursionError) as exc:
+            self.warn(f"{spec}: unverified Bend spec ({exc})")
             return
-        if data.get("spec_hash") != spec_dir_hash(item_dir):
-            self.warn(f"{_rel(path, base)}: written for another version of the spec; its evidence is not used")
-            return
-        record_evidence(self.onto, item_dir.name, [SimpleNamespace(**c) for c in data.get("clauses", [])],
-                        [SimpleNamespace(**t) for t in data.get("trusted", [])])
+        receipt = authenticated_receipt(base, authority, item) if authority is not None else None
+        if receipt is not None and (receipt.get("schema") != BEND_RECEIPT_V1 or receipt.get("item") != item
+                                    or set(receipt["requirements"]) != reqs):
+            receipt = None
+        if receipt is None:
+            self.warn(f"{spec}: no authenticated current Bend receipt; claims remain proposed")
+            prov = {"source": "bend.manifest", "ref": f"{spec}/bend.json"}
+            subject = f"bend:{manifest.subject}#{manifest.entrypoint}"
+            laws, tests = dict(manifest.laws), dict(manifest.boundary_tests)
+            rows = {r: {"laws": laws.get(r, ()), "tests": tests.get(r, ()), "status": "unverified"} for r in reqs}
+            state = SPEC_PROPOSED
+        else:
+            prov = {"source": "bend.receipt", "ref": f"{spec}/{RECEIPT_JSON}", "gate_sha256": receipt["gate_sha256"]}
+            subject, rows = receipt["subject"], receipt["requirements"]
+            scope = {k: receipt[k] for k in ("domain", "interface", "proof")}
+            state = {}  # confirmed at this gate, not certified and not a new verification run
+            gate = receipt["gate"]
+            self.onto.add_node(f"Receipt:bend:{item}", label=f"{item} Bend receipt", prov=prov, props={
+                "subject": subject, **scope, **{k: gate[k] for k in ("revision", "kernel_sha256", "binary_sha256")},
+                "diagnostics_sha256": receipt["kernel"]["diagnostics_sha256"]})
+        sym = f"Symbol:{subject}"
+        self.onto.add_node(sym, label=subject, props={"kind": "bend-entrypoint"}, prov=prov, **state)
+        for rid, row in rows.items():
+            req = f"Requirement:{item}.{rid}"
+            if receipt is not None:
+                wording = self.onto.nodes[req]["props"]["text"]
+                self.onto.add_node(req, label=f"{wording} [{row['status']}]", props={"evidence": row["status"]}, prov=prov)
+                self.onto.add_edge(f"Receipt:bend:{item}", "covers", req, prov=prov)
+            for kind, ids, result in (("law", row["laws"], "bend-proved"), ("runtime", row["tests"], "runtime-tested")):
+                strength = result if receipt is not None else "unverified"
+                for raw in ids:
+                    key = f"bend:{item}:{kind}:{raw}"
+                    cid = f"Contract:{key}"
+                    text = f"Bend {kind}: {raw} [{strength}]"
+                    self.onto.add_node(cid, label=text, props={"item": item, "clause": raw, "kind": kind,
+                                       "evidence": strength, "text": text}, prov=prov, **state)
+                    self.onto.add_edge(req, "refinedBy", cid, prov=prov, **state)
+                    if kind == "law":
+                        self.onto.add_edge(cid, "constrains", sym, prov=prov, **state)
+                        if receipt is not None:
+                            ver = f"Verification:{key}"
+                            self.onto.add_node(ver, label=text, props={"status": strength, "method": "bend-kernel"},
+                                               prov=prov)
+                            self.onto.add_edge(ver, "evidences", cid, prov=prov)
+                    else:
+                        test = f"Test:bend:{item}:{raw}"
+                        props = {"nodeid": raw} | ({"result": "passed"} if receipt is not None else {})
+                        self.onto.add_node(test, label=text, props=props, prov=prov, **state)
+                        self.onto.add_edge(test, "verifies", cid, prov=prov, **state)
 
-    def requirements(self, item_dir: Path, base: Path) -> set[str]:
+    def requirements(self, item_dir: Path, base: Path, source: str = "spec.intent") -> set[str]:
         path = item_dir / "intent.md"
         if not path.is_file():
             return set()
-        prov = {"source": "spec.intent", "ref": _rel(path, base)}
-        found = parse_intent(path.read_text(encoding="utf-8")).requirements
+        prov = {"source": source, "ref": _rel(path, base)}
+        found = parse_intent(path.read_text(encoding="utf-8-sig")).requirements
         for rid, text in found.items():
             self.onto.add_node(f"Requirement:{item_dir.name}.{rid}", label=text or rid, prov=prov, **SPEC_PROPOSED,
                                props={"item": item_dir.name, "requirement": rid, "text": text})
@@ -546,7 +689,7 @@ class Emit:
             self.onto.add_node(tid, label=t["assumes"] or t["id"], props=props, prov=prov, **SPEC_PROPOSED)
             if t["guards"]:
                 self.onto.add_edge(tid, "guards", self.target(t["guards"], prov), prov=prov, **SPEC_PROPOSED)
-            if t["test"]:
+            if t["test"] and not _bend_id(f"Test:{t['test']}"):
                 test = f"Test:{t['test']}"
                 self.onto.add_node(test, label=t["test"], props={"nodeid": t["test"]}, prov=prov, **SPEC_PROPOSED)
                 self.onto.add_edge(test, "verifies", tid, prov=prov, **SPEC_PROPOSED)

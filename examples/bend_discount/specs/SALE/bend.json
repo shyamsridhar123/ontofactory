@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "item": "SALE",
+  "subject": "app/policy.bend",
+  "entrypoint": "permit",
+  "domain": "Whole basis points from 0 to 10000 inclusive; Boolean manager approval.",
+  "interface": "permit(basis_points: U32, manager_approved: Bool) -> Bool",
+  "sources": ["app/main.bend"],
+  "glue": ["bridge.py"],
+  "proof": "proofs/SALE/PROOF.bend",
+  "law_helpers": [],
+  "proof_helpers": [],
+  "laws": {"R1": ["unapproved_limit"], "R2": ["approved_allowed"]},
+  "boundary_tests": {
+    "R3": [
+      "tests/test_bridge.py::test_discount_boundaries",
+      "tests/test_oracle.py::test_real_component_agrees_with_reference_only_on_shared_domain",
+      "tests/test_bridge_contract.py::test_runtime_artifact_is_mounted_read_only_and_executable",
+      "tests/test_bridge_contract.py::test_bridge_rejects_bad_inputs_before_opening_a_program",
+      "tests/test_bridge_contract.py::test_bridge_rejects_substituted_program_without_running_it",
+      "tests/test_bridge_contract.py::test_bridge_decodes_actual_native_decision",
+      "tests/test_bridge_contract.py::test_bridge_never_defaults_to_allow"
+    ]
+  }
+}

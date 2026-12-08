@@ -1,0 +1,428 @@
+"""Host-only delivery of the accepted Bend reference application; checkout commands never decide release."""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import time
+from pathlib import Path
+
+from ..pdd.bend import check_bend
+from ..pdd.bend_app_snapshot import GitInputs
+from ..pdd.bend_evidence import BendOutcome
+from ..pdd.bend_manifest import load_manifest
+from . import bend_gate as gates, bend_receipt as receipts, bend_state as state, bend_transport
+from .integrity import _commit
+
+
+def _wire(obj):
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+
+
+def _sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def tree_id(repo, revision):
+    return _commit(state._read_git(repo, "rev-parse", _commit(revision) + "^{tree}").decode().strip())
+
+
+def check_squash(repo, merged, base, expected_tree):
+    parents = state._read_git(repo, "rev-list", "--parents", "-n", "1", _commit(merged)).decode().split()
+    if parents != [merged, _commit(base)] or tree_id(repo, merged) != _commit(expected_tree):
+        raise ValueError("squash merge does not have the CI-approved parent and exact candidate tree")
+
+
+def guard_controls(repo, base, head):
+    changed = state._read_git(repo, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z",
+                              _commit(base), _commit(head), "--")
+    for raw in changed.split(b"\0"):
+        parts = raw.lower().split(b"/")
+        if parts[0] in {b".github", b".ontofactory", b".claude"} or parts[-1] in {b".gitmodules", b".gitattributes"}:
+            raise ValueError("enrolled product cannot change delivery controls; review infrastructure separately")
+
+
+def _reference(repo, manifest):
+    data = json.loads((repo / manifest.spec / "bend.json").read_bytes())
+    if data["glue"] != ["bridge.py"] or manifest.entrypoint != "permit":
+        raise ValueError("only the approved Python discount bridge/permit release interface is supported")
+    return data["glue"]
+
+
+def require_binding(runner, policy):
+    token = getattr(runner.github, "token", None)
+    if (policy.repository != runner.config.project.github or policy.repository != runner.github.repo
+            or policy.base_branch != runner.config.project.default_branch
+            or not runner.config.project.github_app or not callable(token)
+            or type(getattr(token, "app_id", None)) is not int or token.app_id != policy.app_id
+            or getattr(token, "repo", None) != policy.repository):
+        raise ValueError("Bend release requires the operator-selected repository, branch and factory GitHub App")
+
+
+def reconciled_rejection(gh, policy, journal):
+    """A closed unmerged PR or a definite synchronous rejection can be abandoned. A timeout alone cannot."""
+    intent, ctx = journal.get("intent"), journal["context"]
+    if not intent or journal.get("merged") or not policy or (policy.repository, policy.sha256) != (ctx["repository"], ctx["policy"]):
+        return None
+    view = gh.release_pr(journal["pr"])
+    if (view["merged"] or view["number"] != journal["pr"] or view["base_repo"] != policy.repository
+            or view["head_repo"] != policy.repository or view["base_ref"] != policy.base_branch
+            or view["head_ref"] != "factory/" + ctx["item"]):
+        return None
+    if view["state"] == "closed":
+        return {**journal, "intent": None, "review": None, "rejected": None, "pr": None, "pr_intent": False}
+    if view["state"] == "open" and journal.get("rejected") == intent:
+        return {**journal, "intent": None, "review": None, "rejected": None}
+    return None
+
+
+class Delivery:
+    def __init__(self, runner, item, policy):
+        require_binding(runner, policy)
+        self.r, self.i, self.p = runner, item, policy
+        self.repo, self.lease, self.gh = runner.repo, runner._bend_lease, runner.github
+        self.receipt = receipts._authenticated_on_lease(self.repo, runner.config, item.id, self.lease)
+        if not self.receipt:
+            raise ValueError("no fresh authenticated Bend receipt")
+        self.gate = self.receipt["gate"]
+        self.head = gates.head_commit(self.repo)
+        self.pin = self.receipt["gate_sha256"]
+        if not self.lease.has_publication(self.pin, self.head):
+            raise ValueError("current checkout is not the host-issued Bend receipt commit")
+        self.base, self.branch = self.gate["base"], "factory/" + item.id
+        self.context = dict(version=1, repository=policy.repository, item=item.id, head=self.head,
+                            base=self.base, policy=policy.sha256, gate=self.pin, factory=runner.commit)
+        self.journal = self.lease.delivery_checkpoint()
+
+    def save(self, *, blobs=(), **fields):
+        self.journal = {**self.journal, **fields}
+        self.lease.save_delivery(self.journal, blobs=blobs)
+        # A display copy for metrics; every authorization above/below reads the protected journal instead.
+        self.i.metrics["bend_delivery"] = {"receipt_head": self.head, "gate_sha256": self.pin,
+            "binary_sha256": self.gate["binary_sha256"],
+            **{k: self.journal[k] for k in ("pr", "ci", "check", "review", "merged", "release", "smoked")
+               if self.journal.get(k) is not None}}
+
+    def active(self):
+        if self.journal.get("context") != self.context:
+            raise ValueError("release policy, factory or candidate changed; start a new checked delivery")
+        number = self.journal.get("pr")
+        if type(number) is not int or number <= 0:
+            raise ValueError("no protected pull request identity")
+        return number
+
+    def view(self, *, merged=None):
+        number = self.active()
+        view = self.gh.release_pr(number)
+        if (view["number"] != number or view["head_repo"] != self.p.repository or view["base_repo"] != self.p.repository
+                or view["head_ref"] != self.branch or view["base_ref"] != self.p.base_branch
+                or view["head_sha"] != self.head):
+            raise ValueError("release pull request no longer matches the recorded repository, branches and head")
+        if merged is not None and view["merged"] is not merged:
+            raise ValueError("unexpected pull request merge state")
+        if not view["merged"] and (view["state"] != "open" or view["base_sha"] != self.base
+                                   or self.gh.branch_head(self.p.base_branch) != self.base):
+            raise ValueError("PR is closed or the base changed; refresh the candidate on the current base")
+        return view
+
+    def pr(self):
+        if self.journal.get("merged") or self.journal.get("intent"):
+            raise ValueError("cannot reopen publication during or after a protected merge")
+        self.branch_protection()
+        if self.gh.branch_head(self.p.base_branch) != self.base:
+            raise ValueError("default branch moved before publication")
+        m = load_manifest(self.repo, self.r.config.pdd.specs_dir, self.i.id)
+        _reference(self.repo, m)
+        guard_controls(self.repo, self.base, self.head)
+        self.revoke_check()
+        if self.journal.get("context") != self.context:
+            if self.journal.get("intent") or self.journal.get("merged"):
+                raise ValueError("previous merge attempt needs reconciliation, not a replacement release")
+            old = self.journal.get("pr") if self.journal.get("context", {}).get("repository") == self.p.repository else None
+            self.journal = {"context": self.context, "pr": old}
+            self.save()
+        bend_transport.push_head(self.repo, self.p, self.gh, self.branch, self.head)
+        body = self.r._pr_body(self.i, receipts._encoded(self.receipt)["receipt.md"].decode())
+        if self.journal.get("pr"):
+            self.view(merged=False)
+            self.gh.pr_edit(self.active(), body)
+        else:
+            number = self.gh.find_release_pr(self.branch, self.p.base_branch) if self.journal.get("pr_intent") else None
+            if number is None:
+                self.save(pr_intent=True)
+                url = self.gh.pr_create(self.branch, self.p.base_branch, f"{self.i.id}: {self.i.title}", body)
+                pattern = rf"https://github\.com/{re.escape(self.p.repository)}/pull/([1-9][0-9]*)"
+                match = re.fullmatch(pattern, url)
+                if not match:
+                    raise ValueError("unexpected created pull request URL")
+                number = int(match[1])
+            self.save(pr=number)
+            self.view(merged=False)
+        self.i.pr_url = f"https://github.com/{self.p.repository}/pull/{self.active()}"
+        self.r._log(self.i, "push", head=self.head, pr=self.active())
+        return "passed", f"published verified receipt {self.head[:12]} to {self.i.pr_url}"
+
+    def branch_protection(self):
+        if not self.gh.bend_branch_protected(self.p.base_branch, self.p.app_id):
+            raise ValueError("server-side protection must require fresh human reviews and the trusted Bend App check")
+
+    def revoke_check(self):
+        ticket = self.journal.get("revoking") or self.journal.get("attempt")
+        if not ticket:
+            return
+        if ticket["repository"] != self.p.repository or ticket["app"] != self.p.app_id:
+            raise ValueError("the original repository and App must revoke their previous check before a new release")
+        self.save(check=None, ci=None, review=None, attempt=None, revoking=ticket)
+        self.gh.finish_bend_check(ticket["head"], ticket["run"], ticket["app"], None)
+        self.save(revoking=None)
+
+    def ci(self):
+        if self.journal.get("intent"):
+            raise ValueError("cannot replace CI during a merge attempt")
+        # A failed retry must not leave the old check, reviewer or artifact active.
+        number = self.active()
+        run = None
+        try:
+            self.revoke_check()
+            self.journal = {"context": self.context, "pr": number}
+            self.save()
+            self.view(merged=False)
+            run = self.gh.start_bend_check(self.head, self.p.app_id)
+            self.save(attempt={"repository": self.p.repository, "head": self.head, "run": run, "app": self.p.app_id})
+            with bend_transport.remote_checkout(self.repo, self.p, self.gh, self.branch, self.head, self.base) as clean:
+                m = load_manifest(clean, self.r.config.pdd.specs_dir, self.i.id)
+                glue_paths = _reference(clean, m)
+                guard_controls(clean, self.base, self.head)
+                for path, data in receipts._encoded(self.receipt).items():
+                    if not receipts._matches(clean / m.spec / path, data):
+                        raise ValueError("remote receipt differs from the issued receipt")
+                pins = state.contract_pins(clean, self.i.id, self.r.config.pdd.specs_dir)
+                approval = self.lease.approval(*pins)
+                if (not approval or approval.epoch != self.gate["epoch"] or
+                        gates.content_digest(clean, self.head, m.spec) != self.gate["content_sha256"]):
+                    raise ValueError("independent CI does not match the approved remote inputs")
+                check = check_bend(clean, m, revision=self.head, expected_approval=approval.native_sha256, image=gates.CPU_IMAGE)
+                if check.evidence.outcome != BendOutcome.KERNEL_ACCEPTED:
+                    raise ValueError(f"independent CI kernel did not accept: {check.evidence.outcome.value}")
+                kernel = check.evidence.to_bytes()
+                fresh, built = gates.application_check(clean, self.r.config, m, approval, self.base, self.head,
+                                                      kernel, _sha(kernel), gates.test_image())
+                if any(fresh[k] != v for k, v in self.gate.items() if k not in {"kernel_sha256", "revision"}):
+                    raise ValueError("independent CI differs from accepted product, executable, tools or tests")
+                git = GitInputs(clean, clean.parent, time.monotonic() + 60)
+                tree = git.tree(self.head)
+                glue = {p: git.blob(tree, p) for p in glue_paths}
+                ci = dict(context=self.context, pr=self.active(), tree=tree_id(clean, self.head), gate=fresh,
+                          diagnostics=check.evidence.diagnostics_sha256, glue={p: _sha(b) for p, b in glue.items()})
+            self.view(merged=False)
+            payload = _wire(ci)
+            pin = _sha(payload)
+            blobs = [("ci-gate", pin, payload), ("kernel", _sha(kernel), kernel),
+                     ("diagnostics", ci["diagnostics"], check.diagnostics),
+                     ("release-file", fresh["binary_sha256"], built.binary),
+                     *(("release-file", ci["glue"][p], b) for p, b in glue.items())]
+            self.save(blobs=blobs, ci=pin)
+            self.gh.finish_bend_check(self.head, run, self.p.app_id, pin)
+            self.save(check=run)
+            self.checked()
+        except Exception:
+            try:
+                if run is not None:
+                    self.revoke_check()
+            finally:
+                self.r._log(self.i, "ci", head=self.head, passed=False)
+            raise
+        self.r._log(self.i, "ci", head=self.head, passed=True)
+        return "passed", f"independent kernel + {fresh['suite']}; App check {run}, ELF {fresh['binary_sha256']}"
+
+    def checked(self):
+        from ..pdd.bend_report import make_receipt
+        pin, run = self.journal.get("ci"), self.journal.get("check")
+        if type(run) is not int or run < 1:
+            raise ValueError("no completed independent CI run")
+        ci = json.loads(self.lease.release_blob("ci-gate", pin))
+        if (ci["context"] != self.context or ci["pr"] != self.active() or ci["gate"]["revision"] != self.head
+                or any(ci["gate"][k] != v for k, v in self.gate.items() if k not in {"kernel_sha256", "revision"})):
+            raise ValueError("protected CI identity does not match the current release")
+        kernel = self.lease.release_blob("kernel", ci["gate"]["kernel_sha256"])
+        manifest = load_manifest(self.repo, self.r.config.pdd.specs_dir, self.i.id)
+        evidence = make_receipt(manifest, ci["gate"], kernel, _sha(_wire(ci["gate"])))
+        if evidence["kernel"]["diagnostics_sha256"] != ci["diagnostics"]:
+            raise ValueError("missing matching independent kernel evidence")
+        events = json.loads(self.lease.release_blob("diagnostics", ci["diagnostics"]))
+        if not isinstance(events, list) or not events or events[0] != {"commit": self.head}:
+            raise ValueError("the independent CI kernel checked a different Git commit")
+        if not self.gh.bend_check_matches(self.head, run, self.p.app_id, pin):
+            raise ValueError("current App check does not attest this exact head, CI evidence and toolchain")
+        return ci
+
+    def current_review(self):
+        review = self.gh.release_review(self.active(), self.head, reviewers=self.p.reviewers)
+        if review and (review["commit"] != self.head or review["user_id"] not in self.p.reviewers):
+            raise ValueError("review does not match the enrolled release")
+        if self.journal.get("review") != review:
+            self.save(review=review)
+            if review:
+                self.r._log(self.i, "human", action="approval", approver_kind="person", active_minutes=0,
+                            by=review["login"], review_id=review["id"], head=self.head)
+        return review
+
+    def approve(self):
+        self.view(merged=False)
+        self.checked()
+        review = self.current_review()
+        if not review:
+            return "waiting", f"awaiting an allowlisted human review of {self.head[:12]} on {self.i.pr_url}"
+        return "passed", f"current-head review {review['id']} by {review['login']}"
+
+    def merge(self):
+        from ..engine.github import GhMergeRejected
+
+        if self.journal.get("rejected"):
+            reset = reconciled_rejection(self.gh, self.p, self.journal)
+            if not reset:
+                raise ValueError("the explicitly rejected merge has a conflicting remote outcome; operator reconciliation required")
+            self.journal = reset
+            self.save()
+        view = self.view()
+        ci = self.checked()
+        if not view["merged"]:
+            if self.journal.get("intent"):
+                return "waiting", "merge response is uncertain; reconcile the PR, or close it unmerged before restarting"
+            self.branch_protection()
+            review = self.current_review()
+            if not review:
+                self.save(intent=None)
+                return "waiting", f"current-head review is missing or dismissed on {self.i.pr_url}"
+            self.view(merged=False)
+            self.save(intent={"review": review["id"], "check": self.journal["check"], "ci": self.journal["ci"]})
+            try:
+                self.gh.merge_bend_pr(self.active(), self.head)
+            except GhMergeRejected:
+                self.save(rejected=self.journal["intent"])
+                if reset := reconciled_rejection(self.gh, self.p, self.journal):
+                    self.journal = reset
+                    self.save()
+                raise
+            view = self.view()
+            if not view["merged"]:
+                return "waiting", "GitHub has not completed the head-pinned squash merge"
+        expected = {"review": (self.journal.get("review") or {}).get("id"), "check": self.journal["check"], "ci": self.journal["ci"]}
+        if not expected["review"] or self.journal.get("intent") != expected:
+            raise ValueError("remote merge has no matching host-authorized review and CI intent")
+        merged = _commit(view["merge_sha"])
+        self.verify_merged(merged, ci)
+        self.save(merged=merged)
+        return "passed", f"squash {merged[:12]} has the exact CI-tested tree for receipt {self.head[:12]}"
+
+    def verify_merged(self, merged, ci):
+        granted = self.journal["review"]
+        still = self.gh.release_review(self.active(), self.head, reviewers=self.p.reviewers, merged_review=granted["id"])
+        if not still or (still["id"], still["user_id"], still["commit"]) != (granted["id"], granted["user_id"], self.head):
+            raise ValueError("the review reserved before merge no longer confirms that exact merged candidate")
+        if self.gh.branch_head(self.p.base_branch) != merged:
+            raise ValueError("default branch moved; refusing to deploy a different main")
+        with bend_transport.remote_checkout(self.repo, self.p, self.gh, self.p.base_branch, merged) as source:
+            check_squash(source, merged, self.base, ci["tree"])
+
+    def merged(self):
+        view, ci = self.view(merged=True), self.checked()
+        sha = self.journal.get("merged")
+        if not sha or view["merge_sha"] != sha:
+            raise ValueError("no matching protected squash merge")
+        self.verify_merged(sha, ci)
+        return sha, ci
+
+    def deploy(self):
+        from . import bend_deploy
+        merged, ci = self.merged()
+        args = dict(repository=self.p.repository, item=self.i.id,
+                    merge_sha=merged, receipt_head=self.head, gate_sha256=self.pin, ci_sha256=self.journal["ci"],
+                    python_image=ci["gate"]["python_image"], binary_sha256=ci["gate"]["binary_sha256"],
+                    binary=self.lease.release_blob("release-file", ci["gate"]["binary_sha256"]),
+                    glue={p: self.lease.release_blob("release-file", pin) for p, pin in ci["glue"].items()})
+        release = bend_deploy.release_id_for(**args)
+        activation = {"id": release, "destination": str(self.p.destination)}
+        if self.journal.get("activation") not in (None, activation):
+            raise ValueError("release differs from the previously reserved deployment")
+        self.save(activation=activation)
+        status = bend_deploy.release_status(self.p.destination, release)
+        if status is None:
+            if bend_deploy.deploy(self.p.destination, **args) != release:
+                raise ValueError("activated artifact differs from the protected deployment intent")
+        elif status not in {"pending", "passed"}:
+            raise ValueError("this deployment has already failed or been rolled back")
+        if bend_deploy.active_release(self.p.destination) != release:
+            raise ValueError("deployment is no longer the active artifact")
+        if self.gh.branch_head(self.p.base_branch) != merged:
+            raise ValueError("default branch moved during activation; refusing the provisional release")
+        self.save(release=release)
+        return "passed", f"activated exact CI artifact {release} at operator sandbox; smoke pending"
+
+    def smoke(self):
+        from . import bend_deploy
+        release = self.journal.get("release")
+        if not release:
+            raise ValueError("no protected deployment to smoke")
+        self.merged()
+        if bend_deploy.release_status(self.p.destination, release) == "passed":
+            if bend_deploy.active_release(self.p.destination) != release:
+                raise ValueError("cannot resume smoke on a superseded release")
+            evidence = f"confirmed previously observed successful smoke for {release}"
+        else:
+            if bend_deploy.smoke(self.p.destination, release, repo=self.repo) != release:
+                raise ValueError("smoke result does not name this activation")
+            evidence = f"deployed Python bridge and CI executable passed discount smoke for {release}"
+        self.save(smoked=release)
+        return "passed", evidence
+
+
+def abort_pending(lease):
+    """Only undo this job's own still-pending activation. A completed or unrelated release is never rolled back here."""
+    from . import bend_deploy
+    j = lease.delivery_checkpoint()
+    activation = j.get("activation")
+    if activation and not j.get("smoked"):
+        dest, rid = Path(activation["destination"]), activation["id"]
+        bend_deploy.abort_if_pending(dest, rid, reason="Bend release prerequisites no longer hold")
+
+
+def audit_progress(runner, item):
+    """A lifecycle file alone is not proof that the external actions took place."""
+    journal = runner._bend_lease.delivery_checkpoint()
+    if any(item.done(s) for s in ("pr", "ci", "approve", "merge", "deploy", "smoke")):
+        context = journal.get("context", {})
+        if (context.get("head") != item.metrics.get("bend_receipt_commit")
+                or context.get("gate") != item.metrics.get("bend_gate_sha256")):
+            raise ValueError("delivery history belongs to a different candidate")
+    for stage, key in (("pr", "pr"), ("ci", "check"), ("merge", "merged"), ("deploy", "release"), ("smoke", "smoked")):
+        if item.done(stage) and (not journal.get(key) or item.stage(stage).status != "passed"):
+            raise ValueError(f"{stage} has no matching protected Bend release checkpoint")
+    if item.done("approve") and not journal.get("review") and not item.done("merge"):
+        runner._restart(item, "approve")
+    if item.done("smoke"):
+        from . import bend_deploy
+        activation = journal.get("activation")
+        if (not activation or journal["smoked"] != activation["id"]
+                or bend_deploy.release_status(Path(activation["destination"]), journal["smoked"]) != "passed"):
+            raise ValueError("no matching confirmed smoke result at the deployment destination")
+
+
+def run_stage(runner, item, name):
+    try:
+        stale = gates.refresh_stage(runner, item, reset=False)
+        if stale:
+            if name in {"deploy", "smoke"} and item.done("merge"):
+                abort_pending(runner._bend_lease)
+            return "waiting", f"missing fresh Bend {stale} evidence"
+        from ..config import bend_release_policy
+        policy = bend_release_policy(runner.repo)
+        if not policy:
+            if name in {"deploy", "smoke"}:
+                abort_pending(runner._bend_lease)
+            return "waiting", "Bend candidate verified; no operator-authorized release sandbox"
+        return getattr(Delivery(runner, item, policy), name)()
+    except Exception:
+        if name in {"deploy", "smoke"}:
+            abort_pending(runner._bend_lease)
+        raise

@@ -1,0 +1,47 @@
+# Deliver a verified Bend component
+
+The factory stays in Python. For an enrolled item, passing `prove` only answers whether this candidate met its laws and application tests. Shipping it requires a second check of the actual pushed branch, a human's current GitHub review, a matching merge, and a successful smoke test.
+
+## Before enabling a sandbox
+
+Use a dedicated operator-approved target repository and **disposable local deployment destination**. Do not use the upstream factory or its author's test bed as a writable acceptance target. Review the target's existing workflows and permissions: untrusted application code must not receive repository secrets, deployment credentials, a Docker socket, or access to the operator's state. Do not use a privileged shared runner for untrusted PR workflows.
+
+The pilot supports the discount app's `permit` interface, root `bridge.py`, pinned Linux/amd64 compiler and Python image. Its release destination is an operator-owned directory containing the exact executable, adapter and active release pointer. It does not publish to a registry, start a web service, or deploy arbitrary workloads to a cloud.
+
+1. Install the trusted factory and its pinned toolchain on the operator host. Enroll the target checkout and follow the [law approval and proof instructions](bend-manifest.md). Set the target repository and default branch in `[project]`, with `github_app = true`. Provision the factory App for that repository; never store the App key in the checkout.
+2. Configure **server-side protection** on the target branch. The supported policy requires the `ontofactory-bend-ci` check from the named App, an up-to-date branch, approving reviews, dismissal of stale reviews and approval of the last push. No bypass, force push, or branch deletion is accepted. The reader supports a complete classic policy enforced on admins, or one active repository ruleset targeting that exact branch with a visible empty bypass list. A wildcard, inherited or split policy is not assumed to be equivalent. The factory checks protection, it does not install or weaken it. The App needs permission to read the effective protections, pull requests and reviews, publish checks, push its feature branch and request a normal squash merge. It must not bypass the rules.
+3. Before any release, create the destination as a private directory outside all checkouts. Under the operator's own `~/.ontofactory/`, provision `bend-release.json` as a private regular file, not a symlink. Neither the file nor its directories may be writable by the application. This is separate from target TOML and from law approval. A policy binds **one exact checkout**. Example only; replace every example value with explicitly authorized values:
+
+   ```json
+   {
+     "checkout": "/work/approved-discount-sandbox",
+     "repository": "example-owner/approved-discount-sandbox",
+     "base_branch": "main",
+     "reviewers": [123456],
+     "app_id": 789012,
+     "destination": "/srv/ontofactory-private/discount-sandbox"
+   }
+   ```
+
+   `reviewers` contains numeric GitHub **user IDs**, not names, App IDs or organization membership claims. `app_id` is the GitHub App ID, not its installation ID. On Windows use valid absolute Windows paths in JSON and an operator-owned, private ACL. An absent policy cannot release an item. Replacing the policy changes its evidence pin.
+
+**Moving to another host:** The factory regression image and the target release image are not interchangeable. An uncached build can have a different OCI image ID even when it produces the same discount executable. Provision the exact reviewed compiler and Python images through an approved internal channel. Verify the archive digest separately, inspect the loaded image's immutable ID, and run `python tools/bend_image.py verify sha256:<expected-compiler-image-id>`. Do not change the pinned release compiler ID just to accept a rebuild. A different toolchain requires a reviewed pin and a fresh acceptance campaign.
+
+## What each stage checks
+
+| Stage | What must be true |
+|---|---|
+| PR | The host has issued a receipt for this branch. The configured App, repository and default branch match the operator's policy. The candidate hasn't changed delivery controls. The factory pushes the exact receipt commit and checks the PR's repository, branches and head. |
+| CI | A new temporary checkout fetches the PR and base refs from the policy's GitHub repository. The trusted host checks the same approved laws with Bend, compiles the program, and repeats isolated application, regression and before/after tests. The executable, snapshot, tools and results must agree with the receipt. The host retains the CI bytes and posts an App check bound to the exact commit and evidence digest. A check name, status comment or green check from another App is not enough. |
+| Approve | A currently eligible, nonsuperseded GitHub review from an allowlisted human must approve this exact head. Neither a comment nor `[approval] approver` counts. Without a review, the item waits. Submit the real review, then resume with `ontofactory run ITEM --repo TARGET`. |
+| Merge | Recheck the App check, branch protections and review. Request a squash merge with the expected head. The resulting commit may have a different SHA, but its single parent must be the approved base and its entire Git tree must equal CI's tree, including receipts. |
+| Deploy | Read back the remote default branch. It must still be that merge, not a later commit with similar code. Activate only the retained CI executable and adapter bytes. No checkout-configured CI, deployment or smoke command is executed on the host. |
+| Smoke | An offline, nonroot cell invokes the deployed Python adapter and real executable. It checks ordinary, boundary, denied, approved and invalid inputs. If smoke fails, the destination attempts to restore and re-test the last good bundle, including one released by another item. With no valid baseline it leaves nothing active and records the failure. |
+
+`ontofactory metrics --repo TARGET` shows the item's release evidence under `bend_delivery`. The protected operator ledger and deployment journal are authoritative, not the metrics file. Retain them and the checked Git commits. Each CI attempt starts its own pending App check. Only the current, successfully completed run can authorize merge; a rejection is reported as a failing check. The original review ID is checked again after merge before the artifact is activated.
+
+A lost PR or merge response can be reconciled; a lost activation acknowledgment does not authorize a second bundle. If GitHub definitely rejects a merge and the host confirms the PR is unmerged, the operator can refresh the candidate on the new base and restart verification. If a merge result is unknown, the factory does not assume it failed. It waits for the merged result or for the PR to be closed unmerged before allowing a rewind. When CI is retried, a previous successful App check is revoked before a fresh attempt. If GitHub is unreachable, the pending revocation remains in the operator ledger and no local merge is authorized. Never reset a pending release by editing JSON or SQLite.
+
+Removing the local policy does not retract evidence that already exists on GitHub. When withdrawing a sandbox authorization, close its open delivery PRs or revoke their App checks before removing the credentials needed to do so.
+
+The `bend-regression` job in **this factory's** CI tests Bend integration. It is not approval for another repository's release. Local simulated GitHub reviews and merges test factory behavior; they do not prove a real hosted workflow, real human review, live branch protection or deployment has succeeded.

@@ -108,6 +108,19 @@ def parse_intent(text: str) -> Intent:
     return intent
 
 
+def bend_requirement_ids(text: str) -> set[str]:
+    """A Bend mapping cannot distinguish two different statements with the same ID."""
+    ids = []
+    for line in text.splitlines():
+        if m := _REQ.match(line):
+            if not m[2].strip():
+                raise ValueError(f"{m[1]}: empty requirement")
+            ids.append(m[1])
+    if not ids or len(ids) != len(set(ids)) or unread_requirements(text):
+        raise ValueError("missing, duplicate or unreadable Bend requirements")
+    return set(ids)
+
+
 def unread_requirements(text: str) -> list[str]:
     """List items under the Requirements heading (or anywhere, with no such heading) that open with
     an R id but parse neither as a requirement nor as an intent map line."""

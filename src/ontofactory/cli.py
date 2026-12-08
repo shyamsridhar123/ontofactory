@@ -42,7 +42,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         # replay and check read the config of a commit, never the working tree's
         return args.func(args, repo, None if args.command in ("replay", "check") else load_config(repo)) or 0
-    except (CliError, ConfigError, ValueError, FileNotFoundError) as exc:
+    except (CliError, ConfigError, ValueError, FileNotFoundError, TimeoutError) as exc:
         print(f"ontofactory {args.command}: {exc}", file=sys.stderr)
         return 2
 
@@ -124,18 +124,26 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--replan", action="store_true", help="run the plan stage again, e.g. after cards were answered")
     person(p)
 
+    p = command("bend-approval", cmd_bend_approval, "inspect the Bend law pins, or approve them as the local operator")
+    p.add_argument("item")
+    p.add_argument("--native-sha256", help="exact reviewed native approval digest")
+    p.add_argument("--spec-sha256", help="exact reviewed decision-card, checks and spec digest")
+
     p = command("prove", cmd_prove, "check specs/<item>: verification, mutation check, trusted-boundary tests")
     p.add_argument("items", nargs="*", metavar="item")
     p.add_argument("--method", choices=VERIFY_METHODS, default="auto")
-    p.add_argument("--ci", action="store_true", help="with no item, prove every spec under [pdd] specs_dir; also "
-                                                     "fail on open decision cards and on a spec changed after decide")
+    p.add_argument("--ci", action="store_true", help="always check all Bend enrollments; with no item, discover "
+                                                     "every spec. Fail on open cards and changes after approval")
     p.add_argument("--no-trusted-run", action="store_true",
-                   help="check that each trusted-boundary test exists instead of running it (CI where "
-                        "another job runs the repository's tests)")
+                   help="legacy Python only: check trusted-boundary tests exist without running them "
+                        "(for CI where another job runs the repository's tests)")
 
-    p = command("receipt", cmd_receipt, "prove an item, write specs/<item>/receipt.md and print it")
+    p = command("receipt", cmd_receipt, "write and print the item receipt; Bend requires a current accepted "
+                                        "gate and does not run the kernel again")
     p.add_argument("item")
     p.add_argument("--method", choices=VERIFY_METHODS, default="auto")
+    p.add_argument("--diagnostics", metavar="SHA256", help="Bend only: read the exact protected checker log by hash, "
+                                                          "without creating a receipt or rerunning a check")
 
     p = command("brief", cmd_brief, "print the ontology brief an agent prompt gets for a work item text")
     p.add_argument("text", nargs="+")
@@ -220,8 +228,8 @@ def cmd_ontology(args, repo: Path, config) -> int:
               f"{len(onto.edges)} edges, {len(onto.validate())} problem(s)")
         return 0
     if args.action == "export":
-        return _export(args, repo)
-    onto = _saved_ontology(repo, args.source)
+        return _export(args, repo, config)
+    onto = _saved_ontology(repo, config, args.source)
     if args.action == "stats":
         print(json.dumps(summary(onto), indent=2))
         return 0
@@ -241,12 +249,12 @@ def cmd_ontology(args, repo: Path, config) -> int:
     return 1 if problems else 0
 
 
-def _export(args, repo: Path) -> int:
+def _export(args, repo: Path, config) -> int:
     """`ontology export`: N-Triples, OWL or SHACL shapes in the core; Turtle and JSON-LD through the semantica
     extra. --check reads the N-Triples back and compares the nodes and edges with the source."""
     from .ontology import rdf
 
-    onto = _saved_ontology(repo, args.source) if args.format != "owl" or args.check else None
+    onto = _saved_ontology(repo, config, args.source) if args.format != "owl" or args.check else None
     nt = rdf.to_ntriples(onto) if onto is not None else ""
     if args.format == "owl":
         text = rdf.owl()
@@ -298,13 +306,24 @@ def _short(iri: str) -> str:
     return iri
 
 
-def _saved_ontology(repo: Path, source: str | None = None):
+def _saved_ontology(repo: Path, config, source: str | None = None):
+    from .lifecycle.runner import repo_ontology
     from .ontology import Ontology
+    from .pdd.bend_manifest import proof_inventory
 
     path = Path(source) if source else repo / ONTOLOGY_FILE
     if not path.is_file():
         raise CliError(f"no {path.as_posix()}: run `ontofactory ontology build` first")
-    return Ontology.load(path)
+    saved = Ontology.load(path)
+    has_native = any(n["prov"].get("source", "").startswith("bend.") for n in saved.nodes.values())
+    if source:
+        if has_native:
+            print("Reading an explicit historical ontology snapshot; native evidence is not freshly checked.", file=sys.stderr)
+        return saved
+    if has_native or proof_inventory(repo, config.pdd)[1]:
+        # A saved graph outlives failed reruns and source edits. It is not a trusted current receipt.
+        return repo_ontology(repo, config)[0]
+    return saved
 
 
 def cmd_catalog(args, repo: Path, config) -> int:
@@ -350,7 +369,7 @@ def _ontology(repo: Path, config):
     from .lifecycle.runner import repo_ontology
 
     if (repo / ONTOLOGY_FILE).is_file():
-        return _saved_ontology(repo)
+        return _saved_ontology(repo, config)
     print(f"no {ONTOLOGY_FILE.as_posix()}: building the ontology in memory "
           "(`ontofactory ontology build` saves it)", file=sys.stderr)
     return repo_ontology(repo, config)[0]
@@ -401,13 +420,48 @@ def _runner(repo: Path, config):
     return Runner(repo, config)
 
 
+def cmd_bend_approval(args, repo: Path, config) -> int:
+    from .lifecycle.checkout_lease import checkout_lease
+
+    with checkout_lease(repo):
+        return _bend_approval(args, repo, config)
+
+
+def _bend_approval(args, repo: Path, config) -> int:
+    from .lifecycle.bend_state import contract_pins, operator_approve
+    from .lifecycle.runner import PddProver
+    from .pdd.bend_manifest import requires_bend
+
+    if not requires_bend(repo, config.pdd, args.item):
+        raise CliError(f"{args.item} is not enrolled for Bend")
+    spec = repo / config.pdd.specs_dir / args.item
+    native, frozen = contract_pins(repo, args.item, specs_dir=config.pdd.specs_dir)
+    if args.native_sha256 is None and args.spec_sha256 is None:
+        print(f"{args.item}: native {native}\nspec {frozen}\nNo approval written.")
+        return 0
+    if (args.native_sha256, args.spec_sha256) != (native, frozen):
+        raise CliError("both reviewed digests must match the current specification")
+    problems = PddProver(repo, card_approvers=config.approval.card_approvers).validate_cards(spec)
+    if problems:
+        raise CliError("cannot approve open decision cards: " + "; ".join(problems))
+    approval = operator_approve(repo, args.item, specs_dir=config.pdd.specs_dir, native_sha256=native,
+                                spec_sha256=frozen, max_repairs=config.pdd.max_fix_attempts)
+    print(f"{args.item}: approved law epoch {approval.epoch} by {approval.by}; no code executed")
+    return 0
+
+
 def cmd_plan(args, repo: Path, config) -> int:
+    from .pdd.bend_manifest import requires_bend
+
+    native = requires_bend(repo, config.pdd, args.item)
+    if native and not config.engine.cell:
+        raise CliError(f"{args.item}: Bend verification is required; authoring requires [engine] cell = true")
     runner = _runner(repo, config)
     item = runner.run(args.item, issue=args.issue, restart_from="plan" if args.replan else None, stop_after="plan",
                       **_who(args))
     _print_item(item)
     spec_dir = repo / config.pdd.specs_dir / args.item
-    if (spec_dir / "intent.md").is_file():
+    if (spec_dir / "intent.md").is_file() and not native:
         _print_landscape(spec_dir)
     if (spec_dir / "decision-cards.md").is_file():
         _print_cards(spec_dir, runner.prover)
@@ -415,8 +469,14 @@ def cmd_plan(args, repo: Path, config) -> int:
 
 
 def cmd_run(args, repo: Path, config) -> int:
+    from .pdd.bend_manifest import refuse_python_fallback, requires_bend
+
     if bool(args.item) == bool(args.incident):
         raise CliError("give either an item id or --incident TITLE")
+    if args.item and args.lane == "test":
+        refuse_python_fallback(repo, config.pdd, [args.item])
+    if args.item and requires_bend(repo, config.pdd, args.item) and not config.engine.cell:
+        raise CliError(f"{args.item}: Bend verification is required; authoring requires [engine] cell = true")
     runner = _runner(repo, config)
     who = _who(args)
     if args.lane:
@@ -533,24 +593,52 @@ def _counts(receipt: dict) -> str:
     return f"clauses {clauses}; requirements {per_requirement}"
 
 
+def _uses_direct_gate(repo: Path, config, item: str, bend_checkout: bool) -> bool:
+    from .pdd.bend_manifest import requires_bend
+
+    if requires_bend(repo, config.pdd, item):
+        return True
+    if bend_checkout:
+        # Even the legacy prove cell can run a configured trusted test command on the host.
+        raise CliError("legacy Python verification not run: no isolated legacy prover for a Bend checkout")
+    return False
+
+
+def _report_direct_gate(repo: Path, config, item: str, method: str, *, no_trusted_run: bool = False) -> int:
+    try:
+        from .lifecycle.bend_gate import direct_gate
+
+        direct_gate(repo, config, item, method=method, no_trusted_run=no_trusted_run)
+    except Exception as exc:
+        print(f"{item}: Bend verification is required; {exc}")
+        return 1
+    print(f"{item}: Bend kernel and application gates passed")
+    return 0
+
+
 def cmd_prove(args, repo: Path, config) -> int:
+    from .pdd.bend_manifest import proof_inventory
+
     items = list(args.items)
     specs = repo / config.pdd.specs_dir
-    named = bool(items)
-    if not items and args.ci:
-        items = sorted(p.name for p in specs.iterdir() if (p / "contracts.py").is_file()) if specs.is_dir() else []
+    if not items and not args.ci:
+        raise CliError(f"name an item, or pass --ci to prove every spec under {specs.as_posix()}")
+    found, bend_checkout = proof_inventory(repo, config.pdd, discover=args.ci and not items)
+    if args.ci:
+        items = list(dict.fromkeys([*items, *sorted(found)]))
         if not items:
             print(f"no contracts.py under {specs.as_posix()}: nothing to prove")
             return 0
-    if not items:
-        raise CliError(f"name an item, or pass --ci to prove every spec under {specs.as_posix()}")
-    if named:
+    if not args.ci and not bend_checkout:
         for item in items:
-            _spec_dir(repo, config, item)  # a missing spec file is a usage error, before any proof runs
+            if not _uses_direct_gate(repo, config, item, bend_checkout):
+                _spec_dir(repo, config, item)  # a missing Python spec is a usage error before any proof runs
     failed = 0
     for item in items:
         try:
-            # [engine] cell runs prove in the prove cell; --ci runs in CI, which holds no credential of the operator
+            if _uses_direct_gate(repo, config, item, bend_checkout):
+                failed += _report_direct_gate(repo, config, item, args.method, no_trusted_run=args.no_trusted_run)
+                continue
             proof = _prove(repo, config, item, args.method, run_trusted=not args.no_trusted_run,
                            cell=config.engine.cell and not args.ci)
         except Exception as exc:  # one broken spec must not hide the results of the others
@@ -569,6 +657,32 @@ def cmd_prove(args, repo: Path, config) -> int:
 
 
 def cmd_receipt(args, repo: Path, config) -> int:
+    from .pdd.bend_manifest import proof_inventory
+
+    _, bend_checkout = proof_inventory(repo, config.pdd)
+    if _uses_direct_gate(repo, config, args.item, bend_checkout):
+        from .lifecycle.bend_receipt import direct_receipt
+        try:
+            if args.diagnostics is not None:
+                from .lifecycle.bend_state import evidence_reader
+                if args.method != "auto":
+                    raise ValueError("diagnostic lookup does not select a verification method")
+                with evidence_reader(repo, args.item) as reader:
+                    data = reader.diagnostics(args.diagnostics)
+                if hasattr(sys.stdout, "buffer"):
+                    sys.stdout.flush()
+                    sys.stdout.buffer.write(data)
+                else:
+                    sys.stdout.write(data.decode("utf-8"))
+                return 0
+            receipt = direct_receipt(repo, config, args.item, method=args.method)
+        except Exception as exc:
+            print(f"{args.item}: Bend verification is required; {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps(receipt, sort_keys=True, indent=2))
+        return 0
+    if args.diagnostics is not None:
+        raise CliError("--diagnostics is only for a Bend item's protected checker log")
     from .lifecycle.runner import RECEIPT_FILE, RECEIPT_JSON
 
     proof = _prove(repo, config, args.item, args.method, cell=config.engine.cell)

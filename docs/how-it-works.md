@@ -5,28 +5,30 @@ This page follows a GitHub issue through ontofactory: the stages, how route pick
 <p>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/pipeline-dark.svg">
-    <img src="assets/pipeline-light.svg" alt="The twelve stages in order: intake, route, plan, decide, implement, verify, pr, ci, approve, merge, deploy and smoke. The human lane stops after route. The test lane skips decide. Verify sends failures to a fix agent, up to three times by default." width="100%">
+    <img src="assets/pipeline-light.svg" alt="The twelve stages in order: intake, route, plan, decide, implement, verify, pr, ci, approve, merge, deploy and smoke. A human-lane item stops after route. In the Python test lane, decide is skipped." width="100%">
   </picture>
 </p>
 
 ## Stages
 
-| Stage | What happens | Lanes |
-| --- | --- | --- |
-| intake | Reads the GitHub issue. With `[intake] allow` set, it takes only an issue with the `factory:go` label that an allowed login opened and labeled. | all |
-| route | Picks the lane and the work type, then posts `lane:` and `type:` labels and a comment on the issue. | all |
-| plan | Agents write `specs/<item-id>/`: requirements, a build plan and, in the proof lane, decision cards, an executable spec and frozen checks. | test, proof |
-| decide | Waits until a person answers every decision card, then freezes the spec. | proof |
-| implement | An agent writes the code on branch `factory/<item-id>`. | test, proof |
-| verify | Runs the tests, the proof and the checks. A fix agent works on the failures until verify passes or `[pdd] max_fix_attempts` runs out. A weakened test suite or frozen check stops for a person. | test, proof |
-| pr | Opens a pull request whose body carries the receipt. | test, proof |
-| ci | Waits for the GitHub Actions checks on the pushed head. With `[ci] command` set, it runs that command on a clean checkout of the head instead, and the [App](DESIGN.md#guards-for-runs-with-no-person) posts the result as the `factory-ci` check run. | test, proof |
-| approve | Records the configured approver, or waits for a person. | test, proof |
-| merge | Squash-merges the pull request at the verified head. | test, proof |
-| deploy | Runs `[deploy] command` on the default branch. | test, proof |
-| smoke | Runs `[smoke] command`. With `[deploy] rollback_command` set, a failed smoke deploys the last good release again. | test, proof |
+The installed factory runs the same stage sequence for both paths. Routing decides how an issue is handled; [enrollment](configuration.md#bend-enrollment-and-backout) decides whether Bend is required. A routing label is not permission to skip an enrolled check.
 
-A human-lane item stops after route. An incident starts with an extra stage, observe, before intake. A stage that waits for a person, or fails, stops the run, and the next `ontofactory run` starts again at that stage.
+| Stage | Python-only checkout (default) | Bend-enrolled item |
+| --- | --- | --- |
+| intake | Reads the issue. If `[intake] allow` is set, allowed logins must have opened it and applied `factory:go`. | Same issue and intake filter. |
+| route | Posts the lane, work type and a comment. A human-lane item waits for a decision. | Same router; its decision cannot waive Bend. |
+| plan | Agents draft requirements and a build plan. The proof lane adds contracts, cards and frozen checks. | Agents draft `bend.json`, `intent.md`, `LAWS.bend`, cards and a build plan. Separate roles review intent and scope, and write the declared boundary tests. |
+| decide | Skips the test lane. In the proof lane a person answers the cards, then the runner freezes the spec. | A person answers the cards and [approves both digests](commands.md#bend-approval) in protected operator state. Drafts and agent reviews are not approval. |
+| implement | An agent writes code on `factory/<item-id>`. | Separate agent calls write the declared component and Python glue, then the proof. Neither writer can change the approved laws or issue a verdict. |
+| verify | Runs tests and static checks, plus proof checks in the proof lane. Fix attempts are bounded. | An independent kernel checks every mapped law against the committed subject. The gate builds the CPU executable, runs frozen boundary and repository tests, and requires a new or changed test that fails on the base but passes on the candidate. Only then does the host publish a receipt. |
+| pr | Opens a PR with the receipt. | Waits without a [release policy](bend-release.md). With authorization, publishes the exact receipt commit to the named sandbox. |
+| ci | Waits for Actions on the pushed head, or uses the configured App's `factory-ci` check. | Independently fetches the remote head and base, repeats verification and retains the tested bytes. The named App posts `ontofactory-bend-ci` for that head. |
+| approve | Records the configured sandbox approver or waits for a person. | Requires a current approval from an allowlisted human reviewer on that exact PR head. Law approval and simulated reviews do not count. |
+| merge | Squash-merges the verified head. | Rechecks review, App check and branch protection; verifies the squash has the approved parent and the entire CI-tested tree. |
+| deploy | Runs `[deploy] command` if configured. | Checks that the remote default branch still names the squash, then activates only the CI-retained executable and adapter at the authorized disposable destination. |
+| smoke | Runs `[smoke] command` if configured; can roll back on failure. | Exercises the deployed adapter and executable offline. On failure it tries to restore and retest the last good bundle, or leaves nothing active without a valid baseline. The failed release stays failed. |
+
+A human-lane item stops after route. An incident starts with an extra stage, observe, before intake. A wait or failure stops the run; an enrolled item also rechecks its evidence on resume. See [recovery by outcome](commands.md#recover-a-bend-item).
 
 ## Routing
 
@@ -43,7 +45,7 @@ With backend `md1`, or `auto` while `ONTOFACTORY_DECISION_ENDPOINT` is set, Micr
 `router/policy.py` turns the answers into a lane:
 
 1. A choice is decided when its top probability reaches `act_threshold` (0.70). A yes or no is decided at `noul_yes` (0.80) or above, or at `noul_no` (0.20) or below.
-2. An undecided lane whose top answer is human abstains to the human lane. Any other undecided lane, or an undecided money-or-access answer, abstains to the proof lane. When that abstention sets the live lane, plan adds decision card D0: "Does this change alter money or access logic?" A person's no on D0 moves the item to the test lane.
+2. An undecided lane whose top answer is human abstains to the human lane. Any other undecided lane, or an undecided money-or-access answer, abstains to the proof lane. On the Python path, when that abstention sets the live lane, plan adds decision card D0: "Does this change alter money or access logic?" A person's no on D0 moves the item to the test lane.
 3. A yes on money or access raises a test lane to proof.
 4. The keyword rule is the floor: human for a title phrased as a question, proof when its money or access words match, test otherwise. The live lane is the stricter of the keyword lane and the router's lane, in the order test, proof, human.
 5. `[rules]` modes decide when the router's lane acts. With the defaults, the router can raise the lane above the keyword lane but cannot lower it. A router lane below the keyword lane is a router downgrade. It is logged in shadow, and it acts only when `router-downgrade` is `block`.
@@ -67,7 +69,7 @@ The code graph and the ontology are not part of routing. They feed the ontology 
   </picture>
 </p>
 
-The proof lane follows Proof-Driven Development (PDD) as GitHub Next and Microsoft Research describe it for PDD Kit:
+In a Python-only checkout, the proof lane follows Proof-Driven Development (PDD) as GitHub Next and Microsoft Research describe it for PDD Kit:
 
 1. Plan writes `intent.md` (requirements R1 to Rn and an intent map), `decision-cards.md`, `contracts.py` (the executable spec) and `build-plan.md`. A separate agent call writes the trusted-boundary tests and smoke scenarios that the spec names. `checks.json` freezes their digests.
 2. Decide waits until every card has an answer and an approver, then writes the spec hash to `approved.sha256`.
@@ -77,7 +79,7 @@ The test lane is for ordinary changes. Plan writes `intent.md` and `build-plan.m
 
 A test-lane agent can move an item to the proof lane. When the plan_test or implement_test agent replies `RESULT: needs proof lane`, plan starts again in the proof lane.
 
-| PDD Kit | ontofactory |
+| PDD Kit | ontofactory's Python proof lane |
 | --- | --- |
 | Plain-language requirements | The GitHub issue, then R1 to Rn in `specs/<item-id>/intent.md` |
 | Decision cards | `specs/<item-id>/decision-cards.md`; decide waits until every card has an answer and an approver |
@@ -91,7 +93,7 @@ A test-lane agent can move an item to the proof lane. When the plan_test or impl
 
 ## Verification
 
-Verify runs these checks in both lanes:
+In a Python-only checkout, verify runs these checks across the test and proof lanes:
 
 - Test integrity. Verify refuses a branch that deletes test files, removes `test_` functions or adds skip or expected-failure markers (`lifecycle/integrity.py`). Removing an obsolete test is a decision for a person.
 - A test that fails on the base. Verify runs each test that the branch adds or changes, one at a time. It runs each test at the head, then at the base with the branch's test files laid over it. The receipt names the first test that fails at the base. Without one, the fix agent is told to write one.
@@ -101,6 +103,10 @@ Verify runs these checks in both lanes:
 The receipt also lists each requirement that an answered decision card may have rewritten, for the issue author to accept.
 
 ## Evidence labels
+
+For Bend, `bend-proved` covers the named source function and its approved laws, domain and assumptions. `runtime-tested` means the requirement depends on a test, even if it also maps to an accepted law. Compilation is trusted; the proof does not cover the Python adapter, binary or deployment. The [native receipt](bend-manifest.md#read-a-receipt-or-replay-a-decision) identifies the tested executable and separates those test results from the proof.
+
+Python receipts keep their existing labels:
 
 | Label | Meaning |
 | --- | --- |
@@ -125,7 +131,7 @@ The agents run headless in Claude Code 2.1.295, the build whose sha256 `engine/c
 Each call is fenced:
 
 - Claude Code runs with `--restricted`, `--safe-mode`, `--strict-mcp-config` and manual permission mode with prompts off.
-- The call gets only the tools its stage needs. Reviewers get no shell. Planners may run `python -P -m py_compile`. Implement and fix may run pytest, `python -m py_compile` and `python -m ruff`.
+- The call gets only the tools its stage needs. Reviewers get no shell. On the Python path, planners may run `python -P -m py_compile`; implement and fix may run pytest, `python -m py_compile` and `python -m ruff`. Bend authors get file tools, not a shell or the verifier.
 - `git`, `gh`, `docker`, `curl` and `wget` are always denied.
 - The child environment is an allowlist with no credential variable.
 - A call may spend 10 USD and an item 60 USD, by Claude Code's own estimates.
@@ -139,14 +145,14 @@ The engine refuses to start when:
 
 Three events stop the run: a call without an accounting record, a call whose events hold a credential shape, and a change to `.git/config` or `.git/hooks/`. In the [agent cell](DESIGN.md#where-agent-written-code-runs), a change to any other file under `.git` also stops the run. The cell works on a copy that has no `.git`, so such a change did not come through the cell. Nothing such a call changed is committed.
 
-The runner fences paths too. The planning agents may change only `specs/<item-id>/`. Implement and fix may change nothing under `specs/` (except to append a card to their own item's `decision-cards.md`), `.ontofactory/`, `.claude/`, `.github/`, `.gitattributes`, `.gitmodules`, `factory-runs/` or `[project] protected_paths`. A stage that changes anything else fails, and the runner restores those paths. Only a person answers a card: the runner empties any answer or approver an agent writes on a new card. The runner's own git never runs repository hooks. `gh` makes every GitHub API call: issues, labels, comments, pull requests, checks, merges and commit statuses. git pushes and pulls.
+The runner fences paths too. Python planning agents draft under `specs/<item-id>/`; the checks author writes the named checks. Implement and fix may change nothing under `specs/` (except to append a card to their own item's `decision-cards.md`), `.ontofactory/`, `.claude/`, `.github/`, `.gitattributes`, `.gitmodules`, `factory-runs/` or `[project] protected_paths`. Bend writers are further limited to their declared files. A stage that changes anything else fails, and the runner restores those paths. Only a person answers a card: the runner empties any answer or approver an agent writes on a new card. The runner's own git never runs repository hooks. `gh` makes the GitHub API calls; git pushes and pulls.
 
 ## Limits
 
 - Python verification is exhaustive or checked. A requirement is proved only when its domains are finite and their product is at most 2,000,000 inputs. Anything larger is checked at best. Verus proves Rust crates only, so no Python spec gets a Verus proof.
-- The verifier imports the target into its own process, so every label assumes that the code under test does not tamper with the verifier. The proof runs in a separate `python -I` process whose working folder is outside the repository. In the prove cell, the host's own results of the trusted tests replace what the cell reports about them. The clause verdicts and the receipt counts are still what the cell's process printed.
+- The Python verifier imports the target into its own process, so its labels assume that the code under test does not tamper with the verifier. The proof runs in a separate `python -I` process whose working folder is outside the repository. In the Python prove cell, the host's own results of the trusted tests replace what the cell reports about them. The clause verdicts and the receipt counts are still what the cell's process printed.
 - A trusted-boundary test counts as trusted only when its run reports at least one test, every test passed, and the command exited 0. A skip, an xfail or an empty collection is not a pass. A custom command whose output has no pytest or unittest summary is judged by its exit code alone.
-- Without `[engine] cell`, agents run as the operator's user. Issue text reaches them only as quoted data. A test is still code, so an implement or fix agent that follows an injected instruction can run code on the host. With `[engine] cell` on, agent calls and prove run in containers, but the repository's own commands decide where the tests, the ci stage, deploy and smoke run. A test command that runs pytest on the host, or no test command, still runs agent-written code as the operator ([DESIGN.md, "Where agent-written code runs"](DESIGN.md#where-agent-written-code-runs)).
+- On the Python path without `[engine] cell`, agents run as the operator's user. Issue text reaches them only as quoted data. A test is still code, so an implement or fix agent that follows an injected instruction can run code on the host. With `[engine] cell` on, agent calls and prove run in containers, but the repository's own commands decide where the tests, the ci stage, deploy and smoke run. A test command that runs pytest on the host, or no test command, still runs agent-written code as the operator ([DESIGN.md, "Where agent-written code runs"](DESIGN.md#where-agent-written-code-runs)).
 - The path guard sees what git sees, and ignored files only under `[project] protected_paths`. With `[engine] cell` on, an agent call cannot plant or change an ignored file anywhere, because the cell's copy holds none and new ones are dropped. It cannot change a `.gitignore` either.
 - `[rules]` has a soft block mode only: a block rule stops the push. A hard mode, where merge also waits for a person, is not built.
 - Approvals in the Larkspur sandbox are simulated. The approve stage records `sandbox-operator (simulated Larkspur approver)` and comments on the pull request that the approval is simulated, not a review by a real person. The receipt says that approvals in the sandbox are simulated.

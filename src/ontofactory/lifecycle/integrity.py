@@ -26,6 +26,10 @@ import json
 import re
 import subprocess
 from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from ..pdd.bend_manifest import BendManifest
 
 TEST_FILE = re.compile(r"(^|/)(test_[^/]*\.py|[^/]*_test\.py)$")
 TEST_DEF = re.compile(r"^\s*(?:async\s+)?def\s+(test_\w+)\s*\(", re.M)
@@ -160,19 +164,25 @@ def first_fail_to_pass(tried: list[dict]) -> str | None:
 
 
 # ---------------------------------------------------------------- checks frozen with the spec
-def frozen_paths(spec_dir: str | Path) -> list[str]:
+def frozen_paths(spec_dir: str | Path, *, bend: BendManifest | None = None) -> list[str]:
     """The checks a spec names, which decide freezes with it: the file of each trusted entry's test in contracts.py
     and each .py file build-plan.md names in backticks under "## Smoke scenarios", as repository paths with forward
     slashes, sorted."""
     from ..ontology.build import read_contracts
 
     spec_dir = Path(spec_dir)
+    if bend is not None or (spec_dir / "bend.json").exists():
+        if bend is None or spec_dir.name != bend.item or not (spec_dir / "bend.json").is_file() or (
+                hashlib.sha256((spec_dir / "bend.json").read_bytes()).hexdigest() != bend.manifest_sha256):
+            raise ValueError("the matching Bend manifest is required for frozen-check discovery")
     contracts, plan = spec_dir / "contracts.py", spec_dir / "build-plan.md"
     try:
         trusted = read_contracts(contracts)["trusted"] if contracts.is_file() else []
     except (SyntaxError, ValueError, RecursionError):  # prove reports a spec that does not read
         trusted = []
     found = {t["test"].split("::", 1)[0] for t in trusted}
+    if bend is not None:
+        found.update(bend.boundary_files)
     text = plan.read_text(encoding="utf-8", errors="replace") if plan.is_file() else ""
     if section := re.search(r"^##\s+Smoke scenarios\s*$(.*?)(?=^##?\s|\Z)", text, re.M | re.S):
         found |= set(re.findall(r"`([^`\s]+\.py)`", section[1]))

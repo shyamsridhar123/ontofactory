@@ -1,6 +1,6 @@
 # Commands
 
-Every command takes `--repo` (default: the current folder). Exit codes: 0 done, 1 a check failed, 2 a usage or configuration error.
+Run the installed `ontofactory` command from the trusted factory environment. Every command takes `--repo` (default: the current folder). Exit code 1 means a check or stage failed; 2 usually indicates a usage or configuration error. A waiting `run` can exit 0: read its stage status and `next:` line before treating it as complete.
 
 ## index
 
@@ -93,7 +93,7 @@ ontofactory route --repo ../larkspur-erp "Approval before big discounts go out o
 
 ## plan
 
-`plan` runs intake, route and plan for an item, then prints its spec landscape and decision cards. It never runs decide. `--issue` names the GitHub issue the first time. `--replan` runs plan again after cards are answered.
+`plan` runs up to and including plan. It shows the decision cards and, for Python specs, the spec landscape. It never runs decide. `--issue` names the GitHub issue the first time. `--replan` requests a new plan. For an enrolled Bend item, planning and its independent reviews require the isolated agent cell; none of them grants law approval.
 
 ```bash
 ontofactory plan LFS-1 --issue 1 --repo ../larkspur-erp
@@ -101,18 +101,28 @@ ontofactory plan LFS-1 --issue 1 --repo ../larkspur-erp
 
 ## run
 
-`run` starts or resumes an item. It stops when a [stage](how-it-works.md#stages) waits for a person or fails, and its `next:` line says why.
+`run` starts or resumes an item. It stops when a [stage](how-it-works.md#stages) waits or fails. Inspect the stage evidence for the reason; `next:` names the pending stage.
 
-- `--restart-from <stage>` runs a stage and every later stage again.
+- `--restart-from <stage>` requests a rerun starting there. It cannot waive Bend approval, reset the repair allowance, or rewind an unresolved or completed merge.
 - `--incident TITLE --body TEXT --suspects PR_URL` opens an incident issue and runs it.
-- `--lane test` or `--lane proof` sends a human-lane item on; `--by NAME` names who decided (default: `[approval] approver`).
-- `--approver-kind person|simulated|agent` and `--active-minutes` record who acted in the run and for how long. Without them, a sandbox with an `[approval] approver` logs simulated and 0 minutes. `plan` takes the same two options.
+- `--lane test` or `--lane proof` sends a human-lane item on; `--by NAME` names who decided (default: `[approval] approver`). `--lane test` cannot bypass Bend enrollment.
+- `--approver-kind person|simulated|agent` and `--active-minutes` record who acted in the run and for how long. Without them, a Python sandbox with an `[approval] approver` logs simulated and 0 minutes. `plan` takes the same two options. These reporting flags cannot grant Bend law or release approval.
 
 When the implement or fix agent finds that the contract cannot be met, it appends a decision card, and the run goes back to wait at decide.
 
 ```bash
 ontofactory run LFS-1 --repo ../larkspur-erp
 ```
+
+### Recover a Bend item
+
+| What happened | What to do |
+| --- | --- |
+| `invalid-or-incomplete` proof | Inspect the checker diagnostic. In `run`, only this outcome can trigger a bounded repair of code or proof under the same approved laws. Exhausting the allowance stops the item; restarting is not a new allowance. A rejected proof does not establish that the law is false. |
+| `unavailable`, `timeout`, `protocol-error` or `cancelled` | Check the pinned local image, Docker and the checker output; correct the operational cause before retrying. These outcomes do not spend a proof-repair attempt or prove anything. |
+| Stale approval or evidence | If the issue changed, restart from intake. If the laws, cards or frozen checks changed, have the revised plan reviewed and its current digests approved before decide. If the candidate, base or toolchain changed, verify again on clean committed inputs. A receipt or historical replay cannot refresh them. |
+| Kernel accepted, but build or application tests failed | Fix the product or its integration, then rerun the gates. The Python bridge, repository suite and a test that failed on the base must all meet the application gate; a kernel pass alone cannot publish a receipt. |
+| PR, review, merge or smoke stopped | For a missing review, obtain an eligible review of the current head and resume. Reconcile an unknown merge response before restarting. A failed smoke stays failed even if the last good bundle is restored. Follow [release recovery](bend-release.md), not a manual edit to the ledger. |
 
 ## shift
 
@@ -131,22 +141,41 @@ ontofactory shift --repo ../larkspur-erp
 
 ## prove
 
-`prove` checks `specs/<item-id>/contracts.py` against the code: verification, the mutation check and the trusted-boundary tests. It lists every refuted clause, uncovered requirement, vacuous or untested clause, failing test and unreadable requirement line, and exits 1 if there is any.
+In a Python-only checkout, `prove` checks `specs/<item-id>/contracts.py` against the code: verification, the mutation check and the trusted-boundary tests. It lists every refuted clause, uncovered requirement, vacuous or untested clause, failing test and unreadable requirement line, and exits 1 if there is any.
 
-- `--ci` also fails a spec with an open or unreadable decision card, or one that changed after decide froze it. With no item, it proves every spec under `specs_dir`, and it passes when there is no spec yet.
-- `--no-trusted-run` checks that each trusted-boundary test exists and marks it `listed`, without running it. Use it in CI where another job runs the tests on a real site.
+- `--ci` also fails a Python spec with an open or unreadable decision card, or one that changed after decide froze it. With no item, it discovers specs under `specs_dir`; an empty Python-only checkout has nothing to prove.
+- `--no-trusted-run` is Python-only: it checks that each trusted-boundary test exists and marks it `listed`, without running it. Use it in Python CI where another job runs the tests on a real site.
 - `--method` is `exhaustive`, `property`, `sampled`, `symbolic` (CrossHair) or `verus`. The default, `auto`, is exhaustive up to 2,000,000 inputs.
 
 ```bash
 ontofactory prove LFS-1 --repo ../larkspur-erp
 ```
 
+For an enrolled Bend item, `prove` reruns the independent kernel, CPU build and application tests on the committed candidate under the approved laws. It records the result but does not call a repair agent or write the receipt files. `prove --ci` includes every enrolled item even when an item is named. Leave `--method` at its default (`auto`); non-default methods and `--no-trusted-run` are rejected, including with `--ci`. There is no Python fallback. See [gate prerequisites](bend-manifest.md#run-the-application-gate).
+
+```sh
+ontofactory prove SALE --repo TARGET
+ontofactory prove --ci --repo TARGET
+```
+
+## bend-approval
+
+On the item branch after `plan`, a person answers each decision card and inspects the proposed laws, assumptions, subject and frozen tests. The first command only displays the digests. Run the second as the local operator **only after review**, substituting the exact displayed values:
+
+```sh
+ontofactory bend-approval SALE --repo TARGET
+ontofactory bend-approval SALE --repo TARGET --native-sha256 NATIVE_DIGEST --spec-sha256 SPEC_DIGEST
+```
+
+Both must match the current spec and the recorded plan review. This grants an approval epoch in the protected ledger; it neither runs the checker nor approves a PR. Do not give the writer access to this command.
+
 ## receipt
 
-`receipt` proves an item, writes `specs/<item-id>/receipt.md` and `receipt.json`, and prints the receipt. `receipt.json` is the evidence that `ontology build` reads.
+For a Python item, `receipt` proves the item, writes `specs/<item-id>/receipt.md` and `receipt.json`, and prints the receipt. For Bend, first run `prove`. `receipt` renders a current accepted result from the operator ledger without rerunning the checker. To read the protected checker log by digest instead, use `--diagnostics DIGEST`. `ontology build` checks native receipts against the ledger and the current candidate before reporting a proved law. See [Bend receipts and historical replay](bend-manifest.md#read-a-receipt-or-replay-a-decision).
 
 ```bash
 ontofactory receipt LFS-1 --repo ../larkspur-erp
+ontofactory receipt SALE --repo TARGET
 ```
 
 ## metrics
@@ -157,9 +186,11 @@ ontofactory receipt LFS-1 --repo ../larkspur-erp
 ontofactory metrics --router --repo ../larkspur-erp
 ```
 
+For the local Python/Bend comparison, use the [campaign driver](getting-started.md#try-bend-in-a-dedicated-sandbox) from the trusted factory checkout, not `metrics`. The guide explains the output directory and optional RDF interpreter.
+
 ## replay
 
-`replay` recomputes an item's decision lines in the [factory log](how-it-works.md#the-factory-log) and prints `<seq> match` or `<seq> MISMATCH <detail>` for each line. It reads only the log, git objects in the repository and the untracked `.ontofactory/upstream/` snapshot. It never calls GitHub or Decision-1.1, and it leaves the working tree as it found it. It answers only the lines that the ontofactory commit given as `--at` wrote, so run it from a checkout of that commit. It exits 0 only when every line matches.
+`replay` recomputes an item's decision lines in the [factory log](how-it-works.md#the-factory-log) and prints `<seq> match` or `<seq> MISMATCH <detail>` for each line. It reads the log, repository Git objects and the untracked `.ontofactory/upstream/` snapshot. A Bend verification decision also needs the archived operator evidence and receipt commit. Replay never calls GitHub, Decision-1.1 or the kernel, and leaves the working tree as it found it. Run it from the factory commit given as `--at`. In normal replay mode it exits 0 only when every line matches. A match verifies that historical decision, not the current candidate.
 
 - `--lean` prints the lean factory's verdict for each line instead.
 - `--graph FILE` and `--ontology FILE` recompute with a saved code graph or ontology in place of the ones replay builds.
@@ -190,4 +221,4 @@ ontofactory check --repo ../larkspur-erp --base "$(git -C ../larkspur-erp merge-
 
 ## Claude Code commands
 
-In Claude Code, `/pdd-plan LFS-1 --issue 1 --repo ../larkspur-erp` and `/pdd-prove LFS-1 --repo ../larkspur-erp` (from `.claude/commands/`) run the same commands. They walk through the output without answering cards or editing `specs/`.
+In Claude Code, `/pdd-plan LFS-1 --issue 1 --repo ../larkspur-erp` and `/pdd-prove LFS-1 --repo ../larkspur-erp` (from `.claude/commands/`) walk through the Python CLI output without answering cards. For enrolled work use the installed CLI and the [Bend receipt instructions](bend-manifest.md#read-a-receipt-or-replay-a-decision), not the Python walkthrough's labels or options.

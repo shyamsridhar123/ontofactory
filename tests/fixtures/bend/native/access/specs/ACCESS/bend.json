@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "item": "ACCESS",
+  "subject": "app/policy.bend",
+  "entrypoint": "permit",
+  "domain": "All four pairs of Boolean values.",
+  "interface": "permit(enabled: Bool, granted: Bool) -> Bool",
+  "sources": [],
+  "glue": [],
+  "proof": "proofs/ACCESS/PROOF.bend",
+  "law_helpers": [],
+  "proof_helpers": [],
+  "laws": {"R1": ["both_required"]},
+  "boundary_tests": {}
+}

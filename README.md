@@ -10,7 +10,7 @@
 <h3 align="center">Lights out. Keep the receipts.</h3>
 
 <p align="center">
-  A software factory for enterprise apps, built for the night shift. Label a GitHub issue <code>factory:go</code>, and a scheduled shift can take it from intake to a merged pull request, then deploy and smoke-test it. The router picks a lane from the issue text: tests for an ordinary change, an executable spec for finance and policy logic, or a human decision first. Test-lane work can go the whole way with nobody at the console.
+  A software factory for enterprise apps, built for the night shift. The router picks a lane from the issue text: tests for an ordinary change, an executable spec for finance and policy logic, or a human decision first. In a configured Python sandbox, a scheduled shift can take an eligible <code>factory:go</code> issue through merge, deployment and smoke tests. Bend-enrolled work requires separate human approvals.
 </p>
 
 <p align="center">
@@ -43,18 +43,18 @@
 </p>
 
 > [!WARNING]
-> ontofactory is experimental and is not ready for production use. Its commands, files and settings can change in any version. With `[approval] approver` set, a shift can merge and deploy test-lane work with no person present, and [three gaps](#lights-out) in its guards are still open. Run it only against a sandbox, such as [larkspur-erp](https://github.com/shyamsridhar123/larkspur-erp). It comes with no warranty, as the [MIT License](LICENSE) says.
+> ontofactory is experimental and is not ready for production use. Its commands, files and settings can change in any version. In a configured Python sandbox, `[approval] approver` can let a shift merge and deploy test-lane work with no person present, and [three gaps](#lights-out) in its guards are still open. Use a sandbox you are authorized to change, not the upstream factory or its author's test bed. The [MIT License](LICENSE) provides no warranty.
 
 ## Lights out
 
-`ontofactory shift` is one pass of the factory. `tools/shift_task.py` registers it with Task Scheduler to run every 30 minutes, and each pass moves at most one item on. A shift starts nothing until [`[intake] allow`](docs/configuration.md) and `[engine] day_cap_usd` are set, plus `usd_per_mtok` in the agent cell. In the test lane, with `[approval] approver` set, no stage waits for a person. The larkspur-erp sandbox sets a simulated approver. A proof-lane item waits for a person at decide, and an agent or a check rule can move a test-lane item to the proof lane. A failed stage waits for a person.
+`ontofactory shift` is one pass of the factory. `tools/shift_task.py` registers it with Task Scheduler to run every 30 minutes, and each pass moves at most one item on. A shift starts nothing until [`[intake] allow`](docs/configuration.md) and `[engine] day_cap_usd` are set, plus `usd_per_mtok` in the agent cell. On the Python path, a test-lane item can proceed without human approval if `[approval] approver` is set. The larkspur-erp sandbox sets a simulated approver. A proof-lane item waits for a person at decide, and an agent or a check rule can move a test-lane item to the proof lane. A failed stage waits for a person.
 
 | Guard | Setting | What it does |
 | --- | --- | --- |
 | Intake filter | `[intake] allow` | Takes an issue only when an allowed login opened it and added the `factory:go` label |
 | [Agent cell](docs/DESIGN.md#where-agent-written-code-runs) | `[engine] cell` | Runs each agent call in a container with no credential, on a copy of the checkout without `.git` |
 | Model gateway | `[engine] cell` | Gives the agent cell its one way out, and passes model calls to the allowed deployments only. With `usd_per_mtok` set, it meters each reply and refuses calls at the day cap plus 10 USD |
-| Prove cell | `[engine] cell` | Runs `ontofactory prove` with no network and no credential |
+| Python prove cell | `[engine] cell` | Runs the Python contract checks with no network and no credential |
 | GitHub App | `[project] github_app`, `[ci] command` | Posts the `factory-ci` check run. larkspur-erp's ruleset requires that check from the App |
 | Release guard | `[smoke] command`, `[deploy] good_command` and `rollback_command` | Brings back the last good release when smoke fails |
 | [STOP](docs/configuration.md#operator-files) and day cap | `~/.ontofactory/STOP`, `[engine] day_cap_usd` | STOP stops a shift, a stage or an agent call before it starts. The day cap refuses agent calls once the UTC day's calls cost that much |
@@ -66,11 +66,11 @@ Three gaps are open: the larkspur-erp test and smoke containers can reach servic
 <p>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/pipeline-dark.svg">
-    <img src="docs/assets/pipeline-light.svg" alt="The twelve stages in order: intake, route, plan, decide, implement, verify, pr, ci, approve, merge, deploy and smoke. The human lane stops after route. The test lane skips decide. Verify sends failures to a fix agent, up to three times by default." width="100%">
+    <img src="docs/assets/pipeline-light.svg" alt="The twelve stages in order: intake, route, plan, decide, implement, verify, pr, ci, approve, merge, deploy and smoke. A human-lane item stops after route. In the Python test lane, decide is skipped." width="100%">
   </picture>
 </p>
 
-Each issue moves through twelve stages. Route picks the lane, and a human-lane item stops there. In the proof lane, decide waits until a person answers every decision card. Verify runs the tests, and in the proof lane the proof, and sends failures to a fix agent. The check rules only log what they find, unless `[rules]` sets a rule to `block`. A stage that waits for a person, or fails, stops the run, and the next run starts again at that stage. [How it works](docs/how-it-works.md) covers each stage, the lanes and what verify checks.
+The lifecycle has [twelve stages](docs/how-it-works.md#stages). A human-lane item stops after route. On the Python path, verify runs tests, adds proof checks in the proof lane, and can send failures to a fix agent. A waiting or failed stage stops the run. A proof or receipt alone never merges or deploys a Bend item.
 
 ## What makes it different
 
@@ -80,7 +80,7 @@ Microsoft Decision-1.1 reads each issue's title, body and labels, and no code. I
 
 ### Proof-Driven Development for risky changes
 
-The proof lane follows Proof-Driven Development as GitHub Next and Microsoft Research describe it for PDD Kit. The spec exists before the code, and the pull request carries a receipt that labels each requirement proved, checked, trusted, uncovered or refuted.
+Python is the default for Proof-Driven Development (PDD): the spec comes before the code, and its receipt distinguishes proved, checked, trusted, uncovered and refuted requirements. For an explicitly enrolled item, Bend is mandatory. A person approves the laws; agents write the component and proof; an independent kernel checks those laws against the actual Bend source. Separate tests exercise the Python caller against the compiled CPU executable. See [setting up a Bend pilot](docs/getting-started.md#try-bend-in-a-dedicated-sandbox) and the [discount example](examples/bend_discount/).
 
 ### A log you can replay
 
@@ -129,14 +129,15 @@ Command | What it does
 `run` | Starts or resumes an item, and stops when a stage waits or fails
 `shift` | Runs one scheduled pass of the factory
 `prove` | Checks an item's spec against the code
-`receipt` | Proves an item and writes its receipt
+`bend-approval` | Shows an enrolled item's law/spec digests; only an explicit operator approval of both records an approval epoch
+`receipt` | Proves a Python item and writes its receipt; for Bend, renders the current protected result without rerunning the verifier
 `check` | Runs the seven check rules on the change between two commits
 `replay` | Recomputes an item's decision lines from the factory log
 `metrics` | Summarizes the run record
 
 ## Status
 
-ontofactory is an experimental project at version 0.2.0, and its test suite passes in CI. Its test bed is [larkspur-erp](https://github.com/shyamsridhar123/larkspur-erp), an ERPNext v16.61.0 sandbox for Larkspur Field Supply Co., a fictitious firm, where approvals are simulated. Earlier builds took three items there through to smoke. No item has run since the shift and its guards were added.
+ontofactory is experimental. In [two local acceptance runs](docs/evaluations/2026-12-08-bend-pdd-local-acceptance.md), Bend proved a rule over every natural number while the existing Python verifier sampled a bounded range. For a rule with just four Boolean inputs, Python already checked every case. The recommendation is a limited pilot for components actually written in Bend, not a rewrite or a blanket replacement. The [comparison protocol](docs/evaluations/bend-campaign-protocol.md) was fixed before measuring. Live model, human review and sandbox acceptance are still outstanding; the separate [Larkspur Python test bed](https://github.com/shyamsridhar123/larkspur-erp) does not establish them.
 
 ## Docs
 

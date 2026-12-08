@@ -241,6 +241,23 @@ def test_prove_ci_passes_when_there_is_no_spec_yet(tmp_path, capsys):
     assert code == 0 and "nothing to prove" in out
 
 
+@pytest.mark.parametrize("names", [[], ["SALE-1", "T-1"], ["T-1"]])
+def test_mixed_ci_reports_both_items_without_running_legacy_python(tmp_path, capsys, names, monkeypatch):
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    repo = toy_repo(checkout, ">")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    with (repo / ".ontofactory/config.toml").open("a") as f:
+        f.write('\n[pdd]\nbend_items = ["SALE-1"]\n')
+    monkeypatch.setattr(runner_mod, "prove_spec", lambda *a, **k: pytest.fail("ran legacy proof on host"))
+    code, out, _ = cli(capsys, "prove", "--ci", *names, "--repo", repo)
+    assert code == 1
+    assert "SALE-1: Bend verification is required; missing specs/SALE-1/bend.json" in out.splitlines()
+    assert ("T-1: could not prove: CliError: legacy Python verification not run: no isolated legacy prover "
+            "for a Bend checkout") in out.splitlines()
+
+
 def test_prove_ci_reports_a_spec_that_cannot_load_and_still_proves_the_others(tmp_path, capsys):
     repo = toy_repo(tmp_path, ">")
     broken = repo / "specs" / "T-0"
