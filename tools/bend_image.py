@@ -47,16 +47,20 @@ def executable(name: str) -> str:
 
 
 def stage_sources(repo: Path, dest: Path) -> None:
-    git = [executable("git"), "--no-replace-objects", "--no-lazy-fetch", "-C", str(repo)]
+    # GIT_ALLOW_PROTOCOL is also enforced by older Git versions that do not
+    # recognize --no-lazy-fetch. This build has no reason to use any transport.
+    git = [executable("git"), "--no-replace-objects", "-C", str(repo)]
+    local_env = {**os.environ, "GIT_ALLOW_PROTOCOL": "", "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"}
     # Read raw blobs, not checkout files, git archive filters, smudge filters, or replacement objects.
-    effects = run([*git, "ls-tree", "--name-only", f"{UPSTREAM}:bend2/effs"], capture_output=True)
+    effects = run([*git, "ls-tree", "--name-only", f"{UPSTREAM}:bend2/effs"], capture_output=True, env=local_env)
     names = effects.stdout.decode("ascii").splitlines()
     if not names or not all(re.fullmatch(r"[a-z0-9_]+\.(c|js)", name) for name in names):
         raise ValueError("unexpected upstream effect file inventory")
     for name in (*SOURCES, *("bend2/effs/" + n for n in names)):
         target = dest / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(run([*git, "cat-file", "blob", f"{UPSTREAM}:{name}"], stdout=subprocess.PIPE).stdout)
+        target.write_bytes(run([*git, "cat-file", "blob", f"{UPSTREAM}:{name}"],
+                               stdout=subprocess.PIPE, env=local_env).stdout)
 
 
 def copy_checked(source: Path, dest: Path, expected: str) -> None:

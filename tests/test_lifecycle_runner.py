@@ -2750,7 +2750,10 @@ FORMS = {"python -m pytest": "`python -m pytest <args>`", "pytest": "`pytest <ar
 def test_bash_guidance_matches_each_stage_rules():
     """Every template whose stage has Bash rules carries the design's guidance paragraph, naming exactly the forms
     those rules allow, in their order; the reviewers have no Bash and get none; the planners compile with python -P."""
-    stages = {**runner_mod.PROMPT_TOOLS, "implement": CODE_TOOLS, "implement_test": CODE_TOOLS, "fix": CODE_TOOLS,
+    from ontofactory.lifecycle.bend_agents import ROLES
+
+    stages = {**dict.fromkeys(ROLES, ()), **runner_mod.PROMPT_TOOLS, "implement": CODE_TOOLS,
+              "implement_test": CODE_TOOLS, "fix": CODE_TOOLS,
               "review_check": runner_mod.CHECK_REVIEW_TOOLS}
     assert sorted(stages) == sorted(p.stem for p in PROMPTS_DIR.glob("*.md"))
     for name, tools in stages.items():

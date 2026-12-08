@@ -33,7 +33,8 @@ def _git(repo: Path, *args: str) -> bytes:
         raise ValueError("a trusted Git client is required")
     proc = subprocess.run([git, "--no-replace-objects", "--literal-pathspecs", "-C", str(repo), *args],
                           stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False,
-                          env={**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"},
+                          env={**os.environ, "GIT_ALLOW_PROTOCOL": "", "GIT_NO_LAZY_FETCH": "1",
+                               "GIT_TERMINAL_PROMPT": "0"},
                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if proc.returncode:
         raise ValueError("cannot read the selected Git candidate: " + proc.stderr[:250].decode(errors="replace"))

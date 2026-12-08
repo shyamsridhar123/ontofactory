@@ -42,7 +42,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         # replay and check read the config of a commit, never the working tree's
         return args.func(args, repo, None if args.command in ("replay", "check") else load_config(repo)) or 0
-    except (CliError, ConfigError, ValueError, FileNotFoundError) as exc:
+    except (CliError, ConfigError, ValueError, FileNotFoundError, TimeoutError) as exc:
         print(f"ontofactory {args.command}: {exc}", file=sys.stderr)
         return 2
 
@@ -123,6 +123,11 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--issue", help="GitHub issue number or URL (needed the first time)")
     p.add_argument("--replan", action="store_true", help="run the plan stage again, e.g. after cards were answered")
     person(p)
+
+    p = command("bend-approval", cmd_bend_approval, "inspect the Bend law pins, or approve them as the local operator")
+    p.add_argument("item")
+    p.add_argument("--native-sha256", help="exact reviewed native approval digest")
+    p.add_argument("--spec-sha256", help="exact reviewed decision-card, checks and spec digest")
 
     p = command("prove", cmd_prove, "check specs/<item>: verification, mutation check, trusted-boundary tests")
     p.add_argument("items", nargs="*", metavar="item")
@@ -401,16 +406,48 @@ def _runner(repo: Path, config):
     return Runner(repo, config)
 
 
-def cmd_plan(args, repo: Path, config) -> int:
-    from .pdd.bend_manifest import refuse_python_fallback
+def cmd_bend_approval(args, repo: Path, config) -> int:
+    from .lifecycle.checkout_lease import checkout_lease
 
-    refuse_python_fallback(repo, config.pdd, [args.item])
+    with checkout_lease(repo):
+        return _bend_approval(args, repo, config)
+
+
+def _bend_approval(args, repo: Path, config) -> int:
+    from .lifecycle.bend_state import contract_pins, operator_approve
+    from .lifecycle.runner import PddProver
+    from .pdd.bend_manifest import requires_bend
+
+    if not requires_bend(repo, config.pdd, args.item):
+        raise CliError(f"{args.item} is not enrolled for Bend")
+    spec = repo / config.pdd.specs_dir / args.item
+    native, frozen = contract_pins(repo, args.item, specs_dir=config.pdd.specs_dir)
+    if args.native_sha256 is None and args.spec_sha256 is None:
+        print(f"{args.item}: native {native}\nspec {frozen}\nNo approval written.")
+        return 0
+    if (args.native_sha256, args.spec_sha256) != (native, frozen):
+        raise CliError("both reviewed digests must match the current specification")
+    problems = PddProver(repo, card_approvers=config.approval.card_approvers).validate_cards(spec)
+    if problems:
+        raise CliError("cannot approve open decision cards: " + "; ".join(problems))
+    approval = operator_approve(repo, args.item, specs_dir=config.pdd.specs_dir, native_sha256=native,
+                                spec_sha256=frozen, max_repairs=config.pdd.max_fix_attempts)
+    print(f"{args.item}: approved law epoch {approval.epoch} by {approval.by}; no code executed")
+    return 0
+
+
+def cmd_plan(args, repo: Path, config) -> int:
+    from .pdd.bend_manifest import requires_bend
+
+    native = requires_bend(repo, config.pdd, args.item)
+    if native and not config.engine.cell:
+        raise CliError(f"{args.item}: Bend verification is required; authoring requires [engine] cell = true")
     runner = _runner(repo, config)
     item = runner.run(args.item, issue=args.issue, restart_from="plan" if args.replan else None, stop_after="plan",
                       **_who(args))
     _print_item(item)
     spec_dir = repo / config.pdd.specs_dir / args.item
-    if (spec_dir / "intent.md").is_file():
+    if (spec_dir / "intent.md").is_file() and not native:
         _print_landscape(spec_dir)
     if (spec_dir / "decision-cards.md").is_file():
         _print_cards(spec_dir, runner.prover)
@@ -418,12 +455,14 @@ def cmd_plan(args, repo: Path, config) -> int:
 
 
 def cmd_run(args, repo: Path, config) -> int:
-    from .pdd.bend_manifest import refuse_python_fallback
+    from .pdd.bend_manifest import refuse_python_fallback, requires_bend
 
     if bool(args.item) == bool(args.incident):
         raise CliError("give either an item id or --incident TITLE")
-    if args.item:
+    if args.item and args.lane == "test":
         refuse_python_fallback(repo, config.pdd, [args.item])
+    if args.item and requires_bend(repo, config.pdd, args.item) and not config.engine.cell:
+        raise CliError(f"{args.item}: Bend verification is required; authoring requires [engine] cell = true")
     runner = _runner(repo, config)
     who = _who(args)
     if args.lane:

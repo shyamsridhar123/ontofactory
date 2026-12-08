@@ -129,6 +129,7 @@ Command | What it does
 `run` | Starts or resumes an item, and stops when a stage waits or fails
 `shift` | Runs one scheduled pass of the factory
 `prove` | Checks an item's spec against the code
+`bend-approval` | Shows an enrolled item's law/spec digests; only an explicit operator approval of both records an approval epoch
 `receipt` | Proves an item and writes its receipt
 `check` | Runs the seven check rules on the change between two commits
 `replay` | Recomputes an item's decision lines from the factory log

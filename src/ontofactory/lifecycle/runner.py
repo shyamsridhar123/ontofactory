@@ -286,6 +286,7 @@ class Runner:
         self._git_seen: dict | None = None  # .git/config and .git/hooks/ as run() found them (_call, _run_stage)
         self._day: tuple[str, float, float] = ("", 0.0, 0.0)  # (UTC day, its day_spent(), item spend) at run()
         self._paused = False  # a refused call (Paused) left a stage waiting: the run ends stopped
+        self._bend_lease = None  # set only while a trusted host holds this enrolled item's lock
 
     # ------------------------------------------------------------ public
     def run(self, item_id: str, issue: int | str | None = None, restart_from: str | None = None,
@@ -298,9 +299,24 @@ class Runner:
         active_minutes describe who acted in this run and for how long: who answered the decision
         cards it accepts, or who sent a human-lane item on by restarting it from intake or route;
         the runner does not time people, so a driver that does passes them (default: _person)."""
-        from ..pdd.bend_manifest import refuse_python_fallback
+        from ..pdd.bend_manifest import requires_bend
+        from .bend_state import item_lease
+        from .checkout_lease import checkout_lease
 
-        refuse_python_fallback(self.repo, self.config.pdd, [item_id])
+        args = (item_id, issue, restart_from, stop_after, approver_kind, active_minutes)
+        with checkout_lease(self.repo):
+            if not requires_bend(self.repo, self.config.pdd, item_id):
+                return self._run_item(*args)
+            if not self.config.engine.cell or getattr(self.engine, "cell", False) is not True:
+                raise ValueError("Bend verification is required; native authoring needs the isolated agent cell")
+            with item_lease(self.repo, item_id) as lease:
+                self._bend_lease = lease
+                try:
+                    return self._run_item(*args)
+                finally:
+                    self._bend_lease = None
+
+    def _run_item(self, item_id, issue, restart_from, stop_after, approver_kind, active_minutes):
         self._ready()
         self._stop = self._stopped = None  # a rerun after a systemic stop is the protocol's to decide
         self._paused = False
@@ -377,6 +393,12 @@ class Runner:
     def observe_incident(self, title: str, body: str, suspects_pr_url: str | None = None) -> Item:
         """Open an issue labeled incident and record an incident item with a passed observe stage.
         run(item.id) then takes it through intake, route and the rest."""
+        from .checkout_lease import checkout_lease
+
+        with checkout_lease(self.repo):
+            return self._observe_incident(title, body, suspects_pr_url)
+
+    def _observe_incident(self, title, body, suspects_pr_url):
         self._ready()
         started = self._now()
         text = body + (f"\n\nSuspected change: {suspects_pr_url}" if suspects_pr_url else "")
@@ -394,6 +416,15 @@ class Runner:
         The route record keeps the router's answer and its abstention and names who decided; the
         router is not asked again. run(item_id) then goes on from plan. approver_kind and
         active_minutes go on the log's lane line, as for run()."""
+        from .checkout_lease import checkout_lease
+        from ..pdd.bend_manifest import refuse_python_fallback
+
+        with checkout_lease(self.repo):
+            if lane == "test":
+                refuse_python_fallback(self.repo, self.config.pdd, [item_id])
+            return self._assign_lane(item_id, lane, by, approver_kind, active_minutes)
+
+    def _assign_lane(self, item_id, lane, by, approver_kind, active_minutes):
         if lane not in ("proof", "test"):
             raise ValueError(f"a person assigns the proof or test lane, not {lane!r}")
         item = load(self.record_path).item(item_id)
@@ -417,6 +448,12 @@ class Runner:
         infrastructure failure did, so the run does not count as finished (gates/MISSION.md, "Factory log"). The
         last end line counts, so a later run() that merges the item still ends it delivered. A merged item is
         delivered, and run() writes that end line, so it is refused here."""
+        from .checkout_lease import checkout_lease
+
+        with checkout_lease(self.repo):
+            return self._end_item(item_id, outcome)
+
+    def _end_item(self, item_id, outcome):
         if outcome not in ("stopped", "infra"):
             raise ValueError(f"an end line outside run() has outcome stopped or infra, not {outcome!r}")
         item = load(self.record_path).item(item_id)
@@ -439,7 +476,11 @@ class Runner:
         self._save(item)
         self._stage = name
         try:
-            status, evidence = getattr(self, f"_{name}")(item)
+            if self._bend_lease is not None and name in ("pr", "ci", "approve", "merge", "deploy", "smoke"):
+                # Do not let a legacy saved 'verify: passed' release newly enrolled work.
+                status, evidence = "waiting", "Bend application and release gates required; no release action taken"
+            else:
+                status, evidence = getattr(self, f"_{name}")(item)
         except Paused as exc:  # STOP or the day cap refused an agent call: a later run resumes the stage
             status, evidence, self._paused = "waiting", str(exc), True
         except Exception as exc:  # the stage boundary: record any failure and stop
@@ -513,6 +554,17 @@ class Runner:
         from ..pdd.intent import parse_cards
 
         branch = self._checkout(item)
+        if self._bend_lease is not None:
+            from . import bend_agents
+            from .bend_state import review_pins
+
+            self._bend_lease.invalidate_review()
+            authored = bend_agents.plan(self, item)
+            if authored.blocked:
+                raise StageError(f"Bend plan needs a person: {authored.blocked}")
+            sha = self._commit(f"{item.id}: draft Bend laws and independent boundary checks")
+            self._bend_lease.record_review(*review_pins(self.repo, item.id, specs_dir=self.config.pdd.specs_dir))
+            return "passed", f"{branch} at {sha or self._git('rev-parse', 'HEAD')}: Bend laws drafted, not approved"
         wi = self._work_item(item)
         if item.metrics.get("issue_sha") not in (None, _issue_sha(wi)):
             raise StageError(f"{item.issue_url} changed since intake read it: rerun with --restart-from intake "
@@ -618,16 +670,27 @@ class Runner:
 
         self._checkout(item)
         lane = self._lane(item)
-        if lane != "proof":
+        native = self._bend_lease is not None
+        if not native and lane != "proof":
             return "skipped", f"{lane} lane: no formal spec and no decision cards; a person reviews the pull request"
         spec_dir = self._spec_dir(item)
-        if self._abstained(item):
+        if not native and self._abstained(item):
             d0 = self._card_d0(item, spec_dir)
             if d0 is not None:
                 return d0
         problems = self.prover.validate_cards(spec_dir)
         if problems:
             return "waiting", f"{len(problems)} decision card(s) need an answer and an approver: " + "; ".join(problems)
+        if native:
+            from .bend_workflow import assert_current_issue, current_approval
+
+            assert_current_issue(self, item)
+            approval = current_approval(self, item, self._bend_lease)
+            if approval is None:
+                return "waiting", f"review both law pins with `ontofactory bend-approval {item.id}`"
+            item.metrics["bend_epoch"] = approval.epoch
+            # The protected operator action, not the identity of this resume caller, is what decide records.
+            self._human = {"approver_kind": "person", "active_minutes": 0.0}
         cards = parse_cards((spec_dir / CARDS_FILE).read_text(encoding="utf-8"))
         approvals = {str(c.number): _card_sig(c) for c in cards}
         contract = spec_hash(spec_dir, skip=(CARDS_FILE,))
@@ -646,7 +709,8 @@ class Runner:
         if answered:  # the answers a person gave since decide last passed
             self._log(item, "human", action="card", **(self._human or self._person(None, 0.0)), cards=answered,
                       by=names)
-        simulated = "; approvals in this sandbox are simulated" if self.config.approval.approver else ""
+        simulated = (f"; Bend laws approved by local operator {approval.by}" if native else
+                     "; approvals in this sandbox are simulated" if self.config.approval.approver else "")
         return "passed", (f"every decision card answered; approved by {names}{simulated}; spec frozen at "
                           f"{frozen[:12]}" + (f"; commit {sha}" if sha else ""))
 
@@ -688,6 +752,20 @@ class Runner:
         the proof lane, as a plan_test agent does: what it changed is undone, an acted agent-escalation line comes
         before the lane:proof label, and plan starts again in the proof lane (this stage is skipped)."""
         branch = self._checkout(item)
+        if self._bend_lease is not None:
+            from . import bend_agents
+            from .bend_workflow import assert_current_issue, current_approval
+
+            assert_current_issue(self, item)
+            approval = current_approval(self, item, self._bend_lease)
+            if approval is None or approval.epoch != item.metrics.get("bend_epoch"):
+                return "waiting", "Bend approval changed; restart from decide"
+            self._bend_lease.reserve_implementation(approval)
+            authored = bend_agents.implement(self, item)
+            sha = self._commit(f"{item.id}: author approved Bend component and proof")
+            if authored.blocked:
+                self._block(item, "Bend implementation", authored.blocked, list(authored.new_cards), [])
+            return "passed", f"{branch} at {sha or self._git('rev-parse', 'HEAD')}: proof authored, not verified"
         name = "implement" if self._lane(item) == "proof" else "implement_test"
         # before the snapshot: a rebuilt ontology writes its cache
         prompt, brief = self._render(name, self._values(item))
@@ -713,6 +791,13 @@ class Runner:
 
     def _verify(self, item: Item) -> tuple[str, str]:
         self._checkout(item)
+        if self._bend_lease is not None:
+            from .bend_workflow import check_and_repair
+
+            check, checkpoint = check_and_repair(self, item, self._bend_lease)
+            # A kernel verdict alone cannot release work. U5 adds the independent application gates.
+            return "waiting", (f"Bend kernel accepted {len(check.evidence.accepted_laws)} law(s); "
+                               f"record {checkpoint.record_sha256}; awaiting isolated application checks")
         if self._lane(item) != "proof":
             return self._verify_tests(item)
         spec_dir = self._spec_dir(item)
@@ -1107,7 +1192,7 @@ class Runner:
         """An agent stopped on a contract problem. In the proof lane its new card reopens decide, so
         the next run waits there until a person answers it. Always raises StageError."""
         still = "; open problems: " + "; ".join(problems) if problems else ""
-        if self._lane(item) != "proof" or not new:
+        if (self._bend_lease is None and self._lane(item) != "proof") or not new:
             missing = "" if new else f" but appended no decision card to {CARDS_FILE}"
             raise StageError(f"{who} stopped with {line!r}{missing}: a person must look{still}")
         decide = item.stage("decide")

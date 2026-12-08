@@ -276,12 +276,20 @@ def has_manifest(spec_root: Path, item: str) -> bool:
     return directory.is_dir() and any(f.name.casefold() == "bend.json" for f in directory.iterdir())
 
 
+def requires_bend(root: Path, config, item: str) -> bool:
+    validate_items([item])
+    expected = enrolled_items(root, config)
+    if item in expected:
+        return True
+    if item.casefold() in {i.casefold() for i in expected} or has_manifest(root / config.specs_dir, item):
+        raise ValueError(f"{item}: Bend verification is required; missing or mismatched enrollment")
+    return False
+
+
 def refuse_python_fallback(root: Path, config, items: Iterable[str]) -> None:
-    """Interim interlock: until native dispatch is installed, never issue a Python-only success."""
-    selected = validate_items(items)
-    expected = {i.casefold() for i in enrolled_items(root, config)}
-    for item in selected:
-        if item.casefold() in expected or has_manifest(root / config.specs_dir, item):
+    """Interim interlock for legacy-only consumers."""
+    for item in validate_items(items):
+        if requires_bend(root, config, item):
             raise ValueError(f"{item}: Bend verification is required; refusing the legacy Python-only path")
 
 
