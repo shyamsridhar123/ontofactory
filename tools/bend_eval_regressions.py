@@ -16,6 +16,8 @@ from ontofactory.pdd.bend_app_tests import PYTHON_IMAGE, _mount
 
 CORE_SKIPS = {
     "test_agent_code_isolation.test_a_configured_program_comes_from_path_and_never_from_the_current_folder",
+    "test_bend_host_git.test_require_clean_never_launches_candidate_batch_git[.cmd]",
+    "test_bend_host_git.test_require_clean_never_launches_candidate_batch_git[.bat]",
     "test_bend_state.test_windows_rejects_directory_or_ancestor_writable_by_other_accounts",
     "test_engine_claude.test_a_child_that_never_reads_its_stdin_is_still_killed_at_the_limit",
 }
@@ -43,7 +45,8 @@ def _windows(root, scratch, work, env):
     cwd, received, visible = json.loads(probe.stdout)
     if Path(cwd).resolve() != scratch or received != args or visible is not False:
         raise RuntimeError("Windows working directory, arguments or console visibility did not match")
-    nodes = [str(root / "tests" / (n.split(".")[0] + ".py")) + "::" + n.split(".")[1] for n in sorted(CORE_SKIPS)]
+    nodes = [str(root / "tests" / (module + ".py")) + "::" + name
+             for module, name in (n.split(".", 1) for n in sorted(CORE_SKIPS))]
     xml = work / "windows.xml"
     result = cell._capture([sys.executable, "-I", "-B", "-m", "pytest", "-q", "--tb=short", "-p", "no:cacheprovider",
                             "-c", str(root / "pyproject.toml"), "-o", "pythonpath=src", "-o", "addopts=",
@@ -52,7 +55,7 @@ def _windows(root, scratch, work, env):
     (work / "windows.log").write_bytes(result.stdout + result.stderr)
     if result.error or result.returncode:
         raise RuntimeError("native Windows regression failed; see windows.log")
-    return {"status": "passed", **read_suite(xml, required=CORE_SKIPS, allowed_skips=set(), minimum=3),
+    return {"status": "passed", **read_suite(xml, required=CORE_SKIPS, allowed_skips=set(), minimum=len(CORE_SKIPS)),
             "probe": {"visible_console_observed": visible, "arguments_preserved": True,
                       "cwd_preserved": True, "child_exit": probe.returncode}}
 

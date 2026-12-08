@@ -46,6 +46,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from ..config import CONFIG_FILE, Config, ConfigError, from_dict, load_config
+from ..pdd.bend_app_snapshot import _git_command
 from ..router.md1 import Md1Error
 from ..router.policy import DOWNGRADE, keyword_lane, lane_source, route, router_downgrade
 from . import attempts
@@ -434,7 +435,9 @@ def checkout(repo: Path, sha: str, dest: Path) -> None:
     not touched, and anything but a 40-hex commit is refused before it can reach git as an option."""
     if not (isinstance(sha, str) and SHA.fullmatch(sha)):
         raise ValueError(f"{sha!r} is not a 40-hex commit")
-    proc = subprocess.run(["git", "-C", str(repo), "archive", "--format=tar", sha], capture_output=True)
+    command, env = _git_command(repo, "archive", "--format=tar", sha)
+    proc = subprocess.run(command, capture_output=True, env=env,
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if proc.returncode:
         raise ValueError(f"git archive {sha[:12]} in {repo}: {proc.stderr.decode('utf-8', 'replace').strip()}")
     try:

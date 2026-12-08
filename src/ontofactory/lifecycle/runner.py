@@ -1852,6 +1852,28 @@ class Runner:
         return proc.stdout.strip()
 
     def _git_proc(self, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
+        if self._bend_lease is not None:
+            from ..pdd.bend import _git as native_git
+            from ..pdd.bend_app_snapshot import _FILTER_KEYS, _git_command, _require_no_filters
+
+            try:
+                _require_no_filters(native_git(self.repo, *_FILTER_KEYS))
+                command, safe_env = _git_command(self.repo, "-c", "credential.helper=",
+                                                "-c", "commit.gpgsign=false", *args)
+            except (ValueError, OSError) as exc:
+                raise StageError(str(exc)) from exc
+            if args and args[0] == "add":
+                command.remove("--literal-pathspecs")  # _exclude_record supplies host-owned exclusion pathspecs.
+            if env is not None:
+                if (env.get("GIT_CONFIG_KEY_0") != "http.https://github.com/.extraheader"
+                        or not isinstance(env.get("GIT_CONFIG_VALUE_0"), str)):
+                    raise StageError("native Git transport requires the factory App's authentication header")
+                safe_env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0=env["GIT_CONFIG_KEY_0"],
+                                GIT_CONFIG_VALUE_0=env["GIT_CONFIG_VALUE_0"])
+            safe_env["GIT_ALLOW_PROTOCOL"] = "file:https" if args and args[0] == "push" else ""
+            return subprocess.run(command, cwd=self.repo, capture_output=True, encoding="utf-8", errors="replace",
+                                  env=safe_env, stdin=subprocess.DEVNULL,
+                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         # an agent can write .git/hooks; the runner's own git never runs them or an fsmonitor, and is git from PATH,
         # never a git.exe in the folder the factory runs from (resolve_program)
         hardened = ["-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false"]

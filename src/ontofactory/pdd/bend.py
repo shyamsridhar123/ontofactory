@@ -10,12 +10,13 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from .bend_app_snapshot import _FILTER_KEYS, _git_command, _require_no_filters
 from .bend_cell import run_bend_cell
 from .bend_evidence import BendEvidence, BendIdentity, BendOutcome
 from .bend_manifest import BendManifest, load_manifest
@@ -28,14 +29,18 @@ class BendCheck:
 
 
 def _git(repo: Path, *args: str) -> bytes:
-    git = shutil.which("git")
-    if not git or not Path(git).is_absolute():
-        raise ValueError("a trusted Git client is required")
-    proc = subprocess.run([git, "--no-replace-objects", "--literal-pathspecs", "-C", str(repo), *args],
-                          stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False,
-                          env={**os.environ, "GIT_ALLOW_PROTOCOL": "", "GIT_NO_LAZY_FETCH": "1",
-                               "GIT_TERMINAL_PROMPT": "0"},
-                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    timeout = 30
+    if args and args[0] == "status":
+        started = time.monotonic()
+        _require_no_filters(_git(repo, *_FILTER_KEYS))
+        timeout = max(0, timeout - (time.monotonic() - started))
+    try:
+        command, env = _git_command(repo, *args)
+    except FileNotFoundError as exc:
+        raise ValueError("a trusted Git client is required") from exc
+    proc = subprocess.run(command,
+                          stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout, check=False,
+                          env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if proc.returncode:
         raise ValueError("cannot read the selected Git candidate: " + proc.stderr[:250].decode(errors="replace"))
     return proc.stdout

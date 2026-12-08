@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
 import time
 from pathlib import Path
 
@@ -12,27 +11,54 @@ from .bend_manifest import _validate_file_set
 
 
 _MIB = 1024 * 1024
+_FILTER_KEYS = ("config", "--null", "--list", "--name-only", "--includes")
+
+
+def _require_no_filters(keys: bytes) -> None:
+    # Status can hash same-size working files through clean/process filters, even with no hooks.
+    if any(key.startswith(b"filter.") and key.endswith((b".clean", b".smudge", b".process"))
+           for key in keys.split(b"\0")):
+        raise ValueError("Git clean/smudge/process filters are not allowed for native Git operations")
+
+
+def _git_command(repo: Path, *args: str) -> tuple[list[str], dict[str, str]]:
+    """Local reads with a client outside candidate inputs and no ambient Git execution settings."""
+    repo = Path(repo).resolve()
+    dirs = (Path(s).resolve() for s in os.get_exec_path() if Path(s).is_absolute())
+    folders = [p for p in dirs if cell._outside_inputs(p, repo)]
+    # Like the Docker client lookup, never search cwd or execute a Windows batch shim.
+    name = "git.exe" if os.name == "nt" else "git"
+    for folder in folders:
+        git = (folder / name).resolve()
+        if (cell._outside_inputs(git, repo) and git.is_file() and os.access(git, os.X_OK)
+                and (os.name != "nt" or git.suffix.lower() == ".exe")):
+            break
+    else:
+        raise FileNotFoundError("trusted Git executable required outside the checkout")
+    env = {**cell.host_env(), "PATH": os.pathsep.join(map(str, folders)),
+           "GIT_ALLOW_PROTOCOL": "", "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0",
+           "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+    return [str(git), "--no-pager", "--no-replace-objects", "--literal-pathspecs",
+            "-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false", "-C", str(repo), *args], env
 
 
 class GitInputs:
     def __init__(self, repo: Path, private: Path, deadline: float):
         self.repo, self.private, self.deadline = repo, private, deadline
-        dirs = (Path(s).resolve() for s in os.get_exec_path() if Path(s).is_absolute())
-        path = os.pathsep.join(str(p) for p in dirs if cell._outside_inputs(p, repo))
-        git = shutil.which("git.exe" if os.name == "nt" else "git", path=path)
-        if not git or not cell._outside_inputs(Path(git).resolve(strict=True), repo):
-            raise ValueError("trusted Git executable required outside the checkout")
-        self.exe = git
-        self.env = {**cell.host_env(), "PATH": path, "GIT_ALLOW_PROTOCOL": "", "GIT_NO_LAZY_FETCH": "1",
-                    "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+        try:
+            self._command, self.env = _git_command(repo)
+        except FileNotFoundError as exc:
+            raise ValueError(str(exc)) from exc
+        self.exe = self._command[0]
         self.cache: dict[str, bytes] = {}
         self.total = 0
 
     def git(self, *args, limit=256) -> bytes:
         if time.monotonic() >= self.deadline:
             raise RuntimeError("application snapshot timeout")
-        result = cell._capture([self.exe, "--no-pager", "--no-replace-objects", "--literal-pathspecs",
-                                "-C", str(self.repo), *args], self.private, self.env, self.deadline, limit)
+        if args and args[0] == "status":
+            _require_no_filters(self.git(*_FILTER_KEYS, limit=65536))
+        result = cell._capture([*self._command, *args], self.private, self.env, self.deadline, limit)
         if result.error or result.returncode or result.stderr:
             raise ValueError(f"cannot read Git application inputs: {args[0]}: {result.error or result.returncode}")
         return result.stdout

@@ -45,6 +45,7 @@ _CASES = {
     "unrelated_repository_test": _APP + "nonmanifest_repository_regression_blocks_a_real_accepted_artifact",
     "native_app_and_wrapper": _DISCOUNT + "artifact_through_actual_python_app",
     "off_by_one": _DISCOUNT + "off_by_one_policy_is_rejected_with_unchanged_laws",
+    "detached_runtime": _DISCOUNT + "detached_runtime_cannot_bind_an_accepted_proof",
     "no_last_good": _SMOKE + "first_failed_real_adapter_leaves_no_active_release[python-only-is-not-a-native-smoke]",
 }
 

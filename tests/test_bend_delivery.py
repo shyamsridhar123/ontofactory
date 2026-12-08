@@ -83,6 +83,7 @@ def test_wrong_app_identity_is_rejected_before_receipt_or_remote_access(history)
 
 
 def test_retry_revokes_the_prior_remote_check_even_if_the_base_preflight_fails(history):
+    from ontofactory.config import from_dict
     from ontofactory.lifecycle import bend_release, bend_state
     repo, base, head, _ = history
     with bend_state.item_lease(repo, "SALE", state_dir=repo.parent / "operator") as lease:
@@ -102,7 +103,8 @@ def test_retry_revokes_the_prior_remote_check_even_if_the_base_preflight_fails(h
         def moved(**_):
             raise ValueError("PR base moved")
         d.gh = SimpleNamespace(finish_bend_check=finish)
-        d.r = SimpleNamespace(_log=lambda *a, **k: None)
+        d.repo = repo
+        d.r = SimpleNamespace(config=from_dict({"pdd": {"bend_items": ["SALE"]}}), _log=lambda *a, **k: None)
         d.view = moved
         with pytest.raises(ValueError, match="provider unavailable"):
             d.ci()

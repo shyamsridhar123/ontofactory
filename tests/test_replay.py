@@ -99,7 +99,8 @@ def test_an_agent_escalation_line_replays_from_the_agent_line_before_it(tmp_path
 
 
 def git(repo, *args):
-    return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+    return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True,
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip()
 
 
 def committed(repo, files, message="change"):

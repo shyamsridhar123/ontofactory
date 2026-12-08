@@ -7,10 +7,11 @@ import re
 import time
 from pathlib import Path
 
+from ..config import load_config
 from ..pdd.bend import check_bend
 from ..pdd.bend_app_snapshot import GitInputs
 from ..pdd.bend_evidence import BendOutcome
-from ..pdd.bend_manifest import load_manifest
+from ..pdd.bend_manifest import enrolled_items, load_manifest
 from . import bend_gate as gates, bend_receipt as receipts, bend_state as state, bend_transport
 from .integrity import _commit
 
@@ -59,6 +60,27 @@ def require_binding(runner, policy):
         raise ValueError("Bend release requires the operator-selected repository, branch and factory GitHub App")
 
 
+def require_single_enrollment(repo, config, item, candidate=None):
+    # shortcut: delivery stays single-item until CI and release attest every enrolled obligation.
+    items = enrolled_items(repo, config.pdd) | set(load_config(repo).pdd.bend_items)
+    if candidate is not None:
+        items.update(load_config(candidate).pdd.bend_items)
+    if items != {item}:
+        raise ValueError(f"delivery requires exactly one enrolled Bend item ({item}); "
+                         f"found {', '.join(sorted(items)) or 'none'}; aggregate verification is not supported")
+
+
+def _revoke_check(gh, policy, journal, save):
+    ticket = journal.get("revoking") or journal.get("attempt")
+    if not ticket:
+        return
+    if not policy or ticket["repository"] != policy.repository or ticket["app"] != policy.app_id:
+        raise ValueError("the original repository and App must revoke their previous check before a new release")
+    save(check=None, ci=None, review=None, attempt=None, revoking=ticket)
+    gh.finish_bend_check(ticket["head"], ticket["run"], ticket["app"], None)
+    save(revoking=None)
+
+
 def reconciled_rejection(gh, policy, journal):
     """A closed unmerged PR or a definite synchronous rejection can be abandoned. A timeout alone cannot."""
     intent, ctx = journal.get("intent"), journal["context"]
@@ -104,12 +126,20 @@ class Delivery:
                if self.journal.get(k) is not None}}
 
     def active(self):
+        self.enrollment()
         if self.journal.get("context") != self.context:
             raise ValueError("release policy, factory or candidate changed; start a new checked delivery")
         number = self.journal.get("pr")
         if type(number) is not int or number <= 0:
             raise ValueError("no protected pull request identity")
         return number
+
+    def enrollment(self, candidate=None):
+        try:
+            require_single_enrollment(self.repo, self.r.config, self.i.id, candidate)
+        except (ValueError, OSError):
+            self.revoke_check()
+            raise
 
     def view(self, *, merged=None):
         number = self.active()
@@ -126,6 +156,7 @@ class Delivery:
         return view
 
     def pr(self):
+        self.enrollment()
         if self.journal.get("merged") or self.journal.get("intent"):
             raise ValueError("cannot reopen publication during or after a protected merge")
         self.branch_protection()
@@ -167,14 +198,7 @@ class Delivery:
             raise ValueError("server-side protection must require fresh human reviews and the trusted Bend App check")
 
     def revoke_check(self):
-        ticket = self.journal.get("revoking") or self.journal.get("attempt")
-        if not ticket:
-            return
-        if ticket["repository"] != self.p.repository or ticket["app"] != self.p.app_id:
-            raise ValueError("the original repository and App must revoke their previous check before a new release")
-        self.save(check=None, ci=None, review=None, attempt=None, revoking=ticket)
-        self.gh.finish_bend_check(ticket["head"], ticket["run"], ticket["app"], None)
-        self.save(revoking=None)
+        _revoke_check(self.gh, self.p, self.journal, self.save)
 
     def ci(self):
         if self.journal.get("intent"):
@@ -190,6 +214,7 @@ class Delivery:
             run = self.gh.start_bend_check(self.head, self.p.app_id)
             self.save(attempt={"repository": self.p.repository, "head": self.head, "run": run, "app": self.p.app_id})
             with bend_transport.remote_checkout(self.repo, self.p, self.gh, self.branch, self.head, self.base) as clean:
+                self.enrollment(clean)
                 m = load_manifest(clean, self.r.config.pdd.specs_dir, self.i.id)
                 glue_paths = _reference(clean, m)
                 guard_controls(clean, self.base, self.head)
@@ -391,6 +416,19 @@ def audit_progress(runner, item):
     """A lifecycle file alone is not proof that the external actions took place."""
     journal = runner._bend_lease.delivery_checkpoint()
     if any(item.done(s) for s in ("pr", "ci", "approve", "merge", "deploy", "smoke")):
+        try:
+            require_single_enrollment(runner.repo, runner.config, item.id)
+        except (ValueError, OSError):
+            policy = runner._bend_transport_policy
+            if policy:
+                require_binding(runner, policy)
+
+            def save(**fields):
+                journal.update(fields)
+                runner._bend_lease.save_delivery(journal)
+
+            _revoke_check(runner.github, policy, journal, save)
+            raise
         context = journal.get("context", {})
         if (context.get("head") != item.metrics.get("bend_receipt_commit")
                 or context.get("gate") != item.metrics.get("bend_gate_sha256")):

@@ -13,7 +13,7 @@ The business decision is in `app/policy.bend`. The Python adapter in `bridge.py`
 
 `specs/SALE/LAWS.bend` states the requirements for `permit`. `proofs/SALE/PROOF.bend` supplies the proof. The independent kernel gate verifies the declared laws for the Bend source at one Git commit. The sample laws are reference fixtures, not a record of a real person's approval of a customer policy.
 
-The CPU builder requires host-pinned accepted proof evidence, checks out the same declared inputs from Git objects, and compiles the separate `app/main.bend` IO entry. The resulting binding identifies the commit, input digest, compiler image, proof record and SHA256 of the actual ELF bytes. Compilation is a trusted step, not a mathematical theorem about the binary.
+The CPU builder requires host-pinned accepted proof evidence, checks out the same declared inputs from Git objects, and compiles the separate `app/main.bend` IO entry. That entry must match the factory's reviewed adapter, which delegates to the proved policy rather than making a second business decision. Other IO implementations are rejected before compilation, even if the pure proof passes. The resulting binding identifies the commit, input digest, compiler image, proof record and SHA256 of the actual ELF bytes. Compilation is a trusted step, not a mathematical theorem about the binary.
 
 The Python adapter checks its input types, hashes the artifact against the supplied trusted digest and executes that same open descriptor inside Linux. Treat `True` as permission to proceed and `False` as a refusal. Invalid input, a mismatched executable, a bad output, timeout or execution failure must not grant permission.
 
@@ -32,4 +32,4 @@ From the factory root, run:
 .\.venv\Scripts\python.exe -m pytest -q tests_bend/test_discount_component.py
 ```
 
-The test verifies and builds the example in a temporary Git repository. It stages the adapter and all declared tests from the exact commit in the build record. A credential-free container with no network runs those tests against the read-only mounted ELF. The fast host test only reads the Python source to check discovery; it never imports the adapter. Separate negative controls check a changed threshold, an altered binary and a reversed Python decision. This does not call a model, approve a release or deploy the application.
+The test verifies and builds the example in a temporary Git repository. It stages the adapter and all declared tests from the exact commit in the build record. A credential-free container with no network runs those tests against the read-only mounted ELF. The fast host test only reads the Python source to check discovery; it never imports the adapter. Separate negative controls check a changed threshold, an altered binary, a reversed Python decision and an IO entry disconnected from its accepted proof. This does not call a model, approve a release or deploy the application.
