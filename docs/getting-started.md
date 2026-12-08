@@ -1,6 +1,6 @@
 # Getting started
 
-This guide installs ontofactory, tries it with no service, and then runs it on the Larkspur sandbox. [Configuration](configuration.md) and [Commands](commands.md) have the details behind each step.
+Start with the local router. For proof-driven development, choose the [Bend pilot](#try-bend-in-a-dedicated-sandbox) or the existing [Python sandbox](#check-a-proof-lane-spec). Neither is required to try routing.
 
 ## Install
 
@@ -13,17 +13,19 @@ ontofactory needs Python 3.11 or later and [uv](https://docs.astral.sh/uv/). The
    cd ontofactory
    ```
 
-2. Install ontofactory and its test tools.
+2. Select the reviewed factory revision you intend to run, then install ontofactory and its test tools.
 
    ```bash
    uv sync
    ```
 
-3. Check that the command runs. It lists the fourteen commands.
+3. Check the installed command from this trusted factory checkout. For an enrolled pilot, the command list must include `bend-approval`; do not use a Python-only installation instead.
 
    ```bash
    uv run ontofactory --help
    ```
+
+`uv sync` installs the Python factory, not the Bend toolchain. Run `uv run ontofactory` here, or use this environment's installed command (`.venv/Scripts/ontofactory.exe` on Windows, `.venv/bin/ontofactory` on Linux). Pass the application checkout as `--repo TARGET`; do not install or run the candidate's copy of the verifier. Keep the factory checkout clean for `plan` and `run`, which record its Git revision.
 
 ## Try it with no service
 
@@ -90,6 +92,27 @@ The factory finds optional tools through `[tools]` in the config, then this chec
 | `az`, `gh` | Sign-in for the engine and Decision-1.1; issues, pull requests and commit statuses | PATH, signed in |
 
 graphify reads a temporary copy of the sources and writes only under `.ontofactory/cache/`. It runs with `GRAPHIFY_NO_AUTO_REFRESH=1`, so it never rewrites your global graphify skill files.
+
+## Try Bend in a dedicated sandbox
+
+1. Start with [the discount example](../examples/bend_discount/). Compare its [laws](../examples/bend_discount/specs/SALE/LAWS.bend) with the [proof](../examples/bend_discount/proofs/SALE/PROOF.bend) about `app/policy.bend`. The Python bridge calls the compiled executable. These fixtures are not a human approval. Use Docker with Linux/amd64 support (Linux-container mode on Windows); no GPU or host Bend installation is needed.
+2. Provision the [pinned CPU checker/compiler image](../src/ontofactory/pdd/bend_build.py) and [Python test image](../src/ontofactory/pdd/bend_app_tests.py) locally. Follow the [build instructions](../tests_bend/README.md) for factory regression or [transfer the exact images](bend-release.md#before-enabling-a-sandbox) for a target gate. From the trusted factory root, test the compiler image as follows, replacing `COMPILER_IMAGE_ID` with the full reviewed `sha256:` ID:
+
+   ```sh
+   python -I -B tools/bend_image.py verify COMPILER_IMAGE_ID
+   ```
+
+   A fresh regression build can have a different image ID. Do not substitute a tag or change the release pin to accept it.
+3. From a clean factory revision containing the campaign driver, use the factory environment's Python. The [local acceptance protocol](evaluations/bend-campaign-protocol.md) compares discount, Boolean access and natural-number workloads and specifies which negative controls must fail. Give each run a new output directory:
+
+   ```sh
+   python -I -B tools/bend_evaluate.py --output-dir NEW_DIR
+   ```
+
+   `NEW_DIR` must not exist. Its parent must already exist and be outside every Git checkout. For example, use `../ontofactory-acceptance-001` if the factory's parent is not in another checkout, or choose a new directory under an operator-private temp folder.
+
+   The RDF regressions use the current interpreter by default. If it lacks the pinned RDF extra, append `--extras-python /absolute/path/to/python`, pointing to an interpreter with that extra installed. Keep the results and raw diagnostics, including failures. They are not release authorization; scripted model use or review does not establish live acceptance.
+4. Only with separate permission for a real sandbox and model budget, [enroll one item](configuration.md#bend-enrollment-and-backout) and provision the isolated agent cell. From the factory installation, use `ontofactory plan ITEM --issue NUMBER --repo TARGET`. A person answers the cards, reviews both digests and records [law approval](commands.md#bend-approval). Then `ontofactory run ITEM --repo TARGET` resumes authoring and verification. Without an operator release policy it waits at PR. A real App, protected branch, eligible human reviewer and disposable destination are [separate release prerequisites](bend-release.md).
 
 ## Build the two maps on the Larkspur sandbox
 
@@ -187,7 +210,7 @@ A full run needs the sandbox site, the pinned Claude Code build, a Decision-1.1 
    | `ONTOFACTORY_DECISION_ENDPOINT` | The https endpoint of the Decision-1.1 deployment |
    | `ONTOFACTORY_DECISION_DEPLOYMENT` | The name of that deployment |
 
-6. Open an issue in `shyamsridhar123/larkspur-erp`.
+6. For a writable walkthrough, check that both `origin` and `[project] github` name your authorized sandbox copy. Open the issue there, not in the upstream author's repository. In the example command, `../larkspur-erp` is the path to your copy.
 7. Run the factory on it. The run stops when a stage waits for a person, and its `next:` line says why.
 
    ```bash
@@ -197,6 +220,6 @@ A full run needs the sandbox site, the pinned Claude Code build, a Decision-1.1 
 8. In the proof lane, answer the decision cards. On branch `factory/<item-id>` in the sandbox, fill in each `Answer:` and `Approved by:` line in `specs/<item-id>/decision-cards.md`. In Larkspur, an `Approved by:` line must start with `sandbox-operator`.
 9. Run the same command again. Decide commits the answered cards and freezes the spec.
 
-Approvals in the sandbox are simulated. The approve stage records `sandbox-operator (simulated Larkspur approver)`. It also comments on the pull request that the approval is simulated, not a review by a real person.
+This Larkspur Python walkthrough uses a simulated approver. The approve stage records `sandbox-operator (simulated Larkspur approver)` and says so on the pull request. That setting cannot approve Bend laws or a Bend release.
 
 [Commands](commands.md#shift) describes one scheduled pass and the script that registers it. [Architecture in plain words](architecture.md#guards-for-runs-with-no-person) lists the guards for runs with no person.

@@ -1,6 +1,6 @@
 # Configuration
 
-For an enrolled Bend item, [proof enrollment](bend-manifest.md) selects verification. A separate [operator release policy](bend-release.md) selects the sandbox, GitHub App and eligible human reviewers. The target's `[ci]`, `[approval]` and `[deploy]` settings cannot grant Bend release authority.
+Python-only projects need no Bend settings or images. [Bend enrollment](#bend-enrollment-and-backout) makes native verification mandatory for named items. It does not enable delivery. The target's `[ci]`, `[approval]`, `[deploy]` and `[smoke]` settings cannot authorize a Bend release.
 
 Each target repository has `.ontofactory/config.toml`. Every key has a default. An unknown section or key is an error. The Larkspur sandbox uses:
 
@@ -85,15 +85,15 @@ crosshair = "../ontofactory/.tools/verify/Scripts/crosshair.exe"
 | | `act_threshold` | 0.70 | A choice question is decided at this top probability |
 | | `noul_yes`, `noul_no` | 0.80, 0.20 | A yes or no question is decided at or beyond these |
 | `[pdd]` | `specs_dir` | `specs` | Where item specs live |
-| | `max_fix_attempts` | 3 | Fix-agent attempts per verify |
+| | `max_fix_attempts` | 3 | Python fix attempts per verify; for Bend, the operator records the repair allowance for the approved contract, and a restart does not replenish it |
 | | `bend_items` | `[]` | Explicit item IDs that require Bend. Enrollment is not inferred from a proof file. See [the v1 contract](bend-manifest.md). |
-| `[tests]` | `command` | this interpreter's pytest | The repository tests, which verify runs in both lanes |
+| `[tests]` | `command` | this interpreter's pytest | Repository tests on the Python path. For Bend, leave all three `[tests]` commands unset; the gate runs isolated pytest itself. |
 | | `trusted_command` | this interpreter's pytest | One trusted-boundary test: `{test}` is its id, `{module}` the dotted module of its file and `{name}` its last `::` part |
 | | `reset_command` | empty | Runs before and after a test run at the base, so the base gets a fresh test environment |
 | `[engine]` | `command` | `claude` | The pinned Claude Code binary |
 | | `model` | empty | The Foundry deployment; the engine needs it |
 | | `max_turns` | 60 | Turns per agent call |
-| | `cell` | `false` | Each agent call runs in the [agent cell](DESIGN.md#where-agent-written-code-runs): a Linux container with no credential, on a copy of the checkout, on a network whose one route out is the model gateway. prove runs in the prove cell, a container with no network |
+| | `cell` | `false` | Runs each agent call in the [agent cell](DESIGN.md#where-agent-written-code-runs) with no credential and only the model gateway for network access. Selects the offline prove cell for local Python proofs. Bend authoring requires this setting; Bend verification always uses its independent checker. |
 | | `day_cap_usd` | 0 (no cap) | An agent call starts only while the agent calls of the UTC day cost less than this. The cost is Claude Code's estimates. In the agent cell, it is the model gateway's meter when that is more. A refused call makes its stage wait, and a later run resumes the stage. The [shift](commands.md#shift) needs it |
 | | `usd_per_mtok` | empty (no meter) | The agent cell: the deployment's prices in US dollars per million tokens of input, cache write, cache read and output, as four numbers such as `[5, 6.25, 0.5, 25]`. The model gateway meters each reply at these prices. Once the UTC day's metered cost reaches `day_cap_usd` plus 10 USD, one call's budget, the gateway refuses each model call. The shift needs it in the agent cell |
 | `[ci]` | `command` | empty (Actions) | The [check cell](DESIGN.md#guards-for-runs-with-no-person). It runs on a clean checkout of the head that an item pushed, the App posts the result as the `factory-ci` check run, and the ci stage decides on it alone. It needs `[project] github_app`. The command gets only the system variables that the engine keeps, such as `PATH`, `TEMP` and the home folder, because its output is public |
@@ -106,7 +106,27 @@ crosshair = "../ontofactory/.tools/verify/Scripts/crosshair.exe"
 | `[intake]` | `allow` | empty (no filter) | GitHub logins. The runner takes an issue only when it has the `factory:go` label, and logins in this list opened it and put the label on. The shift needs it |
 | `[tools]` | `graphify`, `crosshair` | empty | Tool paths; a relative path is relative to the repository root, a bare name is looked up on PATH |
 
-With `trusted_command` set, verify refuses a run at the base until `reset_command` is set too. Otherwise the base would reuse the test site that the head's run migrated.
+On the Python path, with `trusted_command` set, verify refuses a run at the base until `reset_command` is set too. Otherwise the base would reuse the test site that the head's run migrated.
+
+## Bend enrollment and backout
+
+Start with one item in a dedicated checkout. In the operator's `~/.ontofactory/bend-enrollment.json`, map the absolute checkout path to item IDs, for example `{"/work/discount-sandbox": ["SALE"]}`. Provision each checkout used for direct verification, including CI, from trusted operator state. The target can add obligations and enable the required authoring cell in its TOML:
+
+```toml
+[pdd]
+bend_items = ["SALE"]
+
+[engine]
+cell = true
+```
+
+Editing TOML cannot remove a protected obligation. A stray `bend.json` is not enrollment; deleting an enrolled manifest fails verification. A checkout containing Bend work cannot run the legacy Python prover for another item.
+
+Provision the agent cell for `plan` and `run`. Keep the registry, `~/.ontofactory/bend-state/` ledger and credentials outside the candidate's reach. Leave `~/.ontofactory/bend-release.json` absent for a verification-only pilot. Installing, enrolling and running `prove --ci` do not deploy anything. See the [manifest and approval contract](bend-manifest.md) and [release policy](bend-release.md) before enabling another item or a destination.
+
+To back out, stop taking new pilot items. Reconcile any pending merge or provisional deployment, then close outstanding delivery PRs or revoke their App checks before withdrawing release policy or credentials. Keep enrollment, approval history, failed results and journals intact. Do not retry failed Bend work as Python or in an unenrolled copy. Unrelated Python-only projects can continue unchanged.
+
+For a toolchain upgrade **or rollback**, review the exact image pins and rerun the full [local corpus](evaluations/bend-campaign-protocol.md) using the [campaign command](getting-started.md#try-bend-in-a-dedicated-sandbox) before trusting new results. A previously good image or report is not a fresh run. Retain the old evidence and hold expansion if a required check is missing or a negative control passes. Live model use, hosted review and sandbox release still require separate authorization.
 
 ## Adapters
 
@@ -170,6 +190,8 @@ A table is an entity keyed by its name, such as `ORD_HDR`. A declared foreign ke
 | `ONTOFACTORY_DECISION_API_KEY` | Decision-1.1, optional: an `api-key` header in place of an az token |
 | `ONTOFACTORY_DECISION_TIMEOUT` | Decision-1.1, optional: the request timeout in seconds (default 20) |
 | `ONTOFACTORY_DB_PASSWORD` | `catalog dump` with a `docker-postgres` or `docker-mysql` DSN, optional: the database password, which reaches the container as `PGPASSWORD` or `MYSQL_PWD` and is never printed |
+| `ONTOFACTORY_BEND_BASE` | Bend verification: in detached CI, the full, distinct ancestor commit from the trusted CI event. Otherwise the gate uses the merge base with the local default branch. |
+| `ONTOFACTORY_BEND_PYTHON_IMAGE` | Operator override for the Bend application test image, by full immutable `sha256:` ID. This is not a checker/compiler override. |
 
 ## Operator files
 

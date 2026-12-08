@@ -133,7 +133,7 @@ def authored_case(tmp_path, monkeypatch, *, github=None):
     return repo, config, m, author, github, grant, actual_lease, store, runner
 
 
-def test_real_kernel_repair_and_application_gate_across_runner_cli_and_ci(tmp_path, monkeypatch, capsys):
+def test_real_kernel_repair_and_application_gate_across_runner_cli_and_ci(tmp_path, monkeypatch, capsys, record_property):
     repo, config, m, author, github, grant, actual_lease, store, runner = authored_case(tmp_path, monkeypatch)
     item = runner().run("SALE")
     assert item.stage("decide").status == "passed", item.stage("decide").evidence
@@ -179,19 +179,22 @@ def test_real_kernel_repair_and_application_gate_across_runner_cli_and_ci(tmp_pa
     assert broken_item.stage("verify").status == "failed", broken_item.stages
     assert "application test failed" in broken_item.stage("verify").evidence
     assert not broken_item.stage("pr") and not broken_item.pr_url
+    codes = []
     for args in modes:
-        assert cli.main([*args, "--repo", str(repo)]) == 1
+        codes.append(cli.main([*args, "--repo", str(repo)]))
+        assert codes[-1] == 1
         assert "application test failed" in capsys.readouterr().out
     with actual_lease(repo, "SALE", state_dir=store) as lease:
         state = lease.checkpoint(grant)
         assert state.revision == candidate and state.record_sha256 and not state.application_sha256
         assert lease.application(grant) is None
     assert len(author.calls) == before
-    assert authenticated_receipt(repo, config, "SALE") is None
+    current_receipt = authenticated_receipt(repo, config, "SALE")
+    assert current_receipt is None
     assert historical_receipt(repo, "SALE", receipt["gate_sha256"], original_receipt) == receipt
     log = repo / "factory-runs" / "attempts.jsonl"
-    assert cli.main(["replay", "--repo", str(repo), "--record", str(log), "--item", "SALE",
-                     "--at", "1" * 40]) == 0
+    replay_code = cli.main(["replay", "--repo", str(repo), "--record", str(log), "--item", "SALE", "--at", "1" * 40])
+    assert replay_code == 0
     assert "historical Bend verification; no fresh checker run" in capsys.readouterr().out
     github.body = "The item changed; do not reuse the previous approval."
     stale = runner().run("SALE")
@@ -201,3 +204,7 @@ def test_real_kernel_repair_and_application_gate_across_runner_cli_and_ci(tmp_pa
     assert restarted.stage("implement").status == "failed" and len(author.calls) == before
     with actual_lease(repo, "SALE", state_dir=store) as lease:
         assert lease.checkpoint(grant).repairs_used == 1
+    record_property("factory-observation", json.dumps({
+        "verify": broken_item.stage("verify").status, "kernel": state.status, "current_receipt": current_receipt is not None,
+        "prove_exit": codes[0], "ci_exit": codes[1], "historical_replay_exit": replay_code,
+    }))

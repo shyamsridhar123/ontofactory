@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "item": "NAT",
+  "subject": "app/policy.bend",
+  "entrypoint": "add_right_zero",
+  "domain": "Every natural number, including zero; no finite upper bound.",
+  "interface": "add_right_zero(x: Nat) -> Nat",
+  "sources": [],
+  "glue": [],
+  "proof": "proofs/NAT/PROOF.bend",
+  "law_helpers": [],
+  "proof_helpers": [],
+  "laws": {"R1": ["right_zero"]},
+  "boundary_tests": {}
+}

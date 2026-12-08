@@ -1,5 +1,6 @@
 """Real local Linux release smoke. Requires the two preinstalled pinned images; never pulls."""
 import hashlib
+import json
 import os
 from pathlib import Path
 
@@ -56,7 +57,8 @@ def inputs(n, binary, adapter):
                 binary=binary, binary_sha256=hashlib.sha256(binary).hexdigest(), glue={"bridge.py": adapter})
 
 
-def test_real_deployed_bridge_and_policy_then_failed_edge_restores_other_items_good_release(compiled, tmp_path, monkeypatch):
+def test_real_deployed_bridge_and_policy_then_failed_edge_restores_other_items_good_release(
+        compiled, tmp_path, monkeypatch, record_property):
     checkout, dest = tmp_path / "checkout", tmp_path / "operator" / "app"
     (checkout / ".git").mkdir(parents=True)
     (checkout / "bridge.py").write_text("raise RuntimeError('smoke used working tree')\n")
@@ -67,15 +69,23 @@ def test_real_deployed_bridge_and_policy_then_failed_edge_restores_other_items_g
     good = releases.deploy(dest, **inputs(1, compiled[0], adapter))
     (dest / "operator-sentinel").touch()
     assert releases.smoke(dest, good, repo=checkout) == good
+    before = releases.active_release(dest)
     bad = releases.deploy(dest, **inputs(2, compiled[1], adapter))
-    assert bad != good and releases.active_release(dest) == bad
+    pending = releases.active_release(dest)
+    assert bad != good and pending == bad
     with pytest.raises(RuntimeError, match=f"restored {good}"):
         releases.smoke(dest, bad, repo=checkout)
-    assert releases.active_release(dest) == good
+    restored = releases.active_release(dest)
+    assert restored == before == good
     with pytest.raises(ValueError, match="current pending"):
         releases.abort(dest, bad, reason="late notification")
     assert (dest / "releases" / good / "policy").read_bytes() == compiled[0]
     assert (dest / "releases" / good / "bridge.py").read_bytes() == adapter
+    record_property("factory-observation", json.dumps({
+        "last_good": good, "active_before_bad": before, "bad": bad, "active_pending": pending,
+        "active_after_failure": restored, "bad_status": releases.release_status(dest, bad),
+        "good_status": releases.release_status(dest, good),
+    }))
 
 
 @pytest.mark.parametrize("adapter", [
