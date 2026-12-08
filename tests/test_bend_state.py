@@ -556,6 +556,28 @@ def test_boundary_literal_whitespace_cannot_reuse_review_or_approval(paths):
     assert approve(repo, store).epoch != approval.epoch
 
 
+def test_native_repair_loop_uses_the_protected_spec_pin_not_the_legacy_marker(paths, monkeypatch):
+    from types import SimpleNamespace
+    from ontofactory.lifecycle import bend_workflow as workflow
+
+    repo, store = paths
+    approval = approve(repo, store)
+    assert approval.spec_sha256 != spec_dir_hash(repo / "specs/SALE")
+    runner = SimpleNamespace(
+        repo=repo, config=SimpleNamespace(pdd=SimpleNamespace(specs_dir="specs")),
+        _git=lambda *args: HEAD,
+        _check_frozen=lambda *args: pytest.fail("native approval compared to a legacy marker"),
+    )
+    item = SimpleNamespace(id=ITEM, metrics={"bend_epoch": approval.epoch})
+    monkeypatch.setattr(workflow, "assert_current_issue", lambda *args: None)
+    monkeypatch.setattr(workflow, "CPU_IMAGE", "sha256:" + IMAGE)
+    monkeypatch.setattr(workflow, "check_bend", lambda *args, **kwargs: verdict(repo))
+    with state.item_lease(repo, ITEM, state_dir=store) as lease:
+        checked, checkpoint = workflow.check_and_repair(runner, item, lease)
+        assert checked.evidence.outcome == BendOutcome.KERNEL_ACCEPTED
+        assert checkpoint.record_sha256 and checkpoint.status == "kernel-accepted"
+
+
 def test_development_schema_migration_never_invents_a_review_or_free_attempt(paths):
     repo, store = paths
     a = approve(repo, store)
