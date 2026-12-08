@@ -20,7 +20,8 @@ not proof that an arbitrary process running as that login is a person. The host
 must isolate candidate execution and keep the checkout quiescent while hashing.
 Select one private local state directory (Windows: operator-controlled ACLs and
 ancestors). Do not expose it, its parent, or a host command channel to the cell.
-The store reads local Git objects; it never runs candidate code or saves raw kernel diagnostics.
+The store reads local Git objects and never runs candidate code. Only a fully accepted application
+gate archives its exact kernel diagnostics. Failed or incomplete attempts retain a digest, not raw output.
 """
 from __future__ import annotations
 
@@ -271,7 +272,7 @@ def _windows_acl(path, *, private, parent_can_add=False, direct_parent=False):
         kernel.LocalFree(sd)
 
 
-def _directory(path, *, create=False):
+def _directory(path, *, create=False, private=False):
     path = Path(path).expanduser().absolute()
     if ".." in path.parts or (os.name == "nt" and path.drive.startswith("\\\\")):
         raise ValueError("expected a local repository or state path without parent traversal")
@@ -284,10 +285,10 @@ def _directory(path, *, create=False):
                 raise
             parent.mkdir(mode=0o700, exist_ok=True)
             info = _inspect(parent, directory=True)
-        if create and os.name == "nt":
+        if (private or create) and os.name == "nt":
             can_add = _windows_acl(parent, private=parent == path, parent_can_add=can_add,
                                    direct_parent=parent == path.parent)
-        elif create:
+        elif private or create:
             # Validate each parent before creating anything below it. A sticky
             # root-owned /tmp is safe; an ordinary shared writable directory isn't.
             if (info.st_uid not in (0, os.geteuid())
@@ -436,7 +437,7 @@ COMMIT;
 """
 
 
-def _database(repo, key, state_dir):
+def _database(repo, key, state_dir, *, create=True):
     root = Path(state_dir if state_dir is not None else Path.home() / ".ontofactory/bend-state").expanduser().absolute()
     if os.name == "nt" and root.drive.startswith("\\\\"):
         raise ValueError("Bend state requires a local filesystem")
@@ -444,7 +445,7 @@ def _database(repo, key, state_dir):
     if (resolved.is_relative_to(repo) or repo.is_relative_to(resolved)
             or any(os.path.lexists(p / ".git") for p in (root, *root.parents))):
         raise ValueError("Bend state must be outside the candidate checkout and other Git worktrees")
-    root = _directory(root, create=True)
+    root = _directory(root, create=create, private=True)
     db = root / (key + ".sqlite3")
     # SQLite can recover a hot journal after a crash. Its auxiliary files must
     # satisfy the same host-only, regular-file rules as the database.
@@ -458,9 +459,41 @@ def _database(repo, key, state_dir):
             _windows_acl(path, private=True)
         elif info.st_uid != os.geteuid() or info.st_mode & 0o077:
             raise ValueError("expected a private operator-owned state file")
-    fd = os.open(db, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
-    os.close(fd)
+    if create:
+        fd = os.open(db, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        os.close(fd)
+    elif not db.exists():
+        raise FileNotFoundError("no protected Bend evidence for this checkout")
     return db
+
+
+def _item_key(repo, item):
+    return hashlib.sha256(os.fsencode(os.path.normcase(repo)) + b"\0" + item.casefold().encode()).hexdigest()
+
+
+@contextmanager
+def evidence_reader(repo, item, state_dir=None):
+    """Inspect an existing ledger without creating/upgrading one or competing with an active writer."""
+    validate_items([item])
+    repo = _directory(repo)
+    key = _item_key(repo, item)
+    release = _try_lock(key)
+    if release is None:
+        raise TimeoutError("another runner holds the Bend item lease")
+    try:
+        path = _database(repo, key, state_dir, create=False)
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+            db.execute("PRAGMA query_only=ON")
+            db.execute("BEGIN")
+            if db.execute("PRAGMA user_version").fetchone() != (2,):
+                raise ValueError("no readable version of the protected Bend ledger")
+            reader = ItemLease(repo, item, db)
+            try:
+                yield reader
+            finally:
+                reader._db = None
+    finally:
+        release()
 
 
 @contextmanager
@@ -470,7 +503,7 @@ def item_lease(repo, item, state_dir=None, timeout_s=0):
     repo = _directory(repo)
     if type(timeout_s) not in (float, int) or not math.isfinite(timeout_s) or timeout_s < 0:
         raise ValueError("lease timeout must be nonnegative and finite")
-    key = hashlib.sha256(os.fsencode(os.path.normcase(repo)) + b"\0" + item.casefold().encode()).hexdigest()
+    key = _item_key(repo, item)
     deadline = time.monotonic() + timeout_s
     while (release := _try_lock(key)) is None:
         left = deadline - time.monotonic()
@@ -616,7 +649,7 @@ class ItemLease:
             pin = self._store("kernel", ev.to_bytes()) if outcome == BendOutcome.KERNEL_ACCEPTED else None
             self._db.execute("UPDATE checkpoint SET status=?,diagnostics=?,record=? WHERE epoch=?",
                              (outcome.value, diag, pin, approval.epoch))
-        self._publish_kernel = pin
+        self._publish_kernel = (pin, check.diagnostics) if pin else None
         if outcome != ev.outcome:
             raise ValueError("stale Bend contract or candidate pins")
         return self.checkpoint(approval)
@@ -692,7 +725,8 @@ class ItemLease:
         Python image and built ELF digest. Never reconstruct these from a receipt.
         No test or executable is run by this method.
         """
-        ready, self._publish_kernel = self._publish_kernel, None
+        pending, self._publish_kernel = self._publish_kernel, None
+        ready, diagnostics = pending if pending else (None, None)
         cp = self.checkpoint(approval)
         if not ready or ready != cp.record_sha256 or cp.application_sha256 is not None:
             raise ValueError("application publication requires a new kernel pass on this lease")
@@ -724,6 +758,8 @@ class ItemLease:
         if _head(self._repo) != revision:
             raise ValueError("tested candidate is no longer HEAD")
         with self._db:
+            if self._store("diagnostics", diagnostics) != cp.diagnostics_sha256:
+                raise ValueError("application diagnostics differ from the accepted kernel result")
             pin = self._store("application", data)
             updated = self._db.execute("UPDATE checkpoint SET application=? WHERE epoch=? AND record=? "
                                        "AND application IS NULL", (pin, approval.epoch, ready))
@@ -748,6 +784,45 @@ class ItemLease:
                 if kernel is not None:
                     return gate, kernel
         return None
+
+    def archived_inputs(self, gate_sha256):
+        """Stored result, native verdict bytes, and approved spec location. Verify the raw checker log too."""
+        pair = self.provenance(gate_sha256)
+        if pair is None:
+            return None
+        gate, kernel = pair
+        verdict = BendEvidence.from_bytes(kernel)
+        log = self._blob("diagnostics", verdict.diagnostics_sha256)
+        row = self._db.execute("SELECT specs_dir,native,spec FROM approval WHERE epoch=?",
+                               (gate["epoch"],)).fetchone()
+        if not row or row[1:] != (gate["approval_sha256"], gate["spec_sha256"]) or not log:
+            return None
+        events = json.loads(log, object_pairs_hook=_unique_pairs)
+        if not isinstance(events, list) or not events or events[0] != {"commit": gate["revision"]}:
+            return None
+        return gate, kernel, row[0]
+
+    def diagnostics(self, digest):
+        data = self._blob("diagnostics", _digest(digest))
+        if data is None:
+            raise ValueError("no matching protected Bend diagnostics for this item")
+        return data
+
+    def _publication(self, gate_sha256, receipt_commit):
+        return json.dumps(["bend-receipt/v1", self._item, _digest(gate_sha256), _commit(receipt_commit)],
+                          separators=(",", ":")).encode()
+
+    def remember_publication(self, approval, gate_sha256, receipt_commit):
+        """Bind the host's receipt-only commit to the still-current checkpoint; never accept a Git file as a grant."""
+        self._require(approval, current=True)
+        if self.checkpoint(approval).application_sha256 != gate_sha256 or _head(self._repo) != receipt_commit:
+            raise ValueError("publication no longer matches the current Bend gate and checkout")
+        with self._db:
+            self._store("receipt-publication", self._publication(gate_sha256, receipt_commit))
+
+    def has_publication(self, gate_sha256, receipt_commit):
+        data = self._publication(gate_sha256, receipt_commit)
+        return self._blob("receipt-publication", hashlib.sha256(data).hexdigest()) == data
 
     def application(self, approval) -> dict | None:
         """Freshness of committed inputs, not of arbitrary working files, external policy or a new run."""

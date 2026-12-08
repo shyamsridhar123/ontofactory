@@ -138,10 +138,12 @@ def parser() -> argparse.ArgumentParser:
                    help="legacy Python only: check trusted-boundary tests exist without running them "
                         "(for CI where another job runs the repository's tests)")
 
-    p = command("receipt", cmd_receipt, "prove an item: write and print its Python receipt, or print a fresh "
-                                        "Bend gate report without changing receipt files")
+    p = command("receipt", cmd_receipt, "write and print the item receipt; Bend requires a current accepted "
+                                        "gate and does not run the kernel again")
     p.add_argument("item")
     p.add_argument("--method", choices=VERIFY_METHODS, default="auto")
+    p.add_argument("--diagnostics", metavar="SHA256", help="Bend only: read the exact protected checker log by hash, "
+                                                          "without creating a receipt or rerunning a check")
 
     p = command("brief", cmd_brief, "print the ontology brief an agent prompt gets for a work item text")
     p.add_argument("text", nargs="+")
@@ -226,8 +228,8 @@ def cmd_ontology(args, repo: Path, config) -> int:
               f"{len(onto.edges)} edges, {len(onto.validate())} problem(s)")
         return 0
     if args.action == "export":
-        return _export(args, repo)
-    onto = _saved_ontology(repo, args.source)
+        return _export(args, repo, config)
+    onto = _saved_ontology(repo, config, args.source)
     if args.action == "stats":
         print(json.dumps(summary(onto), indent=2))
         return 0
@@ -247,12 +249,12 @@ def cmd_ontology(args, repo: Path, config) -> int:
     return 1 if problems else 0
 
 
-def _export(args, repo: Path) -> int:
+def _export(args, repo: Path, config) -> int:
     """`ontology export`: N-Triples, OWL or SHACL shapes in the core; Turtle and JSON-LD through the semantica
     extra. --check reads the N-Triples back and compares the nodes and edges with the source."""
     from .ontology import rdf
 
-    onto = _saved_ontology(repo, args.source) if args.format != "owl" or args.check else None
+    onto = _saved_ontology(repo, config, args.source) if args.format != "owl" or args.check else None
     nt = rdf.to_ntriples(onto) if onto is not None else ""
     if args.format == "owl":
         text = rdf.owl()
@@ -304,13 +306,24 @@ def _short(iri: str) -> str:
     return iri
 
 
-def _saved_ontology(repo: Path, source: str | None = None):
+def _saved_ontology(repo: Path, config, source: str | None = None):
+    from .lifecycle.runner import repo_ontology
     from .ontology import Ontology
+    from .pdd.bend_manifest import proof_inventory
 
     path = Path(source) if source else repo / ONTOLOGY_FILE
     if not path.is_file():
         raise CliError(f"no {path.as_posix()}: run `ontofactory ontology build` first")
-    return Ontology.load(path)
+    saved = Ontology.load(path)
+    has_native = any(n["prov"].get("source", "").startswith("bend.") for n in saved.nodes.values())
+    if source:
+        if has_native:
+            print("Reading an explicit historical ontology snapshot; native evidence is not freshly checked.", file=sys.stderr)
+        return saved
+    if has_native or proof_inventory(repo, config.pdd)[1]:
+        # A saved graph outlives failed reruns and source edits. It is not a trusted current receipt.
+        return repo_ontology(repo, config)[0]
+    return saved
 
 
 def cmd_catalog(args, repo: Path, config) -> int:
@@ -356,7 +369,7 @@ def _ontology(repo: Path, config):
     from .lifecycle.runner import repo_ontology
 
     if (repo / ONTOLOGY_FILE).is_file():
-        return _saved_ontology(repo)
+        return _saved_ontology(repo, config)
     print(f"no {ONTOLOGY_FILE.as_posix()}: building the ontology in memory "
           "(`ontofactory ontology build` saves it)", file=sys.stderr)
     return repo_ontology(repo, config)[0]
@@ -591,20 +604,15 @@ def _uses_direct_gate(repo: Path, config, item: str, bend_checkout: bool) -> boo
     return False
 
 
-def _report_direct_gate(repo: Path, config, item: str, method: str, *, no_trusted_run: bool = False,
-                        receipt: bool = False) -> int:
+def _report_direct_gate(repo: Path, config, item: str, method: str, *, no_trusted_run: bool = False) -> int:
     try:
         from .lifecycle.bend_gate import direct_gate
 
-        gate = direct_gate(repo, config, item, method=method, no_trusted_run=no_trusted_run)
+        direct_gate(repo, config, item, method=method, no_trusted_run=no_trusted_run)
     except Exception as exc:
-        print(f"{item}: Bend verification is required; {exc}", file=sys.stderr if receipt else sys.stdout)
+        print(f"{item}: Bend verification is required; {exc}")
         return 1
-    if receipt:
-        # A report of this invocation, not the canonical lifecycle receipt or an authorization to release.
-        print(json.dumps({"item": item, "source": "direct-bend-gate", "gate": gate}, indent=2, sort_keys=True))
-    else:
-        print(f"{item}: Bend kernel and application gates passed")
+    print(f"{item}: Bend kernel and application gates passed")
     return 0
 
 
@@ -653,7 +661,28 @@ def cmd_receipt(args, repo: Path, config) -> int:
 
     _, bend_checkout = proof_inventory(repo, config.pdd)
     if _uses_direct_gate(repo, config, args.item, bend_checkout):
-        return _report_direct_gate(repo, config, args.item, args.method, receipt=True)
+        from .lifecycle.bend_receipt import direct_receipt
+        try:
+            if args.diagnostics is not None:
+                from .lifecycle.bend_state import evidence_reader
+                if args.method != "auto":
+                    raise ValueError("diagnostic lookup does not select a verification method")
+                with evidence_reader(repo, args.item) as reader:
+                    data = reader.diagnostics(args.diagnostics)
+                if hasattr(sys.stdout, "buffer"):
+                    sys.stdout.flush()
+                    sys.stdout.buffer.write(data)
+                else:
+                    sys.stdout.write(data.decode("utf-8"))
+                return 0
+            receipt = direct_receipt(repo, config, args.item, method=args.method)
+        except Exception as exc:
+            print(f"{args.item}: Bend verification is required; {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps(receipt, sort_keys=True, indent=2))
+        return 0
+    if args.diagnostics is not None:
+        raise CliError("--diagnostics is only for a Bend item's protected checker log")
     from .lifecycle.runner import RECEIPT_FILE, RECEIPT_JSON
 
     proof = _prove(repo, config, args.item, args.method, cell=config.engine.cell)

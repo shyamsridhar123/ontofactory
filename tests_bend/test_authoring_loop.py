@@ -1,4 +1,5 @@
 """Real Git, Bend and application gates; only the author and GitHub are scripted."""
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -84,6 +85,8 @@ def test_real_kernel_repair_and_application_gate_across_runner_cli_and_ci(tmp_pa
     actual_lease = bend_state.item_lease
     monkeypatch.setattr(bend_state, "item_lease", lambda root, item, **kwargs: actual_lease(
         root, item, state_dir=kwargs.get("state_dir") or store))
+    actual_reader = bend_state.evidence_reader
+    monkeypatch.setattr(bend_state, "evidence_reader", lambda root, item: actual_reader(root, item, store))
     monkeypatch.setattr(lifecycle, "_default_commit", lambda: "1" * 40)
     config = from_dict({"project":{"github":"test/store"}, "engine":{"cell": True},
                         "pdd":{"bend_items":["SALE"],"max_fix_attempts":1}, "rules":{"brief-impact":"shadow"},
@@ -135,14 +138,26 @@ def test_real_kernel_repair_and_application_gate_across_runner_cli_and_ci(tmp_pa
     assert item.stage("pr").status == "waiting" and not item.pr_url
     with actual_lease(repo, "SALE", state_dir=store) as lease:
         state = lease.checkpoint(grant)
-        assert state.repairs_used == 1 and state.record_sha256 and state.revision == git(repo, "rev-parse","HEAD").decode().strip()
+        assert state.repairs_used == 1 and state.record_sha256 and state.revision == git(repo, "rev-parse","HEAD^").decode().strip()
         assert lease.application(grant)["revision"] == state.revision
+    receipt = json.loads((repo / m.spec / "receipt.json").read_bytes())
+    assert receipt["gate"]["revision"] == state.revision
+    assert receipt["requirements"]["R1"]["status"] == "bend-proved"
+    assert receipt["requirements"]["R3"]["status"] == "runtime-tested"
+    original_receipt = git(repo, "rev-parse", "HEAD").decode().strip()
+    assert item.metrics["bend_receipt_commit"] == original_receipt
+    assert cli.main(["receipt", "SALE", "--repo", str(repo)]) == 0
+    assert json.loads(capsys.readouterr().out)["gate_sha256"] == receipt["gate_sha256"]
+    from ontofactory.lifecycle.bend_receipt import authenticated_receipt, historical_receipt
+    assert authenticated_receipt(repo, config, "SALE") == receipt
     assert (repo / m.spec / "LAWS.bend").read_bytes() == (EXAMPLE / m.spec / "LAWS.bend").read_bytes()
     before = len(author.calls)
     modes = (["prove", "SALE"], ["prove", "--ci"])
     for args in modes:
         assert cli.main([*args, "--repo", str(repo)]) == 0, capsys.readouterr()
         assert "Bend kernel and application gates passed" in capsys.readouterr().out
+    assert authenticated_receipt(repo, config, "SALE") == receipt
+    assert git(repo, "rev-parse","HEAD").decode().strip() == original_receipt
 
     # Keep the Bend subject, laws, proof and frozen tests unchanged. Break only the Python caller.
     bridge = repo / "bridge.py"
@@ -166,6 +181,12 @@ def test_real_kernel_repair_and_application_gate_across_runner_cli_and_ci(tmp_pa
         assert state.revision == candidate and state.record_sha256 and not state.application_sha256
         assert lease.application(grant) is None
     assert len(author.calls) == before
+    assert authenticated_receipt(repo, config, "SALE") is None
+    assert historical_receipt(repo, "SALE", receipt["gate_sha256"], original_receipt) == receipt
+    log = repo / "factory-runs" / "attempts.jsonl"
+    assert cli.main(["replay", "--repo", str(repo), "--record", str(log), "--item", "SALE",
+                     "--at", "1" * 40]) == 0
+    assert "historical Bend verification; no fresh checker run" in capsys.readouterr().out
     github.body = "The item changed; do not reuse the previous approval."
     stale = runner().run("SALE")
     assert stale.stage("verify").status == "failed" and "issue changed" in stale.stage("verify").evidence

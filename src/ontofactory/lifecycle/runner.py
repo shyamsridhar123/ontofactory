@@ -505,6 +505,11 @@ class Runner:
     def _restart(self, item: Item, name: str) -> None:
         keep = {OBSERVE, *STAGES[:STAGES.index(name)]}  # observe is recorded once, by observe_incident, and kept
         item.stages = [s for s in item.stages if s.name in keep]
+        if self._bend_lease is not None and STAGES.index(name) <= STAGES.index("verify"):
+            item.receipt = None
+            for key in ("verified_sha", "bend_gate_sha256", "bend_receipt_commit", "bend_tested_commit",
+                        "receipt_counts", "bend_receipt_counts", "bend_last_check_commit", "bend_last_check_gate_sha256"):
+                item.metrics.pop(key, None)
 
     # ------------------------------------------------------------ stages
     def _intake(self, item: Item) -> tuple[str, str]:
@@ -801,13 +806,27 @@ class Runner:
     def _verify(self, item: Item) -> tuple[str, str]:
         self._checkout(item)
         if self._bend_lease is not None:
+            from .attempts import native_decision
             from .bend_gate import runner_gate
-            from .bend_workflow import current_approval
+            from .bend_receipt import publish, record_publication
 
             gate = runner_gate(self, item)
-            approval = current_approval(self, item, self._bend_lease)
-            item.metrics.update(bend_gate_sha256=self._bend_lease.checkpoint(approval).application_sha256,
-                                verified_sha=gate["revision"])
+            receipt = publish(self.repo, self.config, item.id, self._bend_lease)
+            outputs = [f"{self._spec_rel(item)}/{f}" for f in (RECEIPT_FILE, RECEIPT_JSON)]
+            commit = self._git("rev-parse", "HEAD")
+            if not self._bend_lease.has_publication(receipt["gate_sha256"], commit):
+                self._git("add", "--", *outputs)
+                self._git("commit", "--no-verify", "--only", "-m", f"{item.id}: verified Bend receipt", "--", *outputs)
+                commit = self._git("rev-parse", "HEAD")
+                record_publication(self.repo, self.config, item.id, self._bend_lease, receipt, commit)
+            counts = {s: sum(r["status"] == s for r in receipt["requirements"].values())
+                      for s in ("bend-proved", "runtime-tested")}
+            item.receipt = {"schema": receipt["schema"], "gate_sha256": receipt["gate_sha256"], "requirements": counts}
+            approval = self._bend_lease.approval(gate["approval_sha256"], gate["spec_sha256"])
+            item.metrics.update(bend_gate_sha256=receipt["gate_sha256"], bend_tested_commit=receipt["gate"]["revision"],
+                                bend_receipt_commit=commit, verified_sha=commit, bend_last_check_commit=gate["revision"],
+                                bend_last_check_gate_sha256=self._bend_lease.checkpoint(approval).application_sha256)
+            self._log(item, "decision", **native_decision(receipt, commit))
             return "passed", (f"Bend kernel and application gates passed; {gate['suite']}; "
                               f"fails before this change: {gate['fail_to_pass']}")
         if self._lane(item) != "proof":
@@ -2167,11 +2186,15 @@ def _default_router(config: Config, client=None):
 
 def _default_ontology(repo: Path, config: Config):
     from ontofactory.ontology import brief, impact_text
+    from ontofactory.pdd.bend_manifest import proof_inventory
 
     built: list = []
     words = adapter_words(config)
 
     def ontology_fn(work_item: WorkItem) -> tuple:
+        if built and (proof_inventory(repo, config.pdd)[1] or
+                      any(n["prov"].get("source", "").startswith("bend.") for n in built[0].nodes.values())):
+            built.clear()
         if not built:  # one build per runner until refresh(): declarations, code graph, source and every spec on disk
             built.append(repo_ontology(repo, config)[0])
         onto = built[0]
@@ -2187,8 +2210,11 @@ def repo_ontology(repo: Path, config: Config, graph=None) -> tuple:
     every spec under [pdd] specs_dir, and the code graph of [ontology] graph_paths, or `graph` in
     its place (replay --graph)."""
     from ontofactory.ontology import build_ontology
+    from ontofactory.pdd.bend_manifest import proof_inventory
 
-    graph = graph if graph is not None else repo_code_graph(repo, config)
+    if graph is None:
+        graph = (repo_code_graph(repo, config, "pyast") if proof_inventory(repo, config.pdd)[1]
+                 else repo_code_graph(repo, config))
     return build_ontology(config, root=repo, specs_dir=repo / config.pdd.specs_dir, code_graph=graph), graph
 
 

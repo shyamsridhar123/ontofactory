@@ -81,6 +81,52 @@ def test_item_metrics_of_a_fresh_item():
     assert m["agent_cost_usd"] == 0.0 and m["mutation_score"] is None
 
 
+def test_compact_bend_receipt_counts_requirements_not_legacy_clauses_and_resets_cleanly():
+    counts = {"bend-proved": 1, "runtime-tested": 2}
+    pin = "a" * 64
+    item = Item(id="SALE", receipt={"schema": "ontofactory.bend-receipt/v1",
+                                    "gate_sha256": pin, "requirements": counts},
+                metrics={"receipt_counts": {"proved": 999}})
+    item.metrics = item_metrics(item)
+    assert item.metrics["bend_receipt_counts"] == counts
+    assert "receipt_counts" not in item.metrics
+    item.metrics["bend_gate_sha256"] = "b" * 64
+    assert "bend_receipt_counts" not in item_metrics(item)
+    item.receipt = {"proved": 2}
+    item.metrics = item_metrics(item)
+    assert item.metrics["receipt_counts"]["proved"] == 2 and "bend_receipt_counts" not in item.metrics
+    item.receipt = None
+    assert "receipt_counts" not in item_metrics(item)
+
+
+@pytest.mark.parametrize("change", [
+    {"schema": "ontofactory.bend-receipt/v2"}, {"gate_sha256": "not-a-pin"},
+    {"requirements": {"proved": 7}}, {"requirements": {"bend-proved": True, "runtime-tested": 0}},
+    {"requirements": {"bend-proved": 1, "runtime-tested": -1}},
+])
+def test_unknown_or_malformed_native_summaries_do_not_reuse_either_counter(change):
+    receipt = {"schema": "ontofactory.bend-receipt/v1", "gate_sha256": "a" * 64,
+               "requirements": {"bend-proved": 3, "runtime-tested": 0}, **change}
+    m = item_metrics(Item("SALE", receipt=receipt, metrics={"bend_receipt_counts": {}, "receipt_counts": {}}))
+    assert not {"bend_receipt_counts", "receipt_counts"} & m.keys()
+
+
+def test_summary_missing_its_schema_is_not_a_legacy_receipt():
+    receipt = {"gate_sha256": "a" * 64, "requirements": {"bend-proved": 1, "runtime-tested": 2}}
+    m = item_metrics(Item("SALE", receipt=receipt))
+    assert not {"bend_receipt_counts", "receipt_counts"} & m.keys()
+
+
+@pytest.mark.parametrize("status", ["running", "failed", "waiting", "skipped"])
+def test_unverified_retry_suppresses_prior_native_counts(status):
+    counts = {"bend-proved": 1, "runtime-tested": 2}
+    receipt = {"schema": "ontofactory.bend-receipt/v1", "gate_sha256": "a" * 64, "requirements": counts}
+    item = Item("SALE", receipt=receipt, stages=[Stage("verify", status)], metrics={"bend_receipt_counts": counts})
+    assert "bend_receipt_counts" not in item_metrics(item)
+    item.stage("verify").status = "passed"
+    assert item_metrics(item)["bend_receipt_counts"] == counts
+
+
 def test_summary_change_failure_rate_counts_merged_prs_an_incident_suspects():
     pr1, pr2 = "https://github.com/o/r/pull/3", "https://github.com/o/r/pull/4"
     incident = Item(id="INC-9", type="incident", suspects=[pr1],

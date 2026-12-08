@@ -41,6 +41,10 @@ ACTIONS = ("card", "lane", "override", "approval")
 APPROVER_KINDS = ("person", "simulated", "agent")
 OUTCOMES = ("delivered", "stopped", "infra")
 _HEX40, _HEX64 = re.compile(r"[0-9a-f]{40}"), re.compile(r"[0-9a-f]{64}")
+BEND_VERIFICATION = "bend-verification"
+_GATE_PINS = ("approval_sha256", "spec_sha256", "content_sha256", "snapshot_sha256",
+              "toolchain_sha256", "binary_sha256", "kernel_sha256")
+_BEND_PINS = (*_GATE_PINS, "gate_sha256", "diagnostics_sha256", "receipt_identity_sha256")
 
 
 def sha256(data: bytes | str) -> str:
@@ -68,6 +72,65 @@ def _zoned(value: object) -> bool:
         return datetime.fromisoformat(str(value).replace("Z", "+00:00")).tzinfo is not None
     except ValueError:
         return False
+
+
+def _native_problem(rec: dict) -> str | None:
+    from ..pdd.bend_manifest import _parts, _SYMBOL, validate_items
+
+    if not whole(rec.get("rule_version")) or rec["rule_version"] != 1:
+        return "bend-verification needs integer rule_version 1"
+    if rec.get("verdict") != "pass" or rec.get("acted") is not False:
+        return "bend-verification records only a successful observation: verdict pass, acted false"
+    if rec.get("receipt_item") != rec.get("item"):
+        return "receipt_item must match the log item"
+    subject = rec.get("subject")
+    if not isinstance(subject, str) or not subject.startswith("bend:"):
+        return "expected a language-qualified Bend subject"
+    path, _, entrypoint = subject[5:].partition("#")
+    if not path.endswith(".bend") or not _SYMBOL.fullmatch(entrypoint):
+        return "expected a Bend subject with its entrypoint"
+    try:
+        _parts(path)
+        validate_items([rec.get("receipt_item")])
+    except ValueError as exc:
+        return str(exc)
+    anchors = [rec.get(k) for k in ("base", "tested_commit", "head")]
+    if not all(map(hex40, anchors)) or len(set(anchors)) != 3 or rec.get("sha") != rec["head"]:
+        return "base, tested_commit and head must be distinct commits; sha must equal the receipt head"
+    for key in _BEND_PINS:
+        if not hex64(rec.get(key)):
+            return f"bend-verification needs a 64-hex {key}"
+    extra = rec.keys() - {"seq", "prev", "ts", "item", "sha", "kind", "ontofactory_commit", *KIND_FIELDS["decision"],
+                          "base", "tested_commit", "head", "receipt_item", "subject", *_BEND_PINS}
+    if extra:
+        return f"unknown bend-verification fields: {sorted(extra)}"
+    return None
+
+
+def native_decision(receipt: dict, receipt_commit: str) -> dict:
+    """Fields for runner._log(item, "decision", **fields), from an independently authenticated v1 receipt.
+
+    A pass records a completed gate, not a lane change or intervention (acted=False). The receipt commit
+    anchors the log; tested_commit names what actually ran. receipt_identity_sha256 pins the entire canonical
+    JSON envelope, not the pretty-printed file. Matching these fields alone does not authenticate a receipt.
+    """
+    from ..pdd import bend_report
+
+    if (not isinstance(receipt, dict) or receipt.get("schema") != bend_report.SCHEMA
+            or receipt.keys() != {"schema", "item", "subject", "proof", "domain", "interface", "gate_sha256",
+                                  "gate", "kernel", "requirements"}):
+        raise ValueError("unknown Bend receipt schema")
+    gate = bend_report._checked_gate(receipt["gate"], receipt["gate_sha256"])
+    evidence = bend_report._kernel(bend_report._wire(receipt["kernel"]), gate["kernel_sha256"])
+    bend_report._check_scope(receipt, gate, evidence)
+    fields = dict(rule=BEND_VERIFICATION, rule_version=1, verdict="pass", acted=False,
+                  base=gate["base"], head=receipt_commit, tested_commit=gate["revision"], receipt_item=receipt["item"],
+                  subject=receipt["subject"], gate_sha256=receipt["gate_sha256"],
+                  receipt_identity_sha256=sha256(bend_report._wire(receipt)),
+                  diagnostics_sha256=evidence.diagnostics_sha256, **{k: gate[k] for k in _GATE_PINS})
+    if problem := _native_problem({**fields, "sha": receipt_commit, "item": receipt["item"]}):
+        raise ValueError(problem)
+    return fields
 
 
 def problems(rec: dict) -> list[str]:
@@ -98,6 +161,9 @@ def problems(rec: dict) -> list[str]:
         elif rec["rule"] in CHECK_RULES:
             found.append((rec["verdict"] in ("pass", "fail") and hex40(rec.get("base")) and hex40(rec.get("head")),
                           f"a {rec['rule']} line needs verdict pass or fail, base and head"))
+        elif rec["rule"] == BEND_VERIFICATION:
+            if problem := _native_problem(rec):
+                found.append((False, problem))
     elif kind == "agent":
         found.append((hex64(rec["prompts_sha256"]) and hex64(rec["brief_sha256"]),
                       "an agent line needs prompts_sha256 and brief_sha256"))

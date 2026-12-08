@@ -173,6 +173,7 @@ def runner_gate(runner, item):
 
 def refresh_stage(runner, item, *, reset):
     """Reconcile the history file with protected evidence, even when verify was marked passed."""
+    from .bend_receipt import _authenticated_on_lease
     from .bend_workflow import assert_current_issue
 
     lease = runner._bend_lease
@@ -191,20 +192,18 @@ def refresh_stage(runner, item, *, reset):
         if not item.done("verify"):
             return stage
         assert_current_issue(runner, item)
-        spec = runner._spec_rel(item)
-        require_clean(runner.repo, spec)
-        head = head_commit(runner.repo)
-        record = lease.application(approval)
-        if (record and record["base"] == base_commit(runner.repo, runner.config, head)
-                and record["python_image"] == test_image() and record["toolchain_sha256"] == CPU_IMAGE[7:]
-                and lease.checkpoint(approval).application_sha256 == item.metrics.get("bend_gate_sha256")
-                and all(runner.config.mode(rule) == result["mode"] for rule, result in record["rules"].items())):
-            return None
+        try:
+            receipt = _authenticated_on_lease(runner.repo, runner.config, item.id, lease)
+            head = head_commit(runner.repo)
+            if (receipt and head == item.metrics.get("bend_receipt_commit")
+                    and receipt["gate_sha256"] == item.metrics.get("bend_gate_sha256")
+                    and lease.has_publication(receipt["gate_sha256"], head)):
+                return None
+        except (ValueError, OSError):
+            pass
     if item.done("merge"):
         raise ValueError("merged Bend release no longer matches approved evidence; do not rewind delivery")
     if reset:
         runner._restart(item, stage)
-        for key in ("verified_sha", "bend_gate_sha256"):
-            item.metrics.pop(key, None)
         runner._save(item)
     return stage

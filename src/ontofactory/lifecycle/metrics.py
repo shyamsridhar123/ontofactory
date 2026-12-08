@@ -11,7 +11,8 @@ from collections import Counter
 from collections.abc import Iterable, Sequence
 from datetime import datetime
 
-from .attempts import TOKENS, number, whole
+from ..pdd.bend_report import REQUIREMENT_STATUSES, SCHEMA as BEND_RECEIPT_SCHEMA
+from .attempts import TOKENS, hex64, number, whole
 from .model import Item, Run
 
 RECEIPT_KEYS = ("proved", "checked", "trusted", "uncovered")
@@ -63,6 +64,7 @@ def item_metrics(item: Item) -> dict:
 
     Lead time runs from the first stage's start to the latest finish. A stage that was
     re-run keeps its first start, so waiting for a person counts toward its duration.
+    bend_receipt_counts measures native requirements, not legacy clauses or individual tests.
     """
     m = dict(item.metrics)
     timed = [s for s in item.stages if s.started_at and s.finished_at]
@@ -75,8 +77,21 @@ def item_metrics(item: Item) -> dict:
     m.setdefault("mutation_score", None)
     if item.route:
         m["routing_probabilities"] = item.route.get("probabilities", {})
-    if item.receipt:
-        m["receipt_counts"] = {k: item.receipt.get(k, 0) for k in RECEIPT_KEYS}
+    # _save persists these derived figures. Never carry counts across a reset or receipt format change.
+    m.pop("receipt_counts", None)
+    m.pop("bend_receipt_counts", None)
+    receipt = item.receipt
+    if not isinstance(receipt, dict) or not receipt:
+        return m
+    if "schema" not in receipt and "gate_sha256" not in receipt:
+        m["receipt_counts"] = {k: receipt.get(k, 0) for k in RECEIPT_KEYS}
+    elif receipt.get("schema") == BEND_RECEIPT_SCHEMA:
+        counts, pin = receipt.get("requirements"), receipt.get("gate_sha256")
+        verify = item.stage("verify")
+        if ((verify is None or verify.status == "passed") and hex64(pin) and pin == m.get("bend_gate_sha256", pin)
+                and isinstance(counts, dict) and set(counts) == set(REQUIREMENT_STATUSES)
+                and all(whole(n) and n >= 0 for n in counts.values())):
+            m["bend_receipt_counts"] = counts.copy()
     return m
 
 

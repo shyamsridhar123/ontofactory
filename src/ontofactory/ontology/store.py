@@ -158,12 +158,14 @@ class Ontology:
             "edge_status": _count(e["status"] for e in self.edges.values()),
         }
 
-    def merge(self, other: Ontology) -> Ontology:
-        """Upsert every node and edge of `other` into self (same rules as add_*); returns self."""
+    def merge(self, other: Ontology, *, exclude: frozenset[str] = frozenset()) -> Ontology:
+        """Upsert `other`, omitting excluded nodes and their incident edges; returns self."""
         for n in other.nodes.values():
-            self.add_node(n["id"], n["cls"], n["label"], n["props"], n["prov"], n["status"], n["confidence"])
+            if n["id"] not in exclude:
+                self.add_node(n["id"], n["cls"], n["label"], n["props"], n["prov"], n["status"], n["confidence"])
         for e in other.edges.values():
-            self.add_edge(e["src"], e["rel"], e["dst"], e["prov"], e["status"], e["confidence"])
+            if e["src"] not in exclude and e["dst"] not in exclude:
+                self.add_edge(e["src"], e["rel"], e["dst"], e["prov"], e["status"], e["confidence"])
         for part in ("dropped", "warnings"):
             mine = self.report.setdefault(part, [])
             mine += [x for x in other.report.get(part, []) if x not in mine]

@@ -143,7 +143,7 @@ ontofactory prove LFS-1 --repo ../larkspur-erp
 
 ## receipt
 
-`receipt` proves an item, writes `specs/<item-id>/receipt.md` and `receipt.json`, and prints the receipt. `receipt.json` is the evidence that `ontology build` reads.
+For a Python item, `receipt` proves the item, writes `specs/<item-id>/receipt.md` and `receipt.json`, and prints the receipt. For an enrolled Bend item, first run `prove`. `receipt` then renders the accepted result from the operator ledger without running the checker again. `ontology build` checks native receipts against that ledger and the current candidate before reporting a proved law. See [Bend receipts and historical replay](bend-manifest.md#read-a-receipt-or-replay-a-decision).
 
 ```bash
 ontofactory receipt LFS-1 --repo ../larkspur-erp
