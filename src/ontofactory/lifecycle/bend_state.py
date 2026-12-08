@@ -8,13 +8,19 @@ on the selected checkout. Call ``reserve_implementation`` before authoring,
 and ``consume_repair`` before invoking a repair agent. A checkpoint is historical:
 only a fresh match of epoch, revision, candidate and toolchain permits using a pin.
 
+Call ``invalidate_application`` before even checking gate options. Only a fresh
+``finish_check`` on this lease permits one ``record_application`` with direct
+successful host observations, never a payload read from a receipt. ``application``
+checks Git and approval freshness; the caller must independently compare its
+current base, images, entry and rule policy. ``provenance`` is historical only.
+
 Only the separate local operator entry point may call ``operator_approve`` after
 a person reviews both displayed pins. The OS login identifies the actor; it is
 not proof that an arbitrary process running as that login is a person. The host
 must isolate candidate execution and keep the checkout quiescent while hashing.
 Select one private local state directory (Windows: operator-controlled ACLs and
 ancestors). Do not expose it, its parent, or a host command channel to the cell.
-The store executes no commands and saves no raw diagnostics, agent text or tokens.
+The store reads local Git objects; it never runs candidate code or saves raw kernel diagnostics.
 """
 from __future__ import annotations
 
@@ -24,6 +30,7 @@ import json
 import math
 import os
 import re
+import shutil
 import socket
 import sqlite3
 import stat
@@ -34,11 +41,13 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..config import CHECK_RULES, RULE_MODES
 from ..pdd.bend import BendCheck
-from ..pdd.bend_evidence import BendOutcome
-from ..pdd.bend_manifest import _checked_path, _unique_pairs, load_manifest, validate_items
+from ..pdd.bend_cell import _capture, _outside_inputs
+from ..pdd.bend_evidence import BendEvidence, BendIdentity, BendOutcome
+from ..pdd.bend_manifest import _checked_path, _parts, _unique_pairs, load_manifest, validate_items
 from ..pdd.intent import SPEC_OUTPUTS, clear_answers, parse_cards, spec_dir_hash, unreadable_cards
-from .integrity import check_digest
+from .integrity import _commit, _tests, check_digest
 
 
 @dataclass(frozen=True)
@@ -61,6 +70,7 @@ class Checkpoint:
     diagnostics_sha256: str | None
     record_sha256: str | None  # only a matching, completed kernel acceptance gets a pin
     implementation_reserved: bool
+    application_sha256: str | None = None  # a distinct, host-issued combined gate
 
 
 class RepairLimitReached(ValueError):
@@ -71,6 +81,122 @@ def _digest(value):
     if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value):
         raise ValueError("expected lowercase SHA256 digest")
     return value
+
+
+def _read_git(repo, *args):
+    """Local object plumbing only. Ignore ambient repository redirection, pagers and lazy fetches."""
+    found = shutil.which("git.exe" if os.name == "nt" else "git")
+    git = Path(found).resolve(strict=True) if found and os.path.isabs(found) else None
+    if not git or not _outside_inputs(git, repo) or (os.name == "nt" and git.suffix.lower() != ".exe"):
+        raise ValueError("a trusted Git client outside the candidate is required")
+    env = {k: os.environ[k] for k in ("SystemRoot",) if k in os.environ}
+    env.update(PATH=str(git.parent), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_ALLOW_PROTOCOL="",
+               GIT_NO_LAZY_FETCH="1", GIT_GRAFT_FILE=os.devnull, GIT_TERMINAL_PROMPT="0")
+    proc = _capture([str(git), "--no-pager", "--no-replace-objects", "--literal-pathspecs",
+                     f"--git-dir={repo / '.git'}", *args], git.parent, env, time.monotonic() + 30, 8 * 1024**2)
+    if proc.error or proc.returncode:
+        raise ValueError("cannot read the selected local Git candidate")
+    return proc.stdout
+
+
+def _head(repo):
+    return _commit(_read_git(repo, "rev-parse", "--verify", "HEAD^{commit}").decode("ascii").strip())
+
+
+def _tree(repo, revision, *paths):
+    raw = _read_git(repo, "ls-tree", "--full-tree", "-r", "-t", "-z", _commit(revision) + "^{commit}", "--", *paths)
+    tree = {}
+    for record in raw.split(b"\0"):
+        if record:
+            meta, path = record.split(b"\t", 1)
+            if path in tree:
+                raise ValueError("ambiguous path in tested Git tree")
+            tree[path] = meta.split()
+    return tree
+
+
+def _content_sha256(tree, spec):
+    receipts = {f"{spec}/receipt.{ext}".encode() for ext in ("json", "md")}
+    parents = {path.rpartition(b"/")[0] for path in tree}
+    h = hashlib.sha256()
+    for path, (mode, kind, oid) in tree.items():  # Git's deterministic byte order, not locale/path collation
+        if path in receipts and mode == b"100644" and kind == b"blob":
+            continue
+        # Nonempty directories are implicit in leaf names; keep explicit empty trees.
+        if kind != b"tree" or path not in parents:
+            h.update(b" ".join((mode, kind, oid)) + b"\t" + path + b"\0")
+    return h.hexdigest()
+
+
+def application_content_sha256(repo, item, *, revision, specs_dir="specs") -> str:
+    """Hash NUL-framed ls-tree leaf records (mode/type/OID and raw path), except this item's two regular receipts."""
+    validate_items([item])
+    _parts(specs_dir)
+    return _content_sha256(_tree(_directory(repo), revision), f"{specs_dir}/{item}")
+
+
+def _committed_inputs(repo, manifest, tree):
+    """Live approval and kernel checks must describe the immutable inputs the application tested."""
+    spec = repo / manifest.spec
+    prefix = (manifest.spec + "/").encode()
+    native = set((*manifest.approved_files, *manifest.candidate_files))
+
+    def frozen(p):
+        return p.name not in SPEC_OUTPUTS and p.suffix != ".pyc" and "__pycache__" not in p.parts
+
+    live = {p.relative_to(repo).as_posix() for p in spec.rglob("*") if p.is_file() and frozen(p.relative_to(spec))}
+    committed = {path.decode() for path, (_, kind, _) in tree.items() if path.startswith(prefix)
+                 and kind != b"tree" and frozen(Path(path[len(prefix):].decode()))}
+    if committed != live:
+        raise ValueError("working spec differs from tested Git candidate")
+    for rel in native | live:
+        mode, _, oid = tree.get(rel.encode(), (None, None, None))
+        if mode not in (b"100644", b"100755"):
+            raise ValueError("expected a regular committed Bend input")
+        raw = (repo / rel).read_bytes()  # _pins and manifest.candidate_digest already checked for aliases
+        git_oid = hashlib.sha1(b"blob %d\0" % len(raw) + raw, usedforsecurity=False).hexdigest().encode()
+        if git_oid != oid and (rel in native or check_digest(raw) != check_digest(_read_git(
+                repo, "cat-file", "blob", oid.decode("ascii")))):
+            raise ValueError("working inputs differ from tested Git candidate")
+
+
+_GATE_FIELDS = set(("version item epoch revision base content_sha256 approval_sha256 spec_sha256 snapshot_sha256 "
+                    "kernel_sha256 toolchain_sha256 python_image entry binary_sha256 boundary suite fail_to_pass "
+                    "rules").split())
+
+
+def _test_evidence(repo, manifest, tree, gate):
+    required = {test for _, tests in manifest.boundary_tests for test in tests}
+    boundary = gate["boundary"]
+    if (type(boundary) is not list or not all(isinstance(t, str) for t in boundary)
+            or len(boundary) != len(required) or set(boundary) != required):
+        raise ValueError("application did not pass exactly the required boundary tests")
+    if (not isinstance(gate["suite"], str) or not re.fullmatch(r"[1-9][0-9]* passed", gate["suite"])
+            or type(gate["rules"]) is not dict or set(gate["rules"]) != set(CHECK_RULES)):
+        raise ValueError("missing application suite or rule results")
+    for rule in gate["rules"].values():
+        if (not isinstance(rule, dict) or set(rule) != {"mode", "findings"} or rule["mode"] not in RULE_MODES
+                or not isinstance(rule["findings"], list) or not all(isinstance(s, str) for s in rule["findings"])
+                or (rule["mode"] == "block" and rule["findings"])):
+            raise ValueError("blocking or unknown application rule result")
+    sources = json.loads((repo / manifest.spec / "bend.json").read_bytes())["sources"]
+    if gate["entry"] not in sources:
+        raise ValueError("application entry is not a declared build source")
+    nodeid = gate["fail_to_pass"]
+    if not isinstance(nodeid, str) or "::" not in nodeid:
+        raise ValueError("missing fail-to-pass node ID")
+    file, name = nodeid.split("::", 1)
+    path = file.encode()
+
+    def node(entries):
+        mode, _, oid = entries.get(path, (None, None, None))
+        if mode not in (b"100644", b"100755"):
+            return None
+        return _tests(_read_git(repo, "cat-file", "blob", oid.decode("ascii"))).get(name)
+
+    after = node(tree)
+    if after is None or after == node(_tree(repo, gate["base"], file)):
+        raise ValueError("fail-to-pass test is not a changed test of the selected base and candidate")
 
 
 def _inspect(path, *, directory):
@@ -299,6 +425,16 @@ PRAGMA user_version=1;
 COMMIT;
 """
 
+_GATE_SCHEMA = """
+BEGIN IMMEDIATE;
+CREATE TABLE evidence(digest TEXT PRIMARY KEY, kind TEXT NOT NULL, payload BLOB NOT NULL);
+ALTER TABLE checkpoint ADD COLUMN application TEXT REFERENCES evidence(digest);
+-- Old stores have no canonical kernel bytes. Keep grants and charges, not unverifiable passes.
+UPDATE checkpoint SET record=NULL, status='unchecked' WHERE record IS NOT NULL OR status='kernel-accepted';
+PRAGMA user_version=2;
+COMMIT;
+"""
+
 
 def _database(repo, key, state_dir):
     root = Path(state_dir if state_dir is not None else Path.home() / ".ontofactory/bend-state").expanduser().absolute()
@@ -352,7 +488,10 @@ def item_lease(repo, item, state_dir=None, timeout_s=0):
                 if tables and tables != {"approval", "checkpoint"}:
                     raise ValueError("unrecognized Bend state schema")
                 db.executescript("BEGIN IMMEDIATE;\n" + ("" if tables else _SCHEMA) + _REVIEW_SCHEMA)
-            elif version != 1:
+                version = 1
+            if version == 1:
+                db.executescript(_GATE_SCHEMA)
+            elif version != 2:
                 raise ValueError("unsupported Bend state version")
             lease = ItemLease(repo, item, db)
             try:
@@ -369,6 +508,7 @@ class ItemLease:
     def __init__(self, repo, item, db):
         self._repo, self._item, self._db = repo, item, db
         self._checking = self._reviewing = False
+        self._publish_kernel = None
 
     def _active(self):
         if self._db is None:
@@ -384,7 +524,9 @@ class ItemLease:
             raise RuntimeError("Bend item lease has ended")
         with self._db:
             self._db.execute("UPDATE plan SET native=NULL,review=NULL WHERE slot=1")
-            self._db.execute("UPDATE checkpoint SET record=NULL WHERE epoch=(SELECT epoch FROM plan WHERE slot=1)")
+            self._db.execute("UPDATE checkpoint SET record=NULL,application=NULL "
+                             "WHERE epoch=(SELECT epoch FROM plan WHERE slot=1)")
+        self._publish_kernel = None
         self._checking = False
         self._reviewing = True
 
@@ -413,11 +555,11 @@ class ItemLease:
     def checkpoint(self, approval) -> Checkpoint:
         """Last host check and consumed repair count for this epoch, not a fresh verdict."""
         self._require(approval)
-        row = self._db.execute("SELECT used,revision,snapshot,toolchain,status,diagnostics,record,implemented "
+        row = self._db.execute("SELECT used,revision,snapshot,toolchain,status,diagnostics,record,implemented,application "
                                "FROM checkpoint WHERE epoch=?", (approval.epoch,)).fetchone()
         if row is None:
             raise ValueError("missing Bend epoch checkpoint")
-        return Checkpoint(*row[:-1], bool(row[-1]))
+        return Checkpoint(*row[:-2], bool(row[-2]), row[-1])
 
     def consume_repair(self, approval) -> int:
         """Durably reserve before any agent call. Never refund a crash, error or timeout."""
@@ -428,6 +570,7 @@ class ItemLease:
         return self._reserve(approval, implementation=True)
 
     def _reserve(self, approval, *, implementation):
+        self.invalidate_application(approval)
         self._require(approval, current=True)
         cp = self.checkpoint(approval)
         used = cp.repairs_used + int(not implementation or cp.implementation_reserved)
@@ -436,12 +579,11 @@ class ItemLease:
         with self._db:
             self._db.execute("UPDATE checkpoint SET used=?,implemented=?,record=NULL WHERE epoch=?",
                              (used, implementation or cp.implementation_reserved, approval.epoch))
-        self._checking = False
         return used
 
     def begin_check(self, approval, *, revision, snapshot_sha256, toolchain_sha256):
         """Persist pending identity and invalidate *all* old verdict pins before calling the verifier."""
-        self._checking = False
+        self.invalidate_application(approval)
         self._require(approval, current=True)
         if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision):
             raise ValueError("expected a full Git commit")
@@ -467,16 +609,168 @@ class ItemLease:
             raise ValueError("Bend result does not match pending check or diagnostic pins")
         manifest = load_manifest(self._repo, approval.specs_dir, self._item)
         current = (_pins(self._repo, manifest) == (approval.native_sha256, approval.spec_sha256)
-                   and ident.approval_sha256 == approval.native_sha256
-                   and ident.snapshot_sha256 == cp.snapshot_sha256 == manifest.candidate_digest(self._repo))
+                   and ident == self._identity(approval, manifest, cp)
+                   and ident.snapshot_sha256 == cp.snapshot_sha256)
         outcome = ev.outcome if current else BendOutcome.STALE
-        pin = hashlib.sha256(ev.to_bytes()).hexdigest() if outcome == BendOutcome.KERNEL_ACCEPTED else None
         with self._db:
+            pin = self._store("kernel", ev.to_bytes()) if outcome == BendOutcome.KERNEL_ACCEPTED else None
             self._db.execute("UPDATE checkpoint SET status=?,diagnostics=?,record=? WHERE epoch=?",
                              (outcome.value, diag, pin, approval.epoch))
+        self._publish_kernel = pin
         if outcome != ev.outcome:
             raise ValueError("stale Bend contract or candidate pins")
         return self.checkpoint(approval)
+
+    def _identity(self, approval, manifest, cp):
+        return BendIdentity(backend="bend", item=self._item, subject=manifest.subject, entrypoint=manifest.entrypoint,
+                            approval_sha256=approval.native_sha256, snapshot_sha256=manifest.candidate_digest(self._repo),
+                            toolchain_sha256=cp.toolchain_sha256, required_laws=manifest.required_laws)
+
+    def _blob(self, kind, pin):
+        if self._db is None:
+            raise RuntimeError("Bend item lease has ended")
+        if not isinstance(pin, str) or not re.fullmatch(r"[0-9a-f]{64}", pin):
+            return None
+        row = self._db.execute("SELECT payload FROM evidence WHERE digest=? AND kind=?", (pin, kind)).fetchone()
+        if row and type(row[0]) is bytes and hashlib.sha256(row[0]).hexdigest() == pin:
+            return row[0]
+        return None
+
+    def _store(self, kind, data):
+        """Insert immutable evidence in the caller's checkpoint transaction; never replace old bytes."""
+        pin = hashlib.sha256(data).hexdigest()
+        self._db.execute("INSERT INTO evidence(digest,kind,payload) VALUES(?,?,?) ON CONFLICT(digest) DO NOTHING",
+                         (pin, kind, data))
+        if self._blob(kind, pin) != data:
+            raise ValueError("corrupt Bend evidence store")
+        return pin
+
+    def _kernel(self, approval, cp, manifest):
+        data = self._blob("kernel", cp.record_sha256)
+        if cp.status != BendOutcome.KERNEL_ACCEPTED or data is None:
+            return None
+        ev = BendEvidence.from_bytes(data)
+        if (ev.outcome == BendOutcome.KERNEL_ACCEPTED and ev.diagnostics_sha256 == cp.diagnostics_sha256
+                and ev.identity.snapshot_sha256 == cp.snapshot_sha256
+                and ev.identity == self._identity(approval, manifest, cp)
+                and _pins(self._repo, manifest) == (approval.native_sha256, approval.spec_sha256)):
+            return data
+        return None
+
+    def kernel_evidence(self, approval) -> bytes | None:
+        """Exact pinned verifier bytes for the active kernel inputs, not an application pass."""
+        if self._active() != approval or not isinstance(approval, Approval):
+            return None
+        cp = self.checkpoint(approval)
+        if not cp.record_sha256:
+            return None
+        try:
+            return self._kernel(approval, cp, load_manifest(self._repo, approval.specs_dir, self._item))
+        except (ValueError, OSError):
+            return None
+
+    def invalidate_application(self, approval) -> None:
+        """Commit before *any* application attempt, including early config failures. Preserve kernel history."""
+        self._require(approval)  # invalidate even when the working contract changed
+        self._publish_kernel = None
+        self._checking = False
+        with self._db:
+            self._db.execute("UPDATE checkpoint SET application=NULL WHERE epoch=? AND application IS NOT NULL",
+                             (approval.epoch,))
+
+    def _gate_pins_match(self, gate, approval, cp):
+        return (gate["item"] == self._item and gate["epoch"] == approval.epoch and gate["revision"] == cp.revision
+                and gate["approval_sha256"] == approval.native_sha256 and gate["spec_sha256"] == approval.spec_sha256
+                and gate["kernel_sha256"] == cp.record_sha256 and gate["toolchain_sha256"] == cp.toolchain_sha256
+                and gate["snapshot_sha256"] == cp.snapshot_sha256)
+
+    def record_application(self, approval, *, revision, gate: dict) -> None:
+        """Publish direct host successes once, after this lease's kernel pass at the tested HEAD.
+
+        ``boundary`` lists all passed manifest node IDs. The trusted caller supplies
+        the suite summary, fail-to-pass observation, static rule results, pinned
+        Python image and built ELF digest. Never reconstruct these from a receipt.
+        No test or executable is run by this method.
+        """
+        ready, self._publish_kernel = self._publish_kernel, None
+        cp = self.checkpoint(approval)
+        if not ready or ready != cp.record_sha256 or cp.application_sha256 is not None:
+            raise ValueError("application publication requires a new kernel pass on this lease")
+        if (type(gate) is not dict or set(gate) != _GATE_FIELDS
+                or type(gate["version"]) is not int or gate["version"] != 1):
+            raise ValueError("unknown or incomplete Bend application gate")
+        if (type(gate["boundary"]) is not list or type(gate["rules"]) is not dict
+                or not isinstance(gate["python_image"], str)
+                or not re.fullmatch(r"sha256:[0-9a-f]{64}", gate["python_image"])):
+            raise ValueError("invalid application observations or unpinned Python image")
+        try:
+            data = json.dumps(gate, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+            gate = json.loads(data, object_pairs_hook=_unique_pairs)  # validate the exact bytes being pinned
+        except (TypeError, RecursionError) as exc:
+            raise ValueError("expected JSON application evidence") from exc
+        _digest(gate["binary_sha256"])
+        if revision != _commit(gate["revision"]) or not self._gate_pins_match(gate, approval, cp):
+            raise ValueError("application result does not match approved kernel checkpoint")
+        base = _commit(gate["base"])
+        manifest = load_manifest(self._repo, approval.specs_dir, self._item)
+        if not self._kernel(approval, cp, manifest):
+            raise ValueError("missing or stale host kernel evidence")
+        tree = _tree(self._repo, revision)
+        if (gate["content_sha256"] != _content_sha256(tree, manifest.spec)
+                or base == revision or _read_git(self._repo, "merge-base", base, revision).strip() != base.encode()):
+            raise ValueError("wrong tested Git content or base")
+        _committed_inputs(self._repo, manifest, tree)
+        _test_evidence(self._repo, manifest, tree, gate)
+        if _head(self._repo) != revision:
+            raise ValueError("tested candidate is no longer HEAD")
+        with self._db:
+            pin = self._store("application", data)
+            updated = self._db.execute("UPDATE checkpoint SET application=? WHERE epoch=? AND record=? "
+                                       "AND application IS NULL", (pin, approval.epoch, ready))
+            if updated.rowcount != 1:
+                raise ValueError("application checkpoint changed before publication")
+
+    def provenance(self, gate_sha256) -> tuple[dict, bytes] | None:
+        """Historical lookup by checkpoint.application_sha256; no new run or freshness claim.
+
+        The gate pin covers UTF-8 json.dumps(..., sort_keys=True, separators=(",", ":"), ensure_ascii=True),
+        without a trailing newline. Both byte digests come from the host database, not the receipt.
+        """
+        data = self._blob("application", gate_sha256)
+        if data is not None:
+            try:
+                gate = json.loads(data, object_pairs_hook=_unique_pairs)
+            except (ValueError, RecursionError):
+                return None
+            if (isinstance(gate, dict) and set(gate) == _GATE_FIELDS
+                    and type(gate["version"]) is int and gate["version"] == 1):
+                kernel = self._blob("kernel", gate.get("kernel_sha256"))
+                if kernel is not None:
+                    return gate, kernel
+        return None
+
+    def application(self, approval) -> dict | None:
+        """Freshness of committed inputs, not of arbitrary working files, external policy or a new run."""
+        if self._active() != approval or not isinstance(approval, Approval):
+            return None
+        cp = self.checkpoint(approval)
+        proof = self.provenance(cp.application_sha256)
+        if proof is None:
+            return None
+        gate, evidence = proof
+        if not self._gate_pins_match(gate, approval, cp) or self.kernel_evidence(approval) != evidence:
+            return None
+        try:
+            head = _head(self._repo)
+            if (head != cp.revision
+                    and _read_git(self._repo, "merge-base", cp.revision, head).strip() != cp.revision.encode()):
+                return None
+            digest = _content_sha256(_tree(self._repo, head), f"{approval.specs_dir}/{self._item}")
+            if gate["content_sha256"] == digest and _head(self._repo) == head:
+                return gate
+        except (ValueError, OSError):
+            pass
+        return None
 
 
 def operator_approve(repo, item, *, native_sha256, spec_sha256, max_repairs, state_dir=None,
@@ -514,6 +808,6 @@ def operator_approve(repo, item, *, native_sha256, spec_sha256, max_repairs, sta
                            (a.epoch, native_sha256, spec_sha256, max_repairs, actor, specs_dir))
                 db.execute("INSERT INTO checkpoint(epoch) VALUES (?)", (a.epoch,))
             else:
-                db.execute("UPDATE checkpoint SET record=NULL WHERE epoch=?", (a.epoch,))
+                db.execute("UPDATE checkpoint SET record=NULL,application=NULL WHERE epoch=?", (a.epoch,))
             db.execute("UPDATE plan SET epoch=?,granted_review=? WHERE slot=1", (a.epoch, review[1]))
         return a

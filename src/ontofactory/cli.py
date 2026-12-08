@@ -132,13 +132,14 @@ def parser() -> argparse.ArgumentParser:
     p = command("prove", cmd_prove, "check specs/<item>: verification, mutation check, trusted-boundary tests")
     p.add_argument("items", nargs="*", metavar="item")
     p.add_argument("--method", choices=VERIFY_METHODS, default="auto")
-    p.add_argument("--ci", action="store_true", help="with no item, prove every spec under [pdd] specs_dir; also "
-                                                     "fail on open decision cards and on a spec changed after decide")
+    p.add_argument("--ci", action="store_true", help="always check all Bend enrollments; with no item, discover "
+                                                     "every spec. Fail on open cards and changes after approval")
     p.add_argument("--no-trusted-run", action="store_true",
-                   help="check that each trusted-boundary test exists instead of running it (CI where "
-                        "another job runs the repository's tests)")
+                   help="legacy Python only: check trusted-boundary tests exist without running them "
+                        "(for CI where another job runs the repository's tests)")
 
-    p = command("receipt", cmd_receipt, "prove an item, write specs/<item>/receipt.md and print it")
+    p = command("receipt", cmd_receipt, "prove an item: write and print its Python receipt, or print a fresh "
+                                        "Bend gate report without changing receipt files")
     p.add_argument("item")
     p.add_argument("--method", choices=VERIFY_METHODS, default="auto")
 
@@ -579,30 +580,57 @@ def _counts(receipt: dict) -> str:
     return f"clauses {clauses}; requirements {per_requirement}"
 
 
+def _uses_direct_gate(repo: Path, config, item: str, bend_checkout: bool) -> bool:
+    from .pdd.bend_manifest import requires_bend
+
+    if requires_bend(repo, config.pdd, item):
+        return True
+    if bend_checkout:
+        # Even the legacy prove cell can run a configured trusted test command on the host.
+        raise CliError("legacy Python verification not run: no isolated legacy prover for a Bend checkout")
+    return False
+
+
+def _report_direct_gate(repo: Path, config, item: str, method: str, *, no_trusted_run: bool = False,
+                        receipt: bool = False) -> int:
+    try:
+        from .lifecycle.bend_gate import direct_gate
+
+        gate = direct_gate(repo, config, item, method=method, no_trusted_run=no_trusted_run)
+    except Exception as exc:
+        print(f"{item}: Bend verification is required; {exc}", file=sys.stderr if receipt else sys.stdout)
+        return 1
+    if receipt:
+        # A report of this invocation, not the canonical lifecycle receipt or an authorization to release.
+        print(json.dumps({"item": item, "source": "direct-bend-gate", "gate": gate}, indent=2, sort_keys=True))
+    else:
+        print(f"{item}: Bend kernel and application gates passed")
+    return 0
+
+
 def cmd_prove(args, repo: Path, config) -> int:
-    from .pdd.bend_manifest import enrolled_items, has_manifest, refuse_python_fallback
+    from .pdd.bend_manifest import proof_inventory
 
     items = list(args.items)
     specs = repo / config.pdd.specs_dir
-    named = bool(items)
-    if not items and args.ci:
-        found = {p.name for p in specs.iterdir() if (p / "contracts.py").is_file() or
-                 has_manifest(specs, p.name)} if specs.is_dir() else set()
-        items = sorted(found | enrolled_items(repo, config.pdd))
+    if not items and not args.ci:
+        raise CliError(f"name an item, or pass --ci to prove every spec under {specs.as_posix()}")
+    found, bend_checkout = proof_inventory(repo, config.pdd, discover=args.ci and not items)
+    if args.ci:
+        items = list(dict.fromkeys([*items, *sorted(found)]))
         if not items:
             print(f"no contracts.py under {specs.as_posix()}: nothing to prove")
             return 0
-    if not items:
-        raise CliError(f"name an item, or pass --ci to prove every spec under {specs.as_posix()}")
-    if named and not args.ci:
+    if not args.ci and not bend_checkout:
         for item in items:
-            refuse_python_fallback(repo, config.pdd, [item])
-            _spec_dir(repo, config, item)  # a missing spec file is a usage error, before any proof runs
+            if not _uses_direct_gate(repo, config, item, bend_checkout):
+                _spec_dir(repo, config, item)  # a missing Python spec is a usage error before any proof runs
     failed = 0
     for item in items:
         try:
-            refuse_python_fallback(repo, config.pdd, [item])
-            # [engine] cell runs prove in the prove cell; --ci runs in CI, which holds no credential of the operator
+            if _uses_direct_gate(repo, config, item, bend_checkout):
+                failed += _report_direct_gate(repo, config, item, args.method, no_trusted_run=args.no_trusted_run)
+                continue
             proof = _prove(repo, config, item, args.method, run_trusted=not args.no_trusted_run,
                            cell=config.engine.cell and not args.ci)
         except Exception as exc:  # one broken spec must not hide the results of the others
@@ -621,10 +649,13 @@ def cmd_prove(args, repo: Path, config) -> int:
 
 
 def cmd_receipt(args, repo: Path, config) -> int:
-    from .lifecycle.runner import RECEIPT_FILE, RECEIPT_JSON
-    from .pdd.bend_manifest import refuse_python_fallback
+    from .pdd.bend_manifest import proof_inventory
 
-    refuse_python_fallback(repo, config.pdd, [args.item])
+    _, bend_checkout = proof_inventory(repo, config.pdd)
+    if _uses_direct_gate(repo, config, args.item, bend_checkout):
+        return _report_direct_gate(repo, config, args.item, args.method, receipt=True)
+    from .lifecycle.runner import RECEIPT_FILE, RECEIPT_JSON
+
     proof = _prove(repo, config, args.item, args.method, cell=config.engine.cell)
     path = repo / config.pdd.specs_dir / args.item / RECEIPT_FILE
     path.write_text(proof.receipt_md, encoding="utf-8", newline="\n")

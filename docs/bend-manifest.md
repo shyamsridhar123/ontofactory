@@ -30,4 +30,12 @@ For enrolled work, `plan` and `run` require an isolated agent cell. Planning dra
 
 The local operator state under `~/.ontofactory/bend-state/` belongs outside every agent/candidate workspace. The runner holds a per-item lease, persists the repair allowance before each repair call, and rechecks the approved candidate using the independent kernel. Invalid proofs may receive bounded diagnostic feedback; unavailable tooling does not spend the proof-repair allowance. The sample application is in `examples/bend_discount/`.
 
-The authoring path does not authorize release on kernel acceptance alone. Until isolated application and delivery gates are enabled, enrolled verification waits and later release actions are refused. Legacy Python-only proof commands cannot be used to bypass that hold.
+## Run the application gate
+
+From the trusted factory installation, use `ontofactory prove SALE --repo TARGET` to check the current committed application. Use `ontofactory prove --ci --repo TARGET` to discover the items that need checking. Naming one item in CI does not waive other operator enrollments. Neither command can approve laws, call a repair agent, or pass on the strength of an existing receipt.
+
+The factory asks two different questions. First, does the independent Bend kernel accept all the laws for this component? Second, when Python calls the compiled program, do the frozen boundary tests and the repository tests actually pass? At least one new or changed test must fail against the previous product and pass against the candidate. A reversed Python result can therefore fail verification even with an accepted Bend proof.
+
+Run on a clean candidate branch with the approved specification, pinned Linux checker/compiler image, and pinned Python test image already available locally. Normally the previous product is the merge base with the local default branch. For detached CI checkouts, provision `ONTOFACTORY_BEND_BASE` with the full, distinct ancestor commit from the trusted CI event. The pilot supports an offline pytest application, not project-supplied test or reset commands. It refuses to run legacy host-side verification in a checkout containing Bend work; ordinary Python-only projects keep the legacy behavior.
+
+A native `receipt` request also runs the gate and prints its results. A kernel-only result, a prior result for different inputs, or an unsuccessful repeat cannot authorize the next stage. Passing verification is **not** release approval. The delivery stages remain on hold until independent CI and release identity are integrated.

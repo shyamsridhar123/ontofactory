@@ -1,12 +1,14 @@
-"""Real Git, approvals, independent Bend kernel and repairs; agent responses and GitHub are scripted."""
+"""Real Git, Bend and application gates; only the author and GitHub are scripted."""
 import os
 import subprocess
 from pathlib import Path
 
+from ontofactory import cli, config as factory_config
 from ontofactory.config import from_dict
 from ontofactory.engine.claude import parse_stream
 from ontofactory.lifecycle import bend_state, runner as lifecycle
 from ontofactory.pdd.bend_manifest import load_manifest
+from ontofactory.pdd import bend_manifest
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -53,14 +55,27 @@ class GitHub:
         self.calls.append(("status", args))
 
 
-def test_real_kernel_rejects_then_agent_repairs_with_same_operator_approval(tmp_path, monkeypatch):
+def test_real_kernel_repair_and_application_gate_across_runner_cli_and_ci(tmp_path, monkeypatch, capsys):
+    from ontofactory.engine import claude
+
+    # Test the real host gates without reading operator credentials, the actual kill switch, or enrollment.
+    monkeypatch.setattr(factory_config, "OPERATOR_ENV", tmp_path / "no-operator.env")
+    monkeypatch.setattr(bend_manifest, "OPERATOR_REGISTRY", tmp_path / "test-enrollment.json")
+    monkeypatch.setattr(lifecycle, "STOP_FILE", tmp_path / "STOP")
+    monkeypatch.setattr(claude, "GATEWAY_LOG", tmp_path / "gateway.jsonl")
+    for key in ("ONTOFACTORY_BEND_BASE", "ONTOFACTORY_BEND_PYTHON_IMAGE"):
+        monkeypatch.delenv(key, raising=False)
     repo = tmp_path / "store"
     repo.mkdir()
     git(repo, "init", "-qb", "main")
     for k,v in (("user.name", "Fixture"), ("user.email", "fixture@example.invalid"), ("core.autocrlf", "false"),
                 ("core.hooksPath", "unused-hooks"), ("commit.gpgsign", "false")):
         git(repo, "config", k, v)
-    git(repo, "commit", "--allow-empty", "-qm", "Base")
+    (repo / ".ontofactory").mkdir()
+    (repo / ".ontofactory/config.toml").write_text(
+        '[pdd]\nbend_items = ["SALE"]\n[rules]\nbrief-impact = "shadow"\n')
+    git(repo, "add", ".ontofactory/config.toml")
+    git(repo, "commit", "-qm", "Base enrollment")
     origin = tmp_path / "origin.git"
     git(tmp_path, "init", "--bare", "-qb", "main", str(origin))
     git(repo, "remote", "add", "origin", str(origin))
@@ -115,14 +130,42 @@ def test_real_kernel_rejects_then_agent_repairs_with_same_operator_approval(tmp_
     assert item.stage("decide").status == "passed", item.stage("decide").evidence
     assert grant.by in item.stage("decide").evidence and "simulated" not in item.stage("decide").evidence
     assert item.stage("implement").status == "passed", item.stages
-    assert item.stage("verify").status == "waiting", item.stages
-    assert not author.steps and "kernel accepted" in item.stage("verify").evidence
-    assert not item.stage("pr")
+    assert item.done("verify") and "28 passed" in item.stage("verify").evidence, item.stages
+    assert not author.steps and "tests/test_bridge.py::test_discount_boundaries" in item.stage("verify").evidence
+    assert item.stage("pr").status == "waiting" and not item.pr_url
     with actual_lease(repo, "SALE", state_dir=store) as lease:
         state = lease.checkpoint(grant)
         assert state.repairs_used == 1 and state.record_sha256 and state.revision == git(repo, "rev-parse","HEAD").decode().strip()
+        assert lease.application(grant)["revision"] == state.revision
     assert (repo / m.spec / "LAWS.bend").read_bytes() == (EXAMPLE / m.spec / "LAWS.bend").read_bytes()
     before = len(author.calls)
+    modes = (["prove", "SALE"], ["prove", "--ci"])
+    for args in modes:
+        assert cli.main([*args, "--repo", str(repo)]) == 0, capsys.readouterr()
+        assert "Bend kernel and application gates passed" in capsys.readouterr().out
+
+    # Keep the Bend subject, laws, proof and frozen tests unchanged. Break only the Python caller.
+    bridge = repo / "bridge.py"
+    good = bridge.read_bytes()
+    assert good.count(b'return stdout == b"allow\\n"') == 1
+    bridge.write_bytes(good.replace(b'return stdout == b"allow\\n"', b'return stdout == b"deny\\n"'))
+    git(repo, "add", "bridge.py")
+    git(repo, "commit", "-qm", "Fixture: Python interprets the compiled result backwards")
+    candidate = git(repo, "rev-parse", "HEAD").decode().strip()
+    with actual_lease(repo, "SALE", state_dir=store) as lease:
+        assert lease.application(grant) is None
+    broken_item = runner().run("SALE")  # No forced restart: the saved verification must not carry over.
+    assert broken_item.stage("verify").status == "failed", broken_item.stages
+    assert "application test failed" in broken_item.stage("verify").evidence
+    assert not broken_item.stage("pr") and not broken_item.pr_url
+    for args in modes:
+        assert cli.main([*args, "--repo", str(repo)]) == 1
+        assert "application test failed" in capsys.readouterr().out
+    with actual_lease(repo, "SALE", state_dir=store) as lease:
+        state = lease.checkpoint(grant)
+        assert state.revision == candidate and state.record_sha256 and not state.application_sha256
+        assert lease.application(grant) is None
+    assert len(author.calls) == before
     github.body = "The item changed; do not reuse the previous approval."
     stale = runner().run("SALE")
     assert stale.stage("verify").status == "failed" and "issue changed" in stale.stage("verify").evidence

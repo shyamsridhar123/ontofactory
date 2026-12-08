@@ -299,13 +299,16 @@ class Runner:
         active_minutes describe who acted in this run and for how long: who answered the decision
         cards it accepts, or who sent a human-lane item on by restarting it from intake or route;
         the runner does not time people, so a driver that does passes them (default: _person)."""
-        from ..pdd.bend_manifest import requires_bend
+        from ..pdd.bend_manifest import proof_inventory, requires_bend
         from .bend_state import item_lease
         from .checkout_lease import checkout_lease
 
         args = (item_id, issue, restart_from, stop_after, approver_kind, active_minutes)
         with checkout_lease(self.repo):
             if not requires_bend(self.repo, self.config.pdd, item_id):
+                if proof_inventory(self.repo, self.config.pdd)[1]:
+                    # The legacy suite executes the whole checkout, not just this item's files.
+                    raise ValueError("no isolated legacy runner for a Bend checkout")
                 return self._run_item(*args)
             if not self.config.engine.cell or getattr(self.engine, "cell", False) is not True:
                 raise ValueError("Bend verification is required; native authoring needs the isolated agent cell")
@@ -339,6 +342,9 @@ class Runner:
             self._log(item, "human", action="override", **person, restart_from=restart_from)
         if restart_from:
             self._restart(item, restart_from)
+        if self._bend_lease is not None and item.done("decide"):
+            from .bend_gate import refresh_stage
+            refresh_stage(self, item, reset=True)
         self._human = person
         day = self.clock.now().date().isoformat()
         self._day = (day, self.day_spent(day), item.metrics.get("agent_cost_usd", 0.0))
@@ -477,8 +483,11 @@ class Runner:
         self._stage = name
         try:
             if self._bend_lease is not None and name in ("pr", "ci", "approve", "merge", "deploy", "smoke"):
-                # Do not let a legacy saved 'verify: passed' release newly enrolled work.
-                status, evidence = "waiting", "Bend application and release gates required; no release action taken"
+                from .bend_gate import refresh_stage
+                stale = refresh_stage(self, item, reset=False)
+                # U6/U7 must bind receipts, CI, and the released binary before enabling these side effects.
+                status, evidence = "waiting", (f"missing fresh Bend {stale} evidence" if stale else
+                                              "Bend candidate verified; release integration not enabled")
             else:
                 status, evidence = getattr(self, f"_{name}")(item)
         except Paused as exc:  # STOP or the day cap refused an agent call: a later run resumes the stage
@@ -792,12 +801,15 @@ class Runner:
     def _verify(self, item: Item) -> tuple[str, str]:
         self._checkout(item)
         if self._bend_lease is not None:
-            from .bend_workflow import check_and_repair
+            from .bend_gate import runner_gate
+            from .bend_workflow import current_approval
 
-            check, checkpoint = check_and_repair(self, item, self._bend_lease)
-            # A kernel verdict alone cannot release work. U5 adds the independent application gates.
-            return "waiting", (f"Bend kernel accepted {len(check.evidence.accepted_laws)} law(s); "
-                               f"record {checkpoint.record_sha256}; awaiting isolated application checks")
+            gate = runner_gate(self, item)
+            approval = current_approval(self, item, self._bend_lease)
+            item.metrics.update(bend_gate_sha256=self._bend_lease.checkpoint(approval).application_sha256,
+                                verified_sha=gate["revision"])
+            return "passed", (f"Bend kernel and application gates passed; {gate['suite']}; "
+                              f"fails before this change: {gate['fail_to_pass']}")
         if self._lane(item) != "proof":
             return self._verify_tests(item)
         spec_dir = self._spec_dir(item)

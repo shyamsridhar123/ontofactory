@@ -276,6 +276,31 @@ def has_manifest(spec_root: Path, item: str) -> bool:
     return directory.is_dir() and any(f.name.casefold() == "bend.json" for f in directory.iterdir())
 
 
+def proof_inventory(root: Path, config, *, discover=False) -> tuple[set[str], bool]:
+    """Protected obligations survive deletions. A stray manifest can block host execution, never authorize Bend."""
+    specs = root / config.specs_dir
+    enrolled = enrolled_items(root, config)
+    found = set(enrolled)
+    bend_checkout = bool(enrolled)
+    if (discover or not enrolled) and specs.is_dir():
+        for path in specs.iterdir():
+            if path.name in enrolled:
+                continue
+            try:
+                marker = has_manifest(specs, path.name)
+            except (ValueError, OSError):
+                # Per-item dispatch reports an unreadable or linked entry without hiding other obligations.
+                marker = True
+            if marker:
+                bend_checkout = True
+                if not discover:
+                    break
+                found.add(path.name)
+            elif discover and (path / "contracts.py").is_file():
+                found.add(path.name)
+    return found, bend_checkout
+
+
 def requires_bend(root: Path, config, item: str) -> bool:
     validate_items([item])
     expected = enrolled_items(root, config)

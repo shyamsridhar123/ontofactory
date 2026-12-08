@@ -529,7 +529,8 @@ def test_development_schema_migration_never_invents_a_review_or_free_attempt(pat
         lease.consume_repair(a)
     # Reconstruct the unversioned schema exactly as it existed before review binding.
     with closing(sqlite3.connect(next(store.glob("*.sqlite3")))) as db:
-        db.executescript("BEGIN; DROP TABLE plan; ALTER TABLE checkpoint DROP COLUMN implemented; "
+        db.executescript("BEGIN; DROP TABLE plan; ALTER TABLE checkpoint DROP COLUMN application; "
+                         "DROP TABLE evidence; ALTER TABLE checkpoint DROP COLUMN implemented; "
                          "PRAGMA user_version=0; COMMIT;")
     with state.item_lease(repo, ITEM, state_dir=store) as lease:
         assert lease.approval(*pins) is None

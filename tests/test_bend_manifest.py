@@ -110,7 +110,9 @@ def test_incomplete_backend_never_passes_enrolled_item_as_python(tmp_path, comma
     (tmp_path / ".ontofactory/config.toml").write_text(f'[pdd]\nbend_items = ["{ITEM}"]\n')
     assert main([*command, "--repo", str(tmp_path)]) != 0
     captured = capsys.readouterr()
-    assert "Bend verification is required" in captured.out + captured.err
+    expected = ("authoring requires [engine] cell = true" if command[0] == "run"
+                else f"missing specs/{ITEM}/bend.json")
+    assert f"{ITEM}: Bend verification is required; {expected}" in captured.out + captured.err
     assert not (tmp_path / "factory-runs").exists()
 
 
@@ -126,11 +128,15 @@ def test_operator_enrollment_cannot_be_removed_by_candidate(tmp_path, monkeypatc
     for args in (["prove", "--ci"], ["prove", ITEM], ["receipt", ITEM], ["run", ITEM]):
         assert main([*args, "--repo", str(root)]) != 0
         out = capsys.readouterr()
-        assert ITEM.lower() in (out.out + out.err).lower() and "Bend verification is required" in out.out + out.err
+        expected = ("authoring requires [engine] cell = true" if args[0] == "run"
+                    else f"missing specs/{ITEM}/bend.json")
+        assert f"{ITEM}: Bend verification is required; {expected}" in out.out + out.err
     for alias in (f"../specs/{ITEM}", f"{ITEM}/.", f"sub/../{ITEM}", ITEM.lower()):
         assert main(["prove", alias, "--repo", str(root)]) != 0
         out = capsys.readouterr()
-        assert "nothing to prove" not in out.out
+        expected = (f"{alias}: Bend verification is required; missing or mismatched enrollment" if alias == ITEM.lower()
+                    else f"invalid portable repository path: {alias!r}")
+        assert expected in out.out + out.err and "nothing to prove" not in out.out
 
 
 def test_unenrolled_manifest_is_not_empty_ci_success(snapshot):
