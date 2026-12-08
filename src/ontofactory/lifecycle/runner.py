@@ -122,7 +122,7 @@ from ..router.policy import DOWNGRADE
 from . import attempts, intake
 from .integrity import (
     FROZEN_FILE, changed_tests, check_digest, diff, first_fail_to_pass, frozen_check_edits, frozen_manifest,
-    frozen_paths, integrity_problems, run_outcome, test_side,
+    integrity_problems, run_outcome, test_side,
 )
 from .metrics import add_engine_result, counted, item_metrics
 from .model import DONE, OBSERVE, STAGES, Item, Stage, WorkItem, load, route_record, save_items
@@ -298,6 +298,9 @@ class Runner:
         active_minutes describe who acted in this run and for how long: who answered the decision
         cards it accepts, or who sent a human-lane item on by restarting it from intake or route;
         the runner does not time people, so a driver that does passes them (default: _person)."""
+        from ..pdd.bend_manifest import refuse_python_fallback
+
+        refuse_python_fallback(self.repo, self.config.pdd, [item_id])
         self._ready()
         self._stop = self._stopped = None  # a rerun after a systemic stop is the protocol's to decide
         self._paused = False
@@ -547,8 +550,10 @@ class Runner:
         call of their own, which may change those files and nothing else, before the spec is approved. Their digests go
         to specs/<id>/checks.json, inside the spec hash decide freezes. A check on a path implement and fix may not
         change, or outside the repository, is refused before any agent writes it. Returns the checks."""
+        from ..pdd.bend_manifest import frozen_bend_paths
+
         spec_dir = self._spec_dir(item)
-        paths, manifest = frozen_paths(spec_dir), spec_dir / FROZEN_FILE
+        paths, manifest = frozen_bend_paths(self.repo, self.config.pdd, item.id), spec_dir / FROZEN_FILE
         if not paths:
             manifest.unlink(missing_ok=True)  # the runner alone writes it, and a replan may drop every check
             return []

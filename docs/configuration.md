@@ -84,6 +84,7 @@ crosshair = "../ontofactory/.tools/verify/Scripts/crosshair.exe"
 | | `noul_yes`, `noul_no` | 0.80, 0.20 | A yes or no question is decided at or beyond these |
 | `[pdd]` | `specs_dir` | `specs` | Where item specs live |
 | | `max_fix_attempts` | 3 | Fix-agent attempts per verify |
+| | `bend_items` | `[]` | Explicit item IDs that require Bend. Enrollment is not inferred from a proof file. See [the v1 contract](bend-manifest.md). |
 | `[tests]` | `command` | this interpreter's pytest | The repository tests, which verify runs in both lanes |
 | | `trusted_command` | this interpreter's pytest | One trusted-boundary test: `{test}` is its id, `{module}` the dotted module of its file and `{name}` its last `::` part |
 | | `reset_command` | empty | Runs before and after a test run at the base, so the base gets a fresh test environment |

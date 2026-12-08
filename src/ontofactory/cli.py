@@ -402,6 +402,9 @@ def _runner(repo: Path, config):
 
 
 def cmd_plan(args, repo: Path, config) -> int:
+    from .pdd.bend_manifest import refuse_python_fallback
+
+    refuse_python_fallback(repo, config.pdd, [args.item])
     runner = _runner(repo, config)
     item = runner.run(args.item, issue=args.issue, restart_from="plan" if args.replan else None, stop_after="plan",
                       **_who(args))
@@ -415,8 +418,12 @@ def cmd_plan(args, repo: Path, config) -> int:
 
 
 def cmd_run(args, repo: Path, config) -> int:
+    from .pdd.bend_manifest import refuse_python_fallback
+
     if bool(args.item) == bool(args.incident):
         raise CliError("give either an item id or --incident TITLE")
+    if args.item:
+        refuse_python_fallback(repo, config.pdd, [args.item])
     runner = _runner(repo, config)
     who = _who(args)
     if args.lane:
@@ -534,22 +541,28 @@ def _counts(receipt: dict) -> str:
 
 
 def cmd_prove(args, repo: Path, config) -> int:
+    from .pdd.bend_manifest import enrolled_items, has_manifest, refuse_python_fallback
+
     items = list(args.items)
     specs = repo / config.pdd.specs_dir
     named = bool(items)
     if not items and args.ci:
-        items = sorted(p.name for p in specs.iterdir() if (p / "contracts.py").is_file()) if specs.is_dir() else []
+        found = {p.name for p in specs.iterdir() if (p / "contracts.py").is_file() or
+                 has_manifest(specs, p.name)} if specs.is_dir() else set()
+        items = sorted(found | enrolled_items(repo, config.pdd))
         if not items:
             print(f"no contracts.py under {specs.as_posix()}: nothing to prove")
             return 0
     if not items:
         raise CliError(f"name an item, or pass --ci to prove every spec under {specs.as_posix()}")
-    if named:
+    if named and not args.ci:
         for item in items:
+            refuse_python_fallback(repo, config.pdd, [item])
             _spec_dir(repo, config, item)  # a missing spec file is a usage error, before any proof runs
     failed = 0
     for item in items:
         try:
+            refuse_python_fallback(repo, config.pdd, [item])
             # [engine] cell runs prove in the prove cell; --ci runs in CI, which holds no credential of the operator
             proof = _prove(repo, config, item, args.method, run_trusted=not args.no_trusted_run,
                            cell=config.engine.cell and not args.ci)
@@ -570,7 +583,9 @@ def cmd_prove(args, repo: Path, config) -> int:
 
 def cmd_receipt(args, repo: Path, config) -> int:
     from .lifecycle.runner import RECEIPT_FILE, RECEIPT_JSON
+    from .pdd.bend_manifest import refuse_python_fallback
 
+    refuse_python_fallback(repo, config.pdd, [args.item])
     proof = _prove(repo, config, args.item, args.method, cell=config.engine.cell)
     path = repo / config.pdd.specs_dir / args.item / RECEIPT_FILE
     path.write_text(proof.receipt_md, encoding="utf-8", newline="\n")

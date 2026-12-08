@@ -82,6 +82,7 @@ class RouterConfig:
 class PddConfig:
     specs_dir: str = "specs"
     max_fix_attempts: int = 3
+    bend_items: list[str] = field(default_factory=list)  # explicit enrollment, not inferred from candidate files
 
 
 @dataclass
@@ -305,6 +306,13 @@ def _check(config: Config, where: str) -> None:
         problems.append(f"[router] needs 0 <= noul_no < noul_yes <= 1, got {router.noul_no} and {router.noul_yes}")
     if config.pdd.max_fix_attempts < 0:
         problems.append(f"[pdd] max_fix_attempts must be >= 0, got {config.pdd.max_fix_attempts}")
+    if config.pdd.bend_items:
+        from .pdd.bend_manifest import validate_items
+
+        try:
+            validate_items(config.pdd.bend_items)
+        except ValueError as exc:
+            problems.append(f"[pdd] bend_items: {exc}")
     if not 0 <= config.engine.day_cap_usd < math.inf:  # nan or inf would never be reached
         problems.append(f"[engine] day_cap_usd must be a finite number >= 0, got {config.engine.day_cap_usd}")
     if (prices := config.engine.usd_per_mtok) and (len(prices) != 4 or not all(0 <= p < math.inf for p in prices)):

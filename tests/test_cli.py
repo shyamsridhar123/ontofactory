@@ -241,6 +241,17 @@ def test_prove_ci_passes_when_there_is_no_spec_yet(tmp_path, capsys):
     assert code == 0 and "nothing to prove" in out
 
 
+@pytest.mark.parametrize("names", [[], ["SALE-1", "T-1"]])
+def test_mixed_ci_never_skips_either_enrolled_or_python_spec(tmp_path, capsys, names):
+    repo = toy_repo(tmp_path, ">")
+    with (repo / ".ontofactory/config.toml").open("a") as f:
+        f.write('\n[pdd]\nbend_items = ["SALE-1"]\n')
+    code, out, _ = cli(capsys, "prove", "--ci", *names, "--repo", repo)
+    assert code == 1
+    assert "SALE-1: Bend verification is required" in out
+    assert "T-1: clauses 1 proved" in out
+
+
 def test_prove_ci_reports_a_spec_that_cannot_load_and_still_proves_the_others(tmp_path, capsys):
     repo = toy_repo(tmp_path, ">")
     broken = repo / "specs" / "T-0"
