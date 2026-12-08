@@ -1,0 +1,1222 @@
+{
+  "earlier_run": {
+    "discount_builds": [
+      {
+        "binary_sha256": "592341c14f121f417ce97f34380f078fd99355b5523b2dca4d750d1b52071300",
+        "wall_s": 5.5047815998550504
+      },
+      {
+        "binary_sha256": "592341c14f121f417ce97f34380f078fd99355b5523b2dca4d750d1b52071300",
+        "wall_s": 4.810867999913171
+      }
+    ],
+    "elf_sha256": "592341c14f121f417ce97f34380f078fd99355b5523b2dca4d750d1b52071300",
+    "lifecycle_checks": 34,
+    "measurement": {
+      "campaign_manifest_sha256": "954e47e896052b69975ab9e064128e2a3946f145c4f4f22860bd9c2e5b9788d8",
+      "finished_utc": "2026-12-08T06:12:53.213593+00:00",
+      "host": "Windows/AMD64",
+      "live_model_cost_usd": null,
+      "live_status": "not-run",
+      "local_status": "passed",
+      "phase_sha256": {
+        "lifecycle": "67d06fd1cbc50e6aab964f0e90079021f0ee249bedec39f1db7c5e59d9b793f6",
+        "native": "cbf6c8003a202d10300906411e4ae0cbb0cabe0ab09bfd514de9340785297de4",
+        "python": "809974e500975b43c7b941c4b67ed123b27e37ba729ae2641ee7b1f519e5c5ed",
+        "regressions": "40297a5f74c389c6bc630cb7ea38578111781999063a5413b9892c80f9632839"
+      },
+      "python": "3.12.13",
+      "run_id": "fe5744cba1f245c1a97120b49aa34895",
+      "source": {
+        "factory_commit": "152e837c90bca84fe78a176cdd66d9babec8cf24",
+        "git_tree": "db757a9dce2420a0cf0e4baa3737be6a3704d5c8",
+        "inputs_sha256": "1747fc820bcb027a79d554e6b9a6b09e272adcc704a80bf7c7f529f418e4eec0",
+        "protocol_commit": "e976158a0f99f4d5e6588ca51b8dfc6a7c3c5d0b",
+        "protocol_sha256": "f95b849d04970c4ce534f90b7980b500359345f66a663b37652b8f3cc11ff543",
+        "tracked_files": 334
+      },
+      "started_utc": "2026-12-08T05:55:18.873065+00:00"
+    },
+    "real_suite": {
+      "errors": 0,
+      "failures": 0,
+      "passed": 37,
+      "skipped": 0,
+      "tests": 37
+    },
+    "regressions": {
+      "core": {
+        "erpnext": "v16.61.0 image fixture",
+        "image": "sha256:b04758b8a2b35a5b293844628385120c34f0c936858880e439e785c9c950ea22",
+        "junit": "core.xml",
+        "passed": 1766,
+        "skipped": [
+          "test_agent_code_isolation.test_a_configured_program_comes_from_path_and_never_from_the_current_folder",
+          "test_bend_state.test_windows_rejects_directory_or_ancestor_writable_by_other_accounts",
+          "test_engine_claude.test_a_child_that_never_reads_its_stdin_is_still_killed_at_the_limit"
+        ],
+        "tests": 1769,
+        "wall_s": 204.18800000008196
+      },
+      "extras": {
+        "junit": "extras.xml",
+        "passed": 7,
+        "skipped": [],
+        "tests": 7,
+        "versions": {
+          "owlrl": "7.6.2",
+          "pyshacl": "0.40.2",
+          "rdflib": "7.6.0",
+          "semantica": "0.7.0"
+        },
+        "wall_s": 16.718000000109896
+      },
+      "windows": {
+        "junit": "windows.xml",
+        "passed": 3,
+        "probe": {
+          "arguments_preserved": true,
+          "child_exit": 23,
+          "cwd_preserved": true,
+          "visible_console_observed": false
+        },
+        "skipped": [],
+        "status": "passed",
+        "tests": 3
+      }
+    },
+    "timings": {
+      "access": {
+        "bend_gate_s": [
+          4.898899600142613,
+          7.0464598999824375
+        ],
+        "bend_profile": {
+          "cpu_s": 0.5647249999999999,
+          "peak_rss_kib": 76172,
+          "scope": "Separate Linux bend --verdict process and waited descendants (including BendTT); user + system CPU seconds and largest single-process peak RSS in KiB, not summed RSS. Excludes inspection, Git, Docker startup, profiler and build; not gate acceptance or a limit."
+        },
+        "kernel_record_sha256": "f7c41fdd70193524461bd3292db7d295bf8111fec4e49c2bbf6c86b46e3fc33b",
+        "python_cell_s": [
+          2.218000000109896,
+          1.625
+        ],
+        "python_counterexample": {
+          "enabled": false,
+          "granted": true
+        },
+        "python_first_cpu_s": 0.0053094,
+        "python_first_peak_rss_kib": 21864,
+        "python_verify_s": [
+          0.058964733,
+          0.069579908
+        ]
+      },
+      "discount": {
+        "bend_gate_s": [
+          7.013299399986863,
+          6.176022100029513
+        ],
+        "bend_profile": {
+          "cpu_s": 0.593325,
+          "peak_rss_kib": 78116,
+          "scope": "Separate Linux bend --verdict process and waited descendants (including BendTT); user + system CPU seconds and largest single-process peak RSS in KiB, not summed RSS. Excludes inspection, Git, Docker startup, profiler and build; not gate acceptance or a limit."
+        },
+        "kernel_record_sha256": "a32bfcdba9adc235501602db3b06b82b5ca8a42012897ea74b4989b884d3a3fa",
+        "python_cell_s": [
+          1.672000000020489,
+          1.7189999998081475
+        ],
+        "python_counterexample": {
+          "basis_points": 1000,
+          "manager_approved": false
+        },
+        "python_first_cpu_s": 0.1061374,
+        "python_first_peak_rss_kib": 21700,
+        "python_verify_s": [
+          0.165348506,
+          0.146045907
+        ]
+      },
+      "natural": {
+        "bend_gate_s": [
+          5.300738699967042,
+          5.388459499925375
+        ],
+        "bend_profile": {
+          "cpu_s": 0.689943,
+          "peak_rss_kib": 78056,
+          "scope": "Separate Linux bend --verdict process and waited descendants (including BendTT); user + system CPU seconds and largest single-process peak RSS in KiB, not summed RSS. Excludes inspection, Git, Docker startup, profiler and build; not gate acceptance or a limit."
+        },
+        "kernel_record_sha256": "320e3f57f068552ff4a95ed7d039ab61cf7a3565bfedca287799f2546fd784aa",
+        "python_cell_s": [
+          1.6559999999590218,
+          1.9690000000409782
+        ],
+        "python_counterexample": {
+          "n": 1770880
+        },
+        "python_first_cpu_s": 0.0165161,
+        "python_first_peak_rss_kib": 22164,
+        "python_verify_s": [
+          0.073249566,
+          0.099416097
+        ]
+      }
+    }
+  },
+  "final_run": {
+    "lifecycle": {
+      "ci_gate": "a3390ffa5091676de51a3fc52250009a7d99cf3093d432dd7560d48eb6bb6912",
+      "controls": {
+        "accepted_laws": {
+          "expected": [
+            "approved_allowed",
+            "unapproved_limit"
+          ],
+          "nodeid": "tests_bend/test_factory_end_to_end.py::test_actual_release_round_waits_for_the_review_and_deploys_the_ci_bytes",
+          "observed": [
+            "approved_allowed",
+            "unapproved_limit"
+          ],
+          "source": "phase observation"
+        },
+        "application_counts": {
+          "expected": [
+            "28 passed",
+            "28 passed"
+          ],
+          "nodeid": "tests_bend/test_factory_end_to_end.py::test_actual_release_round_waits_for_the_review_and_deploys_the_ci_bytes",
+          "observed": [
+            "28 passed",
+            "28 passed"
+          ],
+          "source": "phase observation"
+        },
+        "changed_artifact": {
+          "expected": "failed",
+          "nodeid": "tests_bend/test_factory_end_to_end.py::test_actual_release_round_waits_for_the_review_and_deploys_the_ci_bytes",
+          "observed": "failed",
+          "source": "phase observation"
+        },
+        "deleted_manifest": {
+          "asserts": "deleted enrolled manifest blocks CLI CI; no legacy fallback",
+          "expected": "passed",
+          "nodeid": "tests/test_bend_cli.py::test_ci_forces_every_operator_enrollment_after_candidate_deletion[names0]",
+          "observed": "passed",
+          "source": "JUnit assertions"
+        },
+        "deleted_manifest_duplicate_selection": {
+          "asserts": "deleted enrolled manifest blocks CLI CI; no legacy fallback",
+          "expected": "passed",
+          "nodeid": "tests/test_bend_cli.py::test_ci_forces_every_operator_enrollment_after_candidate_deletion[names2]",
+          "observed": "passed",
+          "source": "JUnit assertions"
+        },
+        "deleted_manifest_unrelated_selection": {
+          "asserts": "deleted enrolled manifest blocks CLI CI; no legacy fallback",
+          "expected": "passed",
+          "nodeid": "tests/test_bend_cli.py::test_ci_forces_every_operator_enrollment_after_candidate_deletion[names1]",
+          "observed": "passed",
+          "source": "JUnit assertions"
+        },
+        "dismissed_review": {
+          "expected": "waiting",
+          "nodeid": "tests_bend/test_factory_end_to_end.py::test_actual_release_round_waits_for_the_review_and_deploys_the_ci_bytes",
+          "observed": "waiting",
+          "source": "phase observation"
+        },
+        "foreign_dependency": {
+          "asserts": "invalid-or-incomplete",
+          "expected": "passed",
+          "nodeid": "tests_bend/test_verifier_integration.py::test_real_kernel[foreign-invalid-or-incomplete]",
+          "observed": "passed",
+          "source": "JUnit assertions"
+        },
+        "later_main": {
+          "expected": "failed",
+          "nodeid": "tests_bend/test_factory_end_to_end.py::test_actual_release_round_waits_for_the_review_and_deploys_the_ci_bytes",
+          "observed": "failed",
+          "source": "phase observation"
+        },
+        "local_actors": {
+          "expected": {
+            "author": "Author",
+            "github": "LocalHub",
+            "reviewer": "fixture-reviewer"
+          },
+          "nodeid": "tests_bend/test_factory_end_to_end.py::test_actual_release_round_waits_for_the_review_and_deploys_the_ci_bytes",
+          "observed": {
+            "author": "Author",
+            "github": "LocalHub",
+            "reviewer": "fixture-reviewer"
+          },
+          "source": "phase observation"
+        },
+        "missing_law_import": {
+          "asserts": "invalid-or-incomplete",
+          "expected": "passed",
+          "nodeid": "tests_bend/test_verifier_integration.py::test_real_kernel[missing-law-import-invalid-or-incomplete]",
+          "observed": "passed",
+          "source": "JUnit assertions"
+        },
+        "missing_tool": {
+          "asserts": "unavailable; no accepted laws",
+          "expected": "passed",
+          "nodeid": "tests_bend/test_verifier_integration.py::test_missing_image_never_falls_back_to_installed_checker",
+          "observed": "passed",
+          "source": "JUnit assertions"
+        },
+        "moved_pr_head": {
+          "expected": "failed",
+          "nodeid": "tests_bend/test_factory_end_to_end.py::test_actual_release_round_waits_for_the_review_and_deploys_the_ci_bytes",
+          "observed": "failed",
+          "source": "phase observation"
+        },
+        "native_app_and_wrapper": {
+          "expected": "passed",
+          "nodeid": "tests_bend/test_discount_component.py::test_artifact_through_actual_python_app",
+          "observed": "passed",
+          "source": "JUnit assertions"
+        },
+        "no_last_good": {
+          "expected": "passed",
+          "nodeid": "tests_bend/test_release_smoke.py::test_first_failed_real_adapter_leaves_no_active_release[python-only-is-not-a-native-smoke]",
+          "observed": "passed",
+          "source": "JUnit assertions"
+        },
+        "off_by_one": {
+          "expected": "passed",
+          "nodeid": "tests_bend/test_discount_component.py::test_off_by_one_policy_is_rejected_with_unchanged_laws",
+          "observed": "passed",
+          "source": "JUnit assertions"
+        },
+        "omitted_law": {
+          "asserts": "invalid-or-incomplete",
+          "expected": "passed",
+          "nodeid": "tests_bend/test_verifier_integration.py::test_real_kernel[unfilled-invalid-or-incomplete]",
+          "observed": "passed",
+          "source": "JUnit assertions"
+        },
+        "release": {
+          "expected": {
+            "merges_observed": 1,
+            "pull_requests_created": 1,
+            "smoked": "85b4e70b87880e061b550a750fb3698b99571a4372a090399e297f252d2e1edc"
+          },
+          "nodeid": "tests_bend/test_factory_end_to_end.py::test_actual_release_round_waits_for_the_review_and_deploys_the_ci_bytes",
+          "observed": {
+            "merges_observed": 1,
+            "pull_requests_created": 1,
+            "smoked": "85b4e70b87880e061b550a750fb3698b99571a4372a090399e297f252d2e1edc"
+          },
+          "source": "phase observation"
+        },
+        "repair": {
+          "expected": {
+            "repair_attempts": 1,
+            "repair_limit": 1,
+            "repairs_before": 0
+          },
+          "nodeid": "tests_bend/test_factory_end_to_end.py::test_actual_release_round_waits_for_the_review_and_deploys_the_ci_bytes",
+          "observed": {
+            "repair_attempts": 1,
+            "repair_limit": 1,
+            "repairs_before": 0
+          },
+          "source": "phase observation"
+        },
+        "repair_rounds": {
+          "expected": [
+            [
+              "invalid-or-incomplete",
+              0,
+              "eae8cd76210fe8e6c8fd48d9e7a2e3bb29fa76ad07f746db84d4d3351e75eaed"
+            ],
+            [
+              "kernel-accepted",
+              1,
+              "eae8cd76210fe8e6c8fd48d9e7a2e3bb29fa76ad07f746db84d4d3351e75eaed"
+            ]
+          ],
+          "nodeid": "tests_bend/test_factory_end_to_end.py::test_actual_release_round_waits_for_the_review_and_deploys_the_ci_bytes",
+          "observed": [
+            [
+              "invalid-or-incomplete",
+              0,
+              "eae8cd76210fe8e6c8fd48d9e7a2e3bb29fa76ad07f746db84d4d3351e75eaed"
+            ],
+            [
+              "kernel-accepted",
+              1,
+              "eae8cd76210fe8e6c8fd48d9e7a2e3bb29fa76ad07f746db84d4d3351e75eaed"
+            ]
+          ],
+          "source": "phase observation"
+        },
+        "rollback": {
+          "expected": {
+            "active_after_failure": "d1fdd5772ede10d8f610ecf5573fc8334d4ada0341e0a9d41d791b0e48f7057e",
+            "active_before_bad": "d1fdd5772ede10d8f610ecf5573fc8334d4ada0341e0a9d41d791b0e48f7057e",
+            "active_pending": "f625f738dcf9816fa2aff375ba83723ae79018a292378f3afb0416ba61627217",
+            "bad_status": "failed",
+            "good_status": "passed"
+          },
+          "nodeid": "tests_bend/test_release_smoke.py::test_real_deployed_bridge_and_policy_then_failed_edge_restores_other_items_good_release",
+          "observed": {
+            "active_after_failure": "d1fdd5772ede10d8f610ecf5573fc8334d4ada0341e0a9d41d791b0e48f7057e",
+            "active_before_bad": "d1fdd5772ede10d8f610ecf5573fc8334d4ada0341e0a9d41d791b0e48f7057e",
+            "active_pending": "f625f738dcf9816fa2aff375ba83723ae79018a292378f3afb0416ba61627217",
+            "bad_status": "failed",
+            "good_status": "passed"
+          },
+          "source": "phase observation"
+        },
+        "same_elf": {
+          "expected": [
+            "592341c14f121f417ce97f34380f078fd99355b5523b2dca4d750d1b52071300",
+            "592341c14f121f417ce97f34380f078fd99355b5523b2dca4d750d1b52071300"
+          ],
+          "nodeid": "tests_bend/test_factory_end_to_end.py::test_actual_release_round_waits_for_the_review_and_deploys_the_ci_bytes",
+          "observed": [
+            "592341c14f121f417ce97f34380f078fd99355b5523b2dca4d750d1b52071300",
+            "592341c14f121f417ce97f34380f078fd99355b5523b2dca4d750d1b52071300"
+          ],
+          "source": "phase observation"
+        },
+        "stale_receipt": {
+          "expected": [
+            false,
+            0
+          ],
+          "nodeid": "tests_bend/test_authoring_loop.py::test_real_kernel_repair_and_application_gate_across_runner_cli_and_ci",
+          "observed": [
+            false,
+            0
+          ],
+          "source": "phase observation"
+        },
+        "twelve_stages": {
+          "expected": {
+            "approve": "passed",
+            "ci": "passed",
+            "decide": "passed",
+            "deploy": "passed",
+            "implement": "passed",
+            "intake": "passed",
+            "merge": "passed",
+            "plan": "passed",
+            "pr": "passed",
+            "route": "passed",
+            "smoke": "passed",
+            "verify": "passed"
+          },
+          "nodeid": "tests_bend/test_factory_end_to_end.py::test_actual_release_round_waits_for_the_review_and_deploys_the_ci_bytes",
+          "observed": {
+            "approve": "passed",
+            "ci": "passed",
+            "decide": "passed",
+            "deploy": "passed",
+            "implement": "passed",
+            "intake": "passed",
+            "merge": "passed",
+            "plan": "passed",
+            "pr": "passed",
+            "route": "passed",
+            "smoke": "passed",
+            "verify": "passed"
+          },
+          "source": "phase observation"
+        },
+        "unchanged_laws": {
+          "expected": "018b277fdfb46e96743c4bb3b03a7b85e335f38450dfb8c9140289b85f37d28e",
+          "nodeid": "tests_bend/test_factory_end_to_end.py::test_actual_release_round_waits_for_the_review_and_deploys_the_ci_bytes",
+          "observed": "018b277fdfb46e96743c4bb3b03a7b85e335f38450dfb8c9140289b85f37d28e",
+          "source": "phase observation"
+        },
+        "undeclared_dependency": {
+          "asserts": "invalid-or-incomplete",
+          "expected": "passed",
+          "nodeid": "tests_bend/test_verifier_integration.py::test_real_kernel[undeclared-import-invalid-or-incomplete]",
+          "observed": "passed",
+          "source": "JUnit assertions"
+        },
+        "unfinished_proof": {
+          "asserts": "invalid-or-incomplete",
+          "expected": "passed",
+          "nodeid": "tests_bend/test_verifier_integration.py::test_real_kernel[hole-invalid-or-incomplete]",
+          "observed": "passed",
+          "source": "JUnit assertions"
+        },
+        "unrelated_repository_test": {
+          "asserts": "a non-manifest regression blocks an otherwise accepted artifact",
+          "expected": "passed",
+          "nodeid": "tests_bend/test_application_gates.py::test_nonmanifest_repository_regression_blocks_a_real_accepted_artifact",
+          "observed": "passed",
+          "source": "JUnit assertions"
+        },
+        "unsafe": {
+          "asserts": "invalid-or-incomplete",
+          "expected": "passed",
+          "nodeid": "tests_bend/test_verifier_integration.py::test_real_kernel[unsafe-invalid-or-incomplete]",
+          "observed": "passed",
+          "source": "JUnit assertions"
+        },
+        "valid_proof": {
+          "asserts": "kernel-accepted",
+          "expected": "passed",
+          "nodeid": "tests_bend/test_verifier_integration.py::test_real_kernel[valid-kernel-accepted]",
+          "observed": "passed",
+          "source": "JUnit assertions"
+        },
+        "wrapper_regression": {
+          "expected": [
+            "kernel-accepted",
+            "failed",
+            1,
+            1
+          ],
+          "nodeid": "tests_bend/test_authoring_loop.py::test_real_kernel_repair_and_application_gate_across_runner_cli_and_ci",
+          "observed": [
+            "kernel-accepted",
+            "failed",
+            1,
+            1
+          ],
+          "source": "phase observation"
+        },
+        "wrong_approval": {
+          "expected": "failed",
+          "nodeid": "tests_bend/test_factory_end_to_end.py::test_actual_release_round_waits_for_the_review_and_deploys_the_ci_bytes",
+          "observed": "failed",
+          "source": "phase observation"
+        },
+        "wrong_implementation": {
+          "asserts": "invalid-or-incomplete",
+          "expected": "passed",
+          "nodeid": "tests_bend/test_verifier_integration.py::test_real_kernel[wrong-implementation-invalid-or-incomplete]",
+          "observed": "passed",
+          "source": "JUnit assertions"
+        },
+        "wrong_subject": {
+          "asserts": "invalid-or-incomplete",
+          "expected": "passed",
+          "nodeid": "tests_bend/test_verifier_integration.py::test_real_kernel[model-not-subject-invalid-or-incomplete]",
+          "observed": "passed",
+          "source": "JUnit assertions"
+        }
+      },
+      "deployed_release": "85b4e70b87880e061b550a750fb3698b99571a4372a090399e297f252d2e1edc",
+      "elf_sha256": "592341c14f121f417ce97f34380f078fd99355b5523b2dca4d750d1b52071300",
+      "live_model_cost_usd": null,
+      "pytest": {
+        "errors": 0,
+        "failures": 0,
+        "passed": 37,
+        "skipped": 0,
+        "tests": 37
+      },
+      "receipt_head": "bf086f8db9031976d3be24fce14229a986c3580f",
+      "repair_attempts": 1,
+      "scope": "Local acceptance only: real pinned Docker verifier/runtime and Git; scripted author, reviewer and GitHub.",
+      "snapshot_sha256": "4b4f917d95c0981330f124205936b2b7fbe28eabece0b0dee2d0ecc974acc3d9",
+      "source_gate": "bb8a246f508046cd42e33788d49bede8389f7b4750e24d590dc6b6c22b245ade",
+      "source_revision": "254bd05261799dd27d752daa4eb831b404cd61c3",
+      "squash_commit": "b2ab119f17cc85ce16567304d4c6699acbc0eb52",
+      "stages": {
+        "approve": "passed",
+        "ci": "passed",
+        "decide": "passed",
+        "deploy": "passed",
+        "implement": "passed",
+        "intake": "passed",
+        "merge": "passed",
+        "plan": "passed",
+        "pr": "passed",
+        "route": "passed",
+        "smoke": "passed",
+        "verify": "passed"
+      }
+    },
+    "measurement": {
+      "campaign_manifest_sha256": "3685c7b2ca038597d1043e299ae2e62a177c746727c4b45eae9a69cae8290e4d",
+      "finished_utc": "2026-12-08T06:34:07.700513+00:00",
+      "host": "Windows/AMD64",
+      "live_model_cost_usd": null,
+      "live_status": "not-run",
+      "local_status": "passed",
+      "phase_sha256": {
+        "lifecycle": "20c03a76fffcf27a678c098df2971bca47b9da10aaffa9a7276e0279d282eed7",
+        "native": "64e65dcc45fb41617db8972d4331eb91de2de3023fe7e24af506d3b06db8ad33",
+        "python": "23c34034dad02a4876dc9ba3a02315891a910e0ecc5a0d6afcea253b0e2519ce",
+        "regressions": "ca53be96cf57a79b84ceb6599fa4ed17185db992e8f8e737db85cc3a62b285a5"
+      },
+      "python": "3.12.13",
+      "run_id": "3f3791106f024d388ffc254a30664afe",
+      "source": {
+        "factory_commit": "a92eb7659b78e4b90e638c0feb09438fc8a5fcaa",
+        "git_tree": "7f15998fa45f88ad92ca4be2f5984da287f06dbc",
+        "inputs_sha256": "742e6eb6502e4f61570bf750ac3157ab2885f06cea3ae85d8a4cf4d55af2e38d",
+        "protocol_commit": "e976158a0f99f4d5e6588ca51b8dfc6a7c3c5d0b",
+        "protocol_sha256": "f95b849d04970c4ce534f90b7980b500359345f66a663b37652b8f3cc11ff543",
+        "tracked_files": 334
+      },
+      "started_utc": "2026-12-08T06:16:44.628465+00:00"
+    },
+    "pins": {
+      "bend_image": "sha256:b7b61702f045c81e8b9bea8614fd737c7371e9eb95d20e939c1abbb7878bb738",
+      "incumbent_factory_source": {
+        "base_commit": "e976158a0f99f4d5e6588ca51b8dfc6a7c3c5d0b",
+        "files": {
+          "src/ontofactory/__init__.py": "6bfe0e2d0d01fb6b1f6140fa45d37c25f965cbe1e9a8a12dd441202a593da466",
+          "src/ontofactory/pdd/__init__.py": "fd4c92fd97e188c21419d35c7424cb58459baef08b23c50763b724faee360df8",
+          "src/ontofactory/pdd/intent.py": "66fd5f5d99a99516cd432f3c6f865ee576e1312b1d6f023d092b855274a25c99",
+          "src/ontofactory/pdd/landscape.py": "f91a569712352a061a7dd16034896fc3a2275bd05ed0a836a4b8ba14e14353bc",
+          "src/ontofactory/pdd/mutate.py": "5d10e0a4625561a1850e0f749f939f8e48fb1023e642d8b14d34e902d30f78f1",
+          "src/ontofactory/pdd/receipt.py": "432585104cd725fda35186b49e36b5c274af1116ec47e5d0296d2fc3aefd9496",
+          "src/ontofactory/pdd/spec.py": "2111f247a35ef97e95b9a80119a6a83a11533c640bb7d266f775085b6925bac9",
+          "src/ontofactory/pdd/verify.py": "696a8e28525156dbc8999b365d7e114a0c82eb5515b306b1a9b826c8d90aa36b"
+        },
+        "sha256": "3dfe02fc80f7bd93f075ff19abb74869306f0cbf722cf94f969a229ecce743e6"
+      },
+      "incumbent_fixture_sha256": "a2377a0bcf6449820411a372e51726dc63ba3a20748172ca65c498dcd22e9bce",
+      "python_image": "sha256:b04758b8a2b35a5b293844628385120c34f0c936858880e439e785c9c950ea22"
+    },
+    "python_measurement_boundaries": {
+      "cell_wall_s": "Host elapsed seconds for the docker run capture, including CLI, container, launcher, startup, verification, reporting and teardown. Excludes image inspection and staging. Not pure Docker time.",
+      "cpu_s": "Linux process_time delta (user + system seconds) bracketing the same verify() call, not container CPU.",
+      "first_repeat": "Same snapshot and arguments, fresh offline container and Python process each time. No claim of a cold host, image or filesystem cache.",
+      "inputs_checked": "Verifier input rows, not function calls. Exhaustive checks determinism by calling twice. Refuted clauses stop early; other open clauses can continue.",
+      "peak_rss_kib": "Linux getrusage(RUSAGE_SELF).ru_maxrss after verify() or refusal, before reporting. Process lifetime high-water KiB, including launcher, interpreter, imports and spec; not a delta.",
+      "scope": "Finite Python domains only. Natural sampling uses draws with replacement, not a proof over Nat. Bend and Python are separate subjects.",
+      "source_size": "Exact file bytes and physical lines (including blank lines); contract files only for the authoring proxy. No observed human authoring time. No application compilation measured.",
+      "startup_wall_s": "Linux monotonic seconds from immediately before exec of the fresh measurement interpreter through imports and contract loading to immediately before verify(). Excludes Docker startup.",
+      "wall_s": "Linux monotonic elapsed seconds around verify(), including target resolution, input generation, checking or cap refusal. Excludes startup, contract loading and reporting."
+    },
+    "regressions": {
+      "core": {
+        "erpnext": "v16.61.0 image fixture",
+        "image": "sha256:b04758b8a2b35a5b293844628385120c34f0c936858880e439e785c9c950ea22",
+        "junit": "core.xml",
+        "passed": 1772,
+        "skipped": [
+          "test_agent_code_isolation.test_a_configured_program_comes_from_path_and_never_from_the_current_folder",
+          "test_bend_state.test_windows_rejects_directory_or_ancestor_writable_by_other_accounts",
+          "test_engine_claude.test_a_child_that_never_reads_its_stdin_is_still_killed_at_the_limit"
+        ],
+        "tests": 1775,
+        "wall_s": 203.43700000015087
+      },
+      "extras": {
+        "junit": "extras.xml",
+        "passed": 7,
+        "skipped": [],
+        "tests": 7,
+        "versions": {
+          "owlrl": "7.6.2",
+          "pyshacl": "0.40.2",
+          "rdflib": "7.6.0",
+          "semantica": "0.7.0"
+        },
+        "wall_s": 12.983999999938533
+      },
+      "windows": {
+        "junit": "windows.xml",
+        "passed": 3,
+        "probe": {
+          "arguments_preserved": true,
+          "child_exit": 23,
+          "cwd_preserved": true,
+          "visible_console_observed": false
+        },
+        "skipped": [],
+        "status": "passed",
+        "tests": 3
+      }
+    },
+    "schema": "ontofactory.campaign-summary/v1",
+    "workloads": {
+      "access": {
+        "bend": {
+          "approval_sha256": "61318d3cb589a9ad6065840e4ab97c5011e6c78ad7dcc9c428970c01b1531258",
+          "approved_law_source": {
+            "bytes": 200,
+            "lines": 7,
+            "path": "tests/fixtures/bend/native/access/specs/ACCESS/LAWS.bend",
+            "sha256": "db2279554768d5355bb20572409ab1a8e20abf3dc57b46c181b41218f38e5c8c"
+          },
+          "first": {
+            "kernel_sha256": "f7c41fdd70193524461bd3292db7d295bf8111fec4e49c2bbf6c86b46e3fc33b",
+            "laws": [
+              "both_required"
+            ],
+            "outcome": "kernel-accepted",
+            "snapshot_sha256": "58763a3c83d59890481de969eceac1295716942dca88192bb9aab6d7a393772c",
+            "wall_s": 5.590923900017515
+          },
+          "mutant": {
+            "laws": [],
+            "outcome": "invalid-or-incomplete",
+            "snapshot_sha256": "fbbb107ae71807e334ca7e5792664c3fcf6b2b1b4125b86e6d7befe9c9592718",
+            "wall_s": 4.952320700045675
+          },
+          "profile": {
+            "cpu_s": 0.76116,
+            "peak_rss_kib": 76252,
+            "scope": "Separate Linux bend --verdict process and waited descendants (including BendTT); user + system CPU seconds and largest single-process peak RSS in KiB, not summed RSS. Excludes inspection, Git, Docker startup, profiler and build; not gate acceptance or a limit."
+          },
+          "proof_bytes": 161,
+          "proof_lines": 7,
+          "repeat": {
+            "kernel_sha256": "f7c41fdd70193524461bd3292db7d295bf8111fec4e49c2bbf6c86b46e3fc33b",
+            "laws": [
+              "both_required"
+            ],
+            "outcome": "kernel-accepted",
+            "snapshot_sha256": "58763a3c83d59890481de969eceac1295716942dca88192bb9aab6d7a393772c",
+            "wall_s": 4.542635700199753
+          }
+        },
+        "python": {
+          "first": {
+            "cell_wall_s": 3.922000000020489,
+            "clauses": [
+              {
+                "clause": "both_required",
+                "counterexample": null,
+                "detail": "",
+                "inputs_checked": 4,
+                "method": "exhaustive",
+                "requirement": "R1",
+                "status": "proved",
+                "target_raised": false,
+                "text": "Only the (enabled, granted) pair (True, True) allows access."
+              }
+            ],
+            "counterexample": null,
+            "cpu_s": 0.0061464,
+            "detail": "",
+            "domain": "enabled in 2 values, granted in 2 values",
+            "domain_size": 4,
+            "examples": null,
+            "inputs_checked": 4,
+            "inputs_skipped": 0,
+            "max_exhaustive": 2000000,
+            "method": "exhaustive",
+            "peak_rss_kib": 21808,
+            "python_version": "3.13.11",
+            "seed": null,
+            "startup_wall_s": 1.828890822,
+            "status": "proved",
+            "target": "policy:allow_access",
+            "wall_s": 0.06385993
+          },
+          "fixture": {
+            "contract": {
+              "bytes": 386,
+              "lines": 9,
+              "path": "tests/fixtures/bend/incumbent/access/contracts.py",
+              "sha256": "a848d3c231a6532d2c603f01b636c0eb78b0696671c1a23960e247bd614557a8"
+            },
+            "mutant": {
+              "bytes": 86,
+              "lines": 2,
+              "path": "tests/fixtures/bend/incumbent/access/mutant/policy.py",
+              "sha256": "492c775f32350cbf2f4ef9a3f572ef2f1b5c6ec67238056da4c81446d5c116d4"
+            },
+            "valid": {
+              "bytes": 87,
+              "lines": 2,
+              "path": "tests/fixtures/bend/incumbent/access/policy.py",
+              "sha256": "e58cc8779f03eef38e422b8e2382c8f8494937f4dd77210395c2a88150c59eb1"
+            }
+          },
+          "mutant": {
+            "cell_wall_s": 1.7660000000614673,
+            "clauses": [
+              {
+                "clause": "both_required",
+                "counterexample": {
+                  "enabled": false,
+                  "granted": true
+                },
+                "detail": "",
+                "inputs_checked": 2,
+                "method": "exhaustive",
+                "requirement": "R1",
+                "status": "refuted",
+                "target_raised": false,
+                "text": "Only the (enabled, granted) pair (True, True) allows access."
+              }
+            ],
+            "counterexample": {
+              "enabled": false,
+              "granted": true
+            },
+            "cpu_s": 0.0106896,
+            "detail": "",
+            "domain": "enabled in 2 values, granted in 2 values",
+            "domain_size": 4,
+            "examples": null,
+            "inputs_checked": 2,
+            "inputs_skipped": 0,
+            "max_exhaustive": 2000000,
+            "method": "exhaustive",
+            "peak_rss_kib": 21908,
+            "python_version": "3.13.11",
+            "seed": null,
+            "startup_wall_s": 0.651805056,
+            "status": "refuted",
+            "target": "policy:allow_access",
+            "wall_s": 0.119206407
+          },
+          "repeat": {
+            "cell_wall_s": 1.5159999998286366,
+            "clauses": [
+              {
+                "clause": "both_required",
+                "counterexample": null,
+                "detail": "",
+                "inputs_checked": 4,
+                "method": "exhaustive",
+                "requirement": "R1",
+                "status": "proved",
+                "target_raised": false,
+                "text": "Only the (enabled, granted) pair (True, True) allows access."
+              }
+            ],
+            "counterexample": null,
+            "cpu_s": 0.0058413,
+            "detail": "",
+            "domain": "enabled in 2 values, granted in 2 values",
+            "domain_size": 4,
+            "examples": null,
+            "inputs_checked": 4,
+            "inputs_skipped": 0,
+            "max_exhaustive": 2000000,
+            "method": "exhaustive",
+            "peak_rss_kib": 21836,
+            "python_version": "3.13.11",
+            "seed": null,
+            "startup_wall_s": 0.53037523,
+            "status": "proved",
+            "target": "policy:allow_access",
+            "wall_s": 0.063294069
+          }
+        }
+      },
+      "discount": {
+        "bend": {
+          "approval_sha256": "eae8cd76210fe8e6c8fd48d9e7a2e3bb29fa76ad07f746db84d4d3351e75eaed",
+          "approved_law_source": {
+            "bytes": 293,
+            "lines": 10,
+            "path": "examples/bend_discount/specs/SALE/LAWS.bend",
+            "sha256": "018b277fdfb46e96743c4bb3b03a7b85e335f38450dfb8c9140289b85f37d28e"
+          },
+          "builds": [
+            {
+              "binary_sha256": "592341c14f121f417ce97f34380f078fd99355b5523b2dca4d750d1b52071300",
+              "wall_s": 4.529847600031644
+            },
+            {
+              "binary_sha256": "592341c14f121f417ce97f34380f078fd99355b5523b2dca4d750d1b52071300",
+              "wall_s": 4.2863157000392675
+            }
+          ],
+          "first": {
+            "kernel_sha256": "a32bfcdba9adc235501602db3b06b82b5ca8a42012897ea74b4989b884d3a3fa",
+            "laws": [
+              "approved_allowed",
+              "unapproved_limit"
+            ],
+            "outcome": "kernel-accepted",
+            "snapshot_sha256": "4b4f917d95c0981330f124205936b2b7fbe28eabece0b0dee2d0ecc974acc3d9",
+            "wall_s": 5.977798799984157
+          },
+          "mutant": {
+            "laws": [],
+            "outcome": "invalid-or-incomplete",
+            "snapshot_sha256": "b7330e8e2a4cb1b7cfe83119cc088c0d2a652b14df1f0e5d076d1df7f52a0354",
+            "wall_s": 5.306234800023958
+          },
+          "profile": {
+            "cpu_s": 0.744786,
+            "peak_rss_kib": 77952,
+            "scope": "Separate Linux bend --verdict process and waited descendants (including BendTT); user + system CPU seconds and largest single-process peak RSS in KiB, not summed RSS. Excludes inspection, Git, Docker startup, profiler and build; not gate acceptance or a limit."
+          },
+          "proof_bytes": 352,
+          "proof_lines": 14,
+          "repeat": {
+            "kernel_sha256": "a32bfcdba9adc235501602db3b06b82b5ca8a42012897ea74b4989b884d3a3fa",
+            "laws": [
+              "approved_allowed",
+              "unapproved_limit"
+            ],
+            "outcome": "kernel-accepted",
+            "snapshot_sha256": "4b4f917d95c0981330f124205936b2b7fbe28eabece0b0dee2d0ecc974acc3d9",
+            "wall_s": 6.574768400052562
+          }
+        },
+        "python": {
+          "first": {
+            "cell_wall_s": 1.8589999999385327,
+            "clauses": [
+              {
+                "clause": "unapproved_limit",
+                "counterexample": null,
+                "detail": "",
+                "inputs_checked": 20002,
+                "method": "exhaustive",
+                "requirement": "R1",
+                "status": "proved",
+                "target_raised": false,
+                "text": "Without approval, allow at most 1,000 basis points."
+              },
+              {
+                "clause": "approved_allowed",
+                "counterexample": null,
+                "detail": "",
+                "inputs_checked": 20002,
+                "method": "exhaustive",
+                "requirement": "R2",
+                "status": "proved",
+                "target_raised": false,
+                "text": "Manager approval always allows the request."
+              }
+            ],
+            "counterexample": null,
+            "cpu_s": 0.0884767,
+            "detail": "",
+            "domain": "basis_points in range(0, 10001), manager_approved in 2 values",
+            "domain_size": 20002,
+            "examples": null,
+            "inputs_checked": 20002,
+            "inputs_skipped": 0,
+            "max_exhaustive": 2000000,
+            "method": "exhaustive",
+            "peak_rss_kib": 21868,
+            "python_version": "3.13.11",
+            "seed": null,
+            "startup_wall_s": 0.585354812,
+            "status": "proved",
+            "target": "policy:permit",
+            "wall_s": 0.141232849
+          },
+          "fixture": {
+            "contract": {
+              "bytes": 618,
+              "lines": 14,
+              "path": "tests/fixtures/bend/incumbent/discount/contracts.py",
+              "sha256": "96c0078e8ab5165399ded17a9e3e4c8b3fff2f68df2a49012528fb8c492a0b80"
+            },
+            "mutant": {
+              "bytes": 114,
+              "lines": 2,
+              "path": "tests/fixtures/bend/incumbent/discount/mutant/policy.py",
+              "sha256": "61ab31637b8292c47b4929550e32e73f543e25251a156f45441213665739d5b4"
+            },
+            "valid": {
+              "bytes": 115,
+              "lines": 2,
+              "path": "tests/fixtures/bend/incumbent/discount/policy.py",
+              "sha256": "e437dd831ef9aaae4932991d722c6e6cf81abc6e4b5259a75a109c51ecce9671"
+            }
+          },
+          "mutant": {
+            "cell_wall_s": 2.281999999890104,
+            "clauses": [
+              {
+                "clause": "unapproved_limit",
+                "counterexample": {
+                  "basis_points": 1000,
+                  "manager_approved": false
+                },
+                "detail": "",
+                "inputs_checked": 2001,
+                "method": "exhaustive",
+                "requirement": "R1",
+                "status": "refuted",
+                "target_raised": false,
+                "text": "Without approval, allow at most 1,000 basis points."
+              },
+              {
+                "clause": "approved_allowed",
+                "counterexample": null,
+                "detail": "",
+                "inputs_checked": 20002,
+                "method": "exhaustive",
+                "requirement": "R2",
+                "status": "proved",
+                "target_raised": false,
+                "text": "Manager approval always allows the request."
+              }
+            ],
+            "counterexample": {
+              "basis_points": 1000,
+              "manager_approved": false
+            },
+            "cpu_s": 0.0770994,
+            "detail": "",
+            "domain": "basis_points in range(0, 10001), manager_approved in 2 values",
+            "domain_size": 20002,
+            "examples": null,
+            "inputs_checked": 20002,
+            "inputs_skipped": 0,
+            "max_exhaustive": 2000000,
+            "method": "exhaustive",
+            "peak_rss_kib": 21388,
+            "python_version": "3.13.11",
+            "seed": null,
+            "startup_wall_s": 0.889217216,
+            "status": "refuted",
+            "target": "policy:permit",
+            "wall_s": 0.142509718
+          },
+          "repeat": {
+            "cell_wall_s": 1.8900000001303852,
+            "clauses": [
+              {
+                "clause": "unapproved_limit",
+                "counterexample": null,
+                "detail": "",
+                "inputs_checked": 20002,
+                "method": "exhaustive",
+                "requirement": "R1",
+                "status": "proved",
+                "target_raised": false,
+                "text": "Without approval, allow at most 1,000 basis points."
+              },
+              {
+                "clause": "approved_allowed",
+                "counterexample": null,
+                "detail": "",
+                "inputs_checked": 20002,
+                "method": "exhaustive",
+                "requirement": "R2",
+                "status": "proved",
+                "target_raised": false,
+                "text": "Manager approval always allows the request."
+              }
+            ],
+            "counterexample": null,
+            "cpu_s": 0.1743512,
+            "detail": "",
+            "domain": "basis_points in range(0, 10001), manager_approved in 2 values",
+            "domain_size": 20002,
+            "examples": null,
+            "inputs_checked": 20002,
+            "inputs_skipped": 0,
+            "max_exhaustive": 2000000,
+            "method": "exhaustive",
+            "peak_rss_kib": 21824,
+            "python_version": "3.13.11",
+            "seed": null,
+            "startup_wall_s": 0.658393187,
+            "status": "proved",
+            "target": "policy:permit",
+            "wall_s": 0.253346044
+          }
+        }
+      },
+      "natural": {
+        "bend": {
+          "approval_sha256": "491c9744ae62682894304d2afc42e83853c64d28aedb402a84b545f1599b3f91",
+          "approved_law_source": {
+            "bytes": 121,
+            "lines": 6,
+            "path": "tests/fixtures/bend/native/natural/specs/NAT/LAWS.bend",
+            "sha256": "afd20913a603d33c3829c001d0fc42aa84f581eef301e3a11aeda67c97c1c753"
+          },
+          "first": {
+            "kernel_sha256": "320e3f57f068552ff4a95ed7d039ab61cf7a3565bfedca287799f2546fd784aa",
+            "laws": [
+              "right_zero"
+            ],
+            "outcome": "kernel-accepted",
+            "snapshot_sha256": "78e64f318b212de2f676d866b071d4642e6a343767a34f62f021d9643487047e",
+            "wall_s": 5.96917809988372
+          },
+          "mutant": {
+            "laws": [],
+            "outcome": "invalid-or-incomplete",
+            "snapshot_sha256": "dd76bb5844a9e91111d145a2b29c534b39869b72c80c7abb1793b02e3f534af0",
+            "wall_s": 4.93287429981865
+          },
+          "profile": {
+            "cpu_s": 0.884613,
+            "peak_rss_kib": 77708,
+            "scope": "Separate Linux bend --verdict process and waited descendants (including BendTT); user + system CPU seconds and largest single-process peak RSS in KiB, not summed RSS. Excludes inspection, Git, Docker startup, profiler and build; not gate acceptance or a limit."
+          },
+          "proof_bytes": 250,
+          "proof_lines": 11,
+          "repeat": {
+            "kernel_sha256": "320e3f57f068552ff4a95ed7d039ab61cf7a3565bfedca287799f2546fd784aa",
+            "laws": [
+              "right_zero"
+            ],
+            "outcome": "kernel-accepted",
+            "snapshot_sha256": "78e64f318b212de2f676d866b071d4642e6a343767a34f62f021d9643487047e",
+            "wall_s": 5.225648500025272
+          }
+        },
+        "python": {
+          "exhaustive_refusal": {
+            "cell_wall_s": 2.25,
+            "clauses": [],
+            "counterexample": null,
+            "cpu_s": 3.55e-05,
+            "detail": "exhaustive needs declared finite domains of <= 2000000 inputs, got 2000001 inputs",
+            "domain": "n in range(0, 2000001)",
+            "domain_size": 2000001,
+            "examples": null,
+            "inputs_checked": 0,
+            "inputs_skipped": 0,
+            "max_exhaustive": 2000000,
+            "method": "exhaustive",
+            "peak_rss_kib": 21004,
+            "python_version": "3.13.11",
+            "seed": null,
+            "startup_wall_s": 0.992885938,
+            "status": "refused",
+            "target": "policy:add_zero",
+            "wall_s": 2.9003e-05
+          },
+          "first": {
+            "cell_wall_s": 1.5310000001918525,
+            "clauses": [
+              {
+                "clause": "right_zero",
+                "counterexample": null,
+                "detail": "",
+                "inputs_checked": 2000,
+                "method": "sampled",
+                "requirement": "R1",
+                "status": "checked",
+                "target_raised": false,
+                "text": "Adding zero on the right returns the input."
+              }
+            ],
+            "counterexample": null,
+            "cpu_s": 0.0151156,
+            "detail": "",
+            "domain": "n in range(0, 2000001)",
+            "domain_size": 2000001,
+            "examples": 2000,
+            "inputs_checked": 2000,
+            "inputs_skipped": 0,
+            "max_exhaustive": 2000000,
+            "method": "sampled",
+            "peak_rss_kib": 21572,
+            "python_version": "3.13.11",
+            "seed": 0,
+            "startup_wall_s": 0.544866465,
+            "status": "checked",
+            "target": "policy:add_zero",
+            "wall_s": 0.070062439
+          },
+          "fixture": {
+            "contract": {
+              "bytes": 275,
+              "lines": 9,
+              "path": "tests/fixtures/bend/incumbent/natural/contracts.py",
+              "sha256": "b74b4f58b10398ac40ed4f28276ae9b4a1365242a9ffaf23342595056f2efa72"
+            },
+            "mutant": {
+              "bytes": 46,
+              "lines": 2,
+              "path": "tests/fixtures/bend/incumbent/natural/mutant/policy.py",
+              "sha256": "7227fca3800cb64cce0b896fc06abdf369f4bb178fc82f3f7e37b203540aecbc"
+            },
+            "valid": {
+              "bytes": 46,
+              "lines": 2,
+              "path": "tests/fixtures/bend/incumbent/natural/policy.py",
+              "sha256": "8eb1eb1ce0fa70f593f1d9f8af4e7f67105a8c6058c9134f2c1310edbca4f6d0"
+            }
+          },
+          "mutant": {
+            "cell_wall_s": 1.8909999998286366,
+            "clauses": [
+              {
+                "clause": "right_zero",
+                "counterexample": {
+                  "n": 1770880
+                },
+                "detail": "",
+                "inputs_checked": 1,
+                "method": "sampled",
+                "requirement": "R1",
+                "status": "refuted",
+                "target_raised": false,
+                "text": "Adding zero on the right returns the input."
+              }
+            ],
+            "counterexample": {
+              "n": 1770880
+            },
+            "cpu_s": 0.0104433,
+            "detail": "",
+            "domain": "n in range(0, 2000001)",
+            "domain_size": 2000001,
+            "examples": 2000,
+            "inputs_checked": 1,
+            "inputs_skipped": 0,
+            "max_exhaustive": 2000000,
+            "method": "sampled",
+            "peak_rss_kib": 21280,
+            "python_version": "3.13.11",
+            "seed": 0,
+            "startup_wall_s": 0.548415169,
+            "status": "refuted",
+            "target": "policy:add_zero",
+            "wall_s": 0.075622169
+          },
+          "repeat": {
+            "cell_wall_s": 1.702999999979511,
+            "clauses": [
+              {
+                "clause": "right_zero",
+                "counterexample": null,
+                "detail": "",
+                "inputs_checked": 2000,
+                "method": "sampled",
+                "requirement": "R1",
+                "status": "checked",
+                "target_raised": false,
+                "text": "Adding zero on the right returns the input."
+              }
+            ],
+            "counterexample": null,
+            "cpu_s": 0.0194933,
+            "detail": "",
+            "domain": "n in range(0, 2000001)",
+            "domain_size": 2000001,
+            "examples": 2000,
+            "inputs_checked": 2000,
+            "inputs_skipped": 0,
+            "max_exhaustive": 2000000,
+            "method": "sampled",
+            "peak_rss_kib": 21988,
+            "python_version": "3.13.11",
+            "seed": 0,
+            "startup_wall_s": 0.4727977,
+            "status": "checked",
+            "target": "policy:add_zero",
+            "wall_s": 0.095330016
+          }
+        }
+      }
+    }
+  },
+  "repeatability": {
+    "different_factory_commits": "Second run adds per-cell diagnostic retention; the workload inputs, bounds and expected results did not change.",
+    "different_run_ids": true,
+    "same_discount_binary_across_four_builds_and_two_local_deliveries": true,
+    "same_fixture_and_image_pins": true,
+    "same_mutant_outcomes_and_python_counterexamples": true,
+    "same_positive_kernel_records": true
+  },
+  "schema": "ontofactory.pilot-comparison/v1",
+  "scope": "Comparative local observations only, not a proof or a release authorization."
+}

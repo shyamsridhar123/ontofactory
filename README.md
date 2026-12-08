@@ -137,7 +137,7 @@ Command | What it does
 
 ## Status
 
-ontofactory is experimental. [larkspur-erp](https://github.com/shyamsridhar123/larkspur-erp) is its Python test bed, an ERPNext sandbox for a fictitious firm with simulated approvals. Its history does not establish Bend acceptance. The [evaluation protocol](docs/evaluations/bend-campaign-protocol.md) defines the Python/Bend comparison; see the [evaluation directory](docs/evaluations/) for recorded evidence. A comparative advantage and live end-to-end acceptance have not been established.
+ontofactory is experimental. In [two local acceptance runs](docs/evaluations/2026-12-08-bend-pdd-local-acceptance.md), Bend proved a rule over every natural number while the existing Python verifier sampled a bounded range. For a rule with just four Boolean inputs, Python already checked every case. The recommendation is a limited pilot for components actually written in Bend, not a rewrite or a blanket replacement. The [comparison protocol](docs/evaluations/bend-campaign-protocol.md) was fixed before measuring. Live model, human review and sandbox acceptance are still outstanding; the separate [Larkspur Python test bed](https://github.com/shyamsridhar123/larkspur-erp) does not establish them.
 
 ## Docs
 
