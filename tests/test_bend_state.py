@@ -1,4 +1,5 @@
 """Host state tests. All operator actions target disposable, local fixture stores."""
+import ast
 import hashlib
 import json
 import os
@@ -83,7 +84,12 @@ def test_only_operator_can_start_an_epoch_for_current_pins(paths, file):
     repo, store = paths
     spec = repo / "specs" / ITEM
     pins = state.contract_pins(repo, ITEM)
-    assert pins == (load_manifest(repo, "specs", ITEM).approval_digest(repo), spec_dir_hash(spec))
+    manifest = load_manifest(repo, "specs", ITEM)
+    boundaries = {name: hashlib.sha256((repo / name).read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+                  for name in manifest.boundary_files}
+    frozen = hashlib.sha256(json.dumps(["bend-freeze/v2", spec_dir_hash(spec), boundaries],
+                                      sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    assert pins == (manifest.approval_digest(repo), frozen)
     (spec / "approved.sha256").write_text(pins[1])
     with state.item_lease(repo, ITEM, state_dir=store) as lease:
         assert lease.approval(*pins) is None  # candidate-written legacy approval never authorizes
@@ -519,6 +525,35 @@ def test_refreezing_an_edited_boundary_file_does_not_reuse_the_host_review(paths
         grant(repo, store)
     review(repo, store)
     assert grant(repo, store).native_sha256 == native
+
+
+def test_boundary_literal_whitespace_cannot_reuse_review_or_approval(paths):
+    repo, store = paths
+    boundary = repo / load_manifest(repo, "specs", ITEM).boundary_files[0]
+    original = (b'def test_payload_pin():\n    request = """1001 \n"""\n'
+                b'    assert request != "1001 \\n"\n')
+    edited = original.replace(b"1001 \n", b"1001\n")
+    before, after = (ast.parse(source).body[0] for source in (original, edited))
+    expected = before.body[1].test.comparators[0].value
+    assert before.body[0].value.value == expected
+    assert after.body[0].value.value != expected
+    assert check_digest(original) == check_digest(edited)  # Legacy normalization loses this semantic change.
+    prefix = boundary.read_bytes() + b"\n"
+    boundary.write_bytes(prefix + original)
+    freeze_checks(repo)
+    pins, reviewed = state.contract_pins(repo, ITEM), state.review_pins(repo, ITEM)
+    approval = approve(repo, store)
+    boundary.write_bytes(prefix + edited)
+
+    changed = state.contract_pins(repo, ITEM)
+    assert changed != pins and state.review_pins(repo, ITEM) != reviewed
+    with state.item_lease(repo, ITEM, state_dir=store) as lease:
+        assert lease.approval(*changed) is None
+        with pytest.raises(ValueError, match="stale Bend contract pins"):
+            begin(lease, approval, verdict(repo))
+    with pytest.raises(ValueError, match="stale"):
+        grant(repo, store, native_sha256=pins[0], spec_sha256=pins[1])
+    assert approve(repo, store).epoch != approval.epoch
 
 
 def test_development_schema_migration_never_invents_a_review_or_free_attempt(paths):

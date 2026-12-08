@@ -299,7 +299,7 @@ def _directory(path, *, create=False, private=False):
 
 
 def contract_pins(repo, item, specs_dir="specs") -> tuple[str, str]:
-    """Native byte-exact digest plus the existing full freeze, including cards/checks.
+    """Native law digest plus the full freeze, including semantic boundary-test bytes.
 
     Verify exact check coverage and actual file digests before hashing. Refuse
     links even in extra spec files before letting the legacy directory hasher read.
@@ -313,6 +313,7 @@ def review_pins(repo, item, specs_dir="specs") -> tuple[str, str]:
     frozen spec paths to normalized content digests. Only the root cards' Answer
     and Approved by fields are cleared using the lifecycle parser; questions,
     options, context, requirements, order, and even fenced excerpts stay bound.
+    Boundary-test bytes are also bound, normalizing only CRLF to LF.
     """
     repo = _directory(repo)
     return _pins(repo, load_manifest(repo, specs_dir, item), review=True)
@@ -322,15 +323,19 @@ def _pins(repo, manifest, *, review=False):
     spec = repo / manifest.spec
     cards = _checked_path(repo, f"{manifest.spec}/decision-cards.md")
     freeze = _checked_path(repo, f"{manifest.spec}/checks.json", must_exist=bool(manifest.boundary_files))
+    boundaries = {}
     if freeze.exists():
         data = json.loads(freeze.read_text(encoding="utf-8-sig"), object_pairs_hook=_unique_pairs)
         if not (isinstance(data, dict) and set(data) == {"checks"} and isinstance(data["checks"], dict)
                 and set(data["checks"]) == set(manifest.boundary_files)):
             raise ValueError("checks.json must freeze exactly the manifest boundary files")
         for name, frozen in data["checks"].items():
-            actual = check_digest(_checked_path(repo, name).read_bytes())
+            raw = _checked_path(repo, name).read_bytes()
+            actual = check_digest(raw)
             if actual == check_digest(b"") or _digest(frozen) != actual:
                 raise ValueError("missing, empty or changed frozen Bend boundary check")
+            # CRLF is equivalent Python source; trailing spaces inside literals are not.
+            boundaries[name] = hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest()
 
     reviewed = {}
 
@@ -356,6 +361,9 @@ def _pins(repo, manifest, *, review=False):
     walk(spec)
     digest = (hashlib.sha256(json.dumps(reviewed, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
               if review else spec_dir_hash(spec))
+    if boundaries:
+        digest = hashlib.sha256(json.dumps(["bend-freeze/v2", digest, boundaries], sort_keys=True,
+                                          separators=(",", ":")).encode()).hexdigest()
     return manifest.approval_digest(repo), digest
 
 
