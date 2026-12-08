@@ -1,8 +1,10 @@
 """Measure the preregistered Python fixtures with the actual incumbent verifier. No image acquisition."""
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
+import math
 import os
 import sys
 import tempfile
@@ -15,6 +17,7 @@ sys.path.insert(0, str(ROOT / "src"))  # Host transport comes from the tool chec
 try:
     from ontofactory.pdd import bend_cell as cell
     from ontofactory.pdd.bend_app_tests import PYTHON_IMAGE, _mount
+    from ontofactory.pdd.bend_manifest import _unique_pairs
 finally:
     sys.path.pop(0)
 
@@ -30,6 +33,7 @@ _DRIVER = f"{_FIX}/driver.py"
 _FACTORY_PIN = "3dfe02fc80f7bd93f075ff19abb74869306f0cbf722cf94f969a229ecce743e6"
 _FIXTURE_PIN = "a2377a0bcf6449820411a372e51726dc63ba3a20748172ca65c498dcd22e9bce"
 _IMAGE_FORMAT = '{{.Id}} {{.Os}}/{{.Architecture}}{{if index .Config "Volumes"}} volumes{{end}}'
+_OUTPUT_LIMIT = 65_536  # Shared by stdout and stderr, before base64 encoding.
 _EXEC = ("import os,sys,time; args=[sys.executable,'-ISB',*sys.argv[1:]]; "
          "os.execv(args[0],[*args,str(time.monotonic_ns())])")
 _BOUNDARIES = {
@@ -119,7 +123,64 @@ def _client(root, work, private):
     return docker, env
 
 
-def _run_cell(docker, env, private, snapshot, case, variant, method):
+def _write_new(path, obj):
+    data = (json.dumps(obj, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n").encode()
+    with path.open("xb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    return hashlib.sha256(data).hexdigest()
+
+
+class _Evidence:
+    def __init__(self, work):
+        self.folder = work / "cells"
+        self.folder.mkdir(mode=0o700)  # Reserve exclusively. Never replace another run's files.
+        self.files = {}
+
+    def save(self, name, obj):
+        path = self.folder / (name + ".json")
+        self.files["cells/" + path.name] = _write_new(path, obj)
+        # The previous complete index stays readable until the new records are durable.
+        pending = self.folder / "artifacts.pending"
+        self.index_sha = _write_new(pending, self.files)
+        pending.replace(self.folder / "artifacts.json")
+
+    def rollup(self):
+        return {**self.files, "cells/artifacts.json": self.index_sha}
+
+
+def _valid_clause(c, method):
+    return (isinstance(c, dict) and c.keys() == {
+        "clause", "status", "method", "inputs_checked", "counterexample", "requirement", "text", "detail", "target_raised"}
+        and c["method"] == method and c["status"] in ("proved", "refuted", "checked")
+        and all(isinstance(c[k], str) for k in ("clause", "requirement", "text", "detail"))
+        and type(c["inputs_checked"]) is int and c["inputs_checked"] >= 0 and type(c["target_raised"]) is bool
+        and (c["counterexample"] is None or isinstance(c["counterexample"], dict)))
+
+
+def _observation(out, method, elapsed):
+    obs = json.loads(out.decode("utf-8"), object_pairs_hook=_unique_pairs)
+    # Validate the driver wire, not the experiment's expected verdict. The campaign owns acceptance.
+    if (not isinstance(obs, dict) or obs.keys() != {
+            "target", "domain", "domain_size", "max_exhaustive", "examples", "seed", "wall_s", "cpu_s",
+            "peak_rss_kib", "startup_wall_s", "python_version", "status", "method", "inputs_checked",
+            "inputs_skipped", "clauses", "counterexample", "detail"}
+            or obs["method"] != method or obs["status"] not in ("proved", "checked", "refuted", "refused")
+            or not all(isinstance(obs[k], str) for k in ("target", "domain", "python_version", "detail"))
+            or not all(type(obs[k]) is int and obs[k] >= 0 for k in
+                       ("domain_size", "max_exhaustive", "inputs_checked", "inputs_skipped", "peak_rss_kib"))
+            or not all(type(obs[k]) in (int, float) and math.isfinite(obs[k]) and obs[k] >= 0 for k in
+                       ("cpu_s", "wall_s", "startup_wall_s"))
+            or not all(obs[k] is None or type(obs[k]) is int for k in ("examples", "seed"))
+            or not (obs["counterexample"] is None or isinstance(obs["counterexample"], dict))
+            or not isinstance(obs["clauses"], list) or bool(obs["clauses"]) == (obs["status"] == "refused")
+            or not all(_valid_clause(c, method) for c in obs["clauses"])):
+        raise ValueError("invalid driver record")
+    return {**obs, "cell_wall_s": elapsed}
+
+
+def _run_cell(docker, env, private, snapshot, evidence, attempt, case, variant, method):
     owner = uuid.uuid4().hex
     label, cid = "ontofactory.incumbent.owner=" + owner, private / (owner + ".cid")
     argv = [str(docker), "run", "--rm", "--label", label, "--cidfile", str(cid), "--platform=linux/amd64",
@@ -129,25 +190,59 @@ def _run_cell(docker, env, private, snapshot, case, variant, method):
             "--mount", _mount(snapshot, "/measure"), "--entrypoint=/usr/bin/env", PYTHON_IMAGE,
             "-i", "HOME=/tmp", "PATH=/usr/local/bin:/usr/bin:/bin", "/usr/local/bin/python", "-ISB", "-c", _EXEC,
             "/measure/" + _DRIVER, case, variant, method]
+    stem = f"{case}.{attempt}"
+    identity = dict(fixture=case, attempt=attempt, variant=variant, method=method)
+    reason = "capture-raised"
+    observed = None
     try:
         start = time.monotonic()
-        observed = cell._capture(argv, private, env, start + 30, 65_536)
-        elapsed = time.monotonic() - start
-        if observed.error or observed.returncode != 0 or observed.stderr or not cell._owned_id(cid):
-            raise RuntimeError(f"{case}/{variant}/{method} Python cell failed: {observed!r}")
-        return {**json.loads(observed.stdout), "cell_wall_s": elapsed}
-    except BaseException:
-        cell._remove_owned(docker, private, env, label, cell._owned_id(cid))
+        try:
+            observed = cell._capture(argv, private, env, start + 30, _OUTPUT_LIMIT)
+        finally:
+            elapsed = time.monotonic() - start  # No evidence I/O inside the original capture boundary.
+            owned = bool(cell._owned_id(cid))
+            out = observed.stdout[:_OUTPUT_LIMIT] if observed else b""
+            err = observed.stderr[:_OUTPUT_LIMIT - len(out)] if observed else b""
+            clipped = bool(observed and len(observed.stdout) + len(observed.stderr) > _OUTPUT_LIMIT)
+            error = observed.error if observed else "no-capture-result"
+            evidence.save(stem + ".capture", dict(
+                identity, cell_wall_s=elapsed, cid_confirmed=owned, returncode=observed.returncode if observed else None,
+                capture_error=error if error in (None, "no-capture-result", "protocol-error", "cancelled",
+                                                  "timeout", "unavailable") else "other-transport-error",
+                raw_limit_bytes=_OUTPUT_LIMIT, clipped_by_writer=clipped,
+                stdout_b64=base64.b64encode(out).decode("ascii"), stderr_b64=base64.b64encode(err).decode("ascii")))
+        reason = "cell-failed"
+        if observed.error or observed.returncode != 0 or err or clipped or not owned:
+            raise RuntimeError(f"{stem} Python cell failed; see cells/{stem}.capture.json")
+        reason = "invalid-observation"
+        try:
+            result = _observation(out, method, elapsed)
+            evidence.save(stem + ".observation", result)
+        except (ValueError, RecursionError, OverflowError):
+            raise ValueError(f"{stem}: invalid Python observation; see cells/{stem}.capture.json") from None
+        return result
+    except BaseException as exc:
+        try:
+            evidence.save(stem + ".failure", dict(identity, reason=reason, exception_type=type(exc).__name__))
+        finally:
+            cell._remove_owned(docker, private, env, label, cell._owned_id(cid))
+        if reason == "capture-raised" and isinstance(exc, Exception):
+            raise RuntimeError(f"{stem} Python capture failed; see cells/{stem}.capture.json") from None
         raise
 
 
 def run_python(root: Path, work: Path) -> dict:
-    """Run ten fresh cells; use only a private child of the existing scratch directory `work`.
+    """Run ten fresh cells; keep evidence under a new `work/cells`, never mounted into a cell.
 
     The result includes the image, factory_source, fixture_sha256, driver, measurement
     boundaries and workloads. Each workload's fixture.{contract,valid,mutant} describes
     the path, sha256, bytes and lines. first, repeat, mutant and natural.exhaustive_refusal
     contain the actual observations; clauses are the incumbent's ClauseResult records.
+    `artifacts` maps paths relative to work to SHA256, including cells/artifacts.json.
+    That index (excluding its own digest) also survives exceptions. Capture records store
+    the two byte streams as base64, jointly limited to 65,536 bytes; a transport error can
+    mean the capture itself is partial. If the transport raises without returning bytes,
+    its empty streams are explicitly marked no-capture-result, not a confirmed empty response.
     Infrastructure failure raises, never falls back to running Python targets on the host.
     """
     root, work = root.resolve(strict=True), work.resolve(strict=True)
@@ -155,12 +250,15 @@ def run_python(root: Path, work: Path) -> dict:
         private = Path(tmp)
         snapshot = private / "snapshot"
         report = _stage(root, snapshot)
+        evidence = _Evidence(work)
+        evidence.save("inputs", report)
         docker, env = _client(root, work, private)
         for case, w in report["workloads"].items():
             method = "sampled" if case == "natural" else "exhaustive"
-            args = (docker, env, private, snapshot, case)
+            args = (docker, env, private, snapshot, evidence)
             if case == "natural":
-                w["exhaustive_refusal"] = _run_cell(*args, "valid", "exhaustive")
+                w["exhaustive_refusal"] = _run_cell(*args, "exhaustive_refusal", case, "valid", "exhaustive")
             for label, variant in (("first", "valid"), ("repeat", "valid"), ("mutant", "mutant")):
-                w[label] = _run_cell(*args, variant, method)
+                w[label] = _run_cell(*args, label, case, variant, method)
+        report["artifacts"] = evidence.rollup()
         return report

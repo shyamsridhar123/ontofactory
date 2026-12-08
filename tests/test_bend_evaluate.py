@@ -129,3 +129,22 @@ def test_native_summary_rejects_unexpected_or_nonreproducible_success(driver, ch
         rows["discount"]["builds"][1]["binary_sha256"] = "1"*64
     with pytest.raises(ValueError):
         driver.validate_native(report)
+
+
+def test_python_capture_index_is_required_and_partial_index_survives_failure(driver, tmp_path, monkeypatch):
+    with pytest.raises(ValueError, match="missing"):
+        driver._raw_artifacts("python", {"artifacts": {}}, tmp_path)
+    dest = tmp_path / "run"
+    monkeypatch.setattr(driver, "source_identity", lambda *_: {"factory_commit": "a"*40})
+    monkeypatch.setattr(driver, "native_phase", lambda *_: {})
+    monkeypatch.setattr(driver, "validate_native", lambda *_: None)
+    monkeypatch.setattr(driver, "_raw_artifacts", lambda *_: {})
+    def broken(root, work):
+        (work / "cells").mkdir()
+        (work / "cells/artifacts.json").write_bytes(b"{}")
+        raise RuntimeError("malformed fixture output")
+    monkeypatch.setattr(driver, "python_phase", broken)
+    assert driver.execute(ROOT, dest, None) == 1
+    result = json.loads((dest / "campaign.json").read_bytes())
+    assert result["local_status"] == "failed" and result["partial_work_directory"] == "python"
+    assert result["partial_python_index"] == {"path": "python/cells/artifacts.json", "sha256": driver._sha(b"{}")}

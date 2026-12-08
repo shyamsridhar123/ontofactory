@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import io
 import json
@@ -198,6 +199,12 @@ def _raw_artifacts(phase, report, work):
         paths = [report[k]["junit"] for k in ("core", "extras")]
         if report["windows"]["status"] == "passed":
             paths.append(report["windows"]["junit"])
+    elif phase == "python":
+        paths = ["cells/inputs.json", "cells/artifacts.json"]
+        attempts = [(name, label) for name in PY_CASES for label in ("first", "repeat", "mutant")]
+        attempts.append(("natural", "exhaustive_refusal"))
+        paths += [f"cells/{name}.{label}.{kind}.json" for name, label in attempts for kind in ("capture", "observation")]
+        _require(set(paths) == set(report["artifacts"]), "missing or unexpected Python cell evidence")
     else:
         paths = []
     records = {}
@@ -207,6 +214,19 @@ def _raw_artifacts(phase, report, work):
                  and not Path(relative).is_absolute() and ".." not in Path(relative).parts
                  and 0 < path.stat().st_size <= 8 * 1024**2, "invalid or absent raw evidence")
         records[relative] = _sha(path.read_bytes())
+    if phase == "python":
+        _require(records == report["artifacts"], "Python cell evidence differs from its capture index")
+        for name, label in attempts:
+            stem = work / "cells" / (name + "." + label)
+            capture = json.loads(Path(str(stem) + ".capture.json").read_bytes())
+            obs = json.loads(Path(str(stem) + ".observation.json").read_bytes())
+            measured = json.loads(base64.b64decode(capture["stdout_b64"], validate=True))
+            measured["cell_wall_s"] = capture["cell_wall_s"]
+            _require((capture["fixture"], capture["attempt"], capture["returncode"]) == (name, label, 0)
+                     and capture["cid_confirmed"] is True and capture["capture_error"] is None
+                     and capture["clipped_by_writer"] is False and capture["stderr_b64"] == ""
+                     and _wire(measured) == _wire(obs) == _wire(report["workloads"][name][label]),
+                     f"{name}/{label}: raw Python response differs from the measured observation")
     if phase == "native":
         from ontofactory.pdd.bend_evidence import BendEvidence
         for name, row in report["workloads"].items():
@@ -313,6 +333,10 @@ def execute(root, directory, extras_python):
         run["local_status"] = "passed"
     except Exception as exc:
         run.update(failed_phase=phase, error=f"{type(exc).__name__}: {exc}"[:2048])
+        if (dest / phase).is_dir():
+            run["partial_work_directory"] = phase
+        if phase == "python" and (index := dest / "python/cells/artifacts.json").is_file():
+            run["partial_python_index"] = {"path": "python/cells/artifacts.json", "sha256": _sha(index.read_bytes())}
         print(f"Local campaign failed in {phase}: {run['error']}", file=sys.stderr)
     run["finished_utc"] = datetime.now(timezone.utc).isoformat()
     with (dest / "campaign.json").open("xb") as f:
