@@ -7,10 +7,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from ontofactory.lifecycle import bend_release, bend_state
+from ontofactory import cli, config as factory_config
+from ontofactory.engine.github import GitHub
+from ontofactory.lifecycle import bend_release, bend_state, runner as lifecycle
+from ontofactory.lifecycle.checkout_lease import CheckoutBusy, checkout_lease
+from ontofactory.lifecycle.model import STAGES, Item, Stage, WorkItem, load, save_items
 from ontofactory.pdd import bend_manifest
 from test_bend_receipt_authority import checked, publish
 from test_bend_state import paths, verdict
+from test_pdd_bend import git
 
 
 @pytest.fixture
@@ -176,16 +181,11 @@ def test_completed_delivery_resume_rechecks_current_inventory(delivery):
     assert ("finish", (d.head, 421, 57, None)) in events
 
 
-@pytest.mark.parametrize("change", ["enrollment", "test-image"])
-def test_resume_reconciles_check_after_verify_rewind_and_retries_provider(delivery, monkeypatch, change):
-    from ontofactory.lifecycle import runner as lifecycle
-    from ontofactory.lifecycle.model import STAGES, Item, Stage, WorkItem, load, save_items
-
-    d, _, events = delivery
-    issued_ci(d)
-    ticket = d.lease.delivery_checkpoint()["attempt"]
+def resume_runner(d, monkeypatch, *, through="ci"):
+    """Persist passed stages through the named stage; the caller owns the protected journal."""
     issue = WorkItem(id=d.i.id, title="Reviewed discount")
-    item = Item(id=issue.id, stages=[Stage(s, "passed") for s in STAGES[:STAGES.index("approve")]],
+    item = Item(id=issue.id, route={"lane": "proof"},
+                stages=[Stage(s, "passed") for s in STAGES[:STAGES.index(through) + 1]],
                 metrics=dict(issue_sha=lifecycle._issue_sha(issue), bend_epoch=d.gate["epoch"],
                              bend_receipt_commit=d.head, bend_gate_sha256=d.pin))
     record = d.repo.parent / "history.json"
@@ -195,6 +195,58 @@ def test_resume_reconciles_check_after_verify_rewind_and_retries_provider(delive
     runner._bend_lease, runner._bend_transport_policy = d.lease, d.p
     monkeypatch.setattr(runner, "_route_lines", lambda _: [dict(verdict="proof")])
     monkeypatch.setattr(runner, "_work_item", lambda *a, **k: issue)
+    return runner, item, issue
+
+
+@pytest.mark.parametrize("outage", [False, True], ids=["online", "provider-outage"])
+def test_edited_issue_resume_withdraws_original_check_before_delivery(delivery, monkeypatch, outage):
+    d, registry, events = delivery
+    issued_ci(d)
+    ticket = d.lease.delivery_checkpoint()["attempt"]
+    withdrawal = (ticket["head"], ticket["run"], ticket["app"], None)
+    runner, item, issue = resume_runner(d, monkeypatch)
+    issue.body = "The discount requirements changed after intake."
+    original_registry = registry.read_bytes()
+    registry.write_text(json.dumps({str(d.repo.resolve()): ["SALE", "LIMIT"]}))
+
+    def resume():
+        return runner._run_item(item.id, None, None, None, None, 0)
+
+    def no_delivery(_runner, _item, stage):
+        pytest.fail(f"edited issue reached delivery stage {stage}")
+
+    monkeypatch.setattr(bend_release, "run_stage", no_delivery)
+    reason = "issue changed since intake|exactly one enrolled Bend item"
+    if outage:
+        def offline(*args):
+            events.append(("offline", args))
+            raise ConnectionError("provider offline")
+
+        with monkeypatch.context() as m:
+            m.setattr(d.gh, "finish_bend_check", offline)
+            with pytest.raises(ConnectionError, match="provider offline"):
+                resume()
+        assert events == [("offline", withdrawal)]
+        pending = d.lease.delivery_checkpoint()
+        assert not pending.get("check") and pending["revoking"] == ticket
+        registry.write_bytes(original_registry)
+        # The retry must finish the withdrawal, not waive the still-stale issue.
+        reason = "issue changed since intake"
+
+    with pytest.raises((lifecycle.StageError, ValueError), match=reason):
+        resume()
+    expected = [("offline", withdrawal)] if outage else []
+    assert events == [*expected, ("finish", withdrawal)]
+    journal = d.lease.delivery_checkpoint()
+    assert not any(journal.get(key) for key in ("check", "attempt", "revoking"))
+
+
+@pytest.mark.parametrize("change", ["enrollment", "test-image"])
+def test_resume_reconciles_check_after_verify_rewind_and_retries_provider(delivery, monkeypatch, change):
+    d, _, events = delivery
+    issued_ci(d)
+    ticket = d.lease.delivery_checkpoint()["attempt"]
+    runner, item, _ = resume_runner(d, monkeypatch)
     if change == "enrollment":
         (d.repo / ".ontofactory/config.toml").write_text('[pdd]\nbend_items = ["SALE", "LIMIT"]\n')
     else:
@@ -208,7 +260,7 @@ def test_resume_reconciles_check_after_verify_rewind_and_retries_provider(delive
     monkeypatch.setattr(d.gh, "finish_bend_check", offline)
     with pytest.raises(ConnectionError, match="provider offline"):
         runner._run_item(item.id, None, None, "implement", None, 0)
-    rewound = load(record).item(item.id)
+    rewound = load(runner.record_path).item(item.id)
     assert rewound.done("implement") and not any(rewound.done(s) for s in ("verify", "pr", "ci"))
     pending = d.lease.delivery_checkpoint()
     assert not pending["check"] and pending["revoking"] == ticket
@@ -222,3 +274,163 @@ def test_resume_reconciles_check_after_verify_rewind_and_retries_provider(delive
     runner._run_item(item.id, None, None, "implement", None, 0)
     assert events == [("finish", (d.head, 421, 57, None))]
     assert not d.lease.delivery_checkpoint()["revoking"]
+
+
+@pytest.fixture
+def public_delivery(paths, monkeypatch):
+    """A registry-only item with an issued check, an edited issue, and no held lease."""
+    repo, home = paths
+    home.mkdir(mode=0o700)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    git(repo, "init", "-qb", "main")
+    (repo / ".ontofactory/config.toml").write_text(
+        '[project]\ngithub = "test/store"\ngithub_app = true\n[engine]\ncell = true\n')
+    config = factory_config.load_config(repo)
+    registry = repo.parent / "enrollments.json"
+    registry.write_text(json.dumps({str(repo): ["SALE"]}))
+    monkeypatch.setattr(bend_manifest, "OPERATOR_REGISTRY", registry)
+    assert bend_manifest.requires_bend(repo, config.pdd, "SALE")
+
+    issue = WorkItem(id="SALE", title="Reviewed discount")
+    item = Item(id=issue.id, route={"lane": "proof"}, metrics={"issue_sha": lifecycle._issue_sha(issue)},
+                stages=[Stage(s, "passed") for s in STAGES[:STAGES.index("approve")]])
+    save_items(repo / lifecycle.RECORD_FILE, [item])
+    issue.body = "The discount requirements changed after intake."
+    ticket = dict(repository="test/store", head="b"*40, run=421, app=57)
+    policy = SimpleNamespace(repository="test/store", base_branch="main", app_id=57, sha256="f"*64)
+    with bend_state.item_lease(repo, issue.id) as lease:
+        lease.save_delivery(dict(context=dict(repository=policy.repository, item=issue.id, policy=policy.sha256,
+                                              head=ticket["head"], base="a"*40),
+                                 pr=42, check=ticket["run"], ci="e"*64, attempt=ticket))
+
+    events = []
+    token = lambda: pytest.fail("requested live credentials")
+    token.repo, token.app_id = policy.repository, policy.app_id
+    gh = GitHub(policy.repository, token=token)
+    bound = []
+    monkeypatch.setattr(gh, "bind_checkout", bound.append)
+
+    def finish(*args):
+        assert bound[-1] == repo
+        events.append(args)
+
+    monkeypatch.setattr(gh, "finish_bend_check", finish)
+    monkeypatch.setattr(factory_config, "bend_release_policy", lambda root: policy if root == repo else None)
+    monkeypatch.setattr(lifecycle, "_default_commit", lambda: "9"*40)
+    monkeypatch.setattr(lifecycle, "_default_github", lambda config: gh)
+    monkeypatch.setattr(lifecycle.Runner, "_work_item", lambda *a, **k: issue)
+    monkeypatch.setattr(lifecycle.Runner, "_route_lines", lambda *a: [dict(verdict="proof")])
+    monkeypatch.setattr(lifecycle.Runner, "_run_stage", lambda *a: pytest.fail("entered a lifecycle stage"))
+    return repo, config, registry, gh, ticket, events
+
+
+@pytest.mark.parametrize("manifest", [True, False], ids=["manifest-present", "manifest-removed"])
+def test_public_run_reconciles_removed_operator_enrollment_before_edited_issue(public_delivery, manifest):
+    repo, config, registry, _, ticket, events = public_delivery
+    registry.write_text("{}")
+    if not manifest:
+        (repo / "specs/SALE/bend.json").unlink()
+    reason = "missing or mismatched enrollment" if manifest else "unfinished protected delivery"
+    with pytest.raises(ValueError, match=reason):
+        lifecycle.Runner(repo, config).run("SALE")
+    assert events == [(ticket["head"], ticket["run"], ticket["app"], None)]
+    with bend_state.evidence_reader(repo, "SALE") as reader:
+        journal = reader.delivery_checkpoint()
+    assert not any(journal.get(key) for key in ("check", "ci", "attempt", "revoking"))
+
+
+@pytest.mark.parametrize("command,drop_manifest", [
+    (("run", "SALE"), False), (("run", "SALE", "--lane", "test", "--by", "operator"), True),
+    (("plan", "SALE", "--replan"), True)])
+def test_cli_retries_exact_removed_enrollment_ticket(public_delivery, monkeypatch, capsys, command, drop_manifest):
+    repo, _, registry, gh, ticket, events = public_delivery
+    registry.write_text("{}")
+    withdrawal = (ticket["head"], ticket["run"], ticket["app"], None)
+    history = (repo / lifecycle.RECORD_FILE).read_bytes()
+
+    def offline(*args):
+        events.append(args)
+        with pytest.raises(CheckoutBusy), checkout_lease(repo):
+            pytest.fail("withdrawal lacked the checkout lock")
+        with pytest.raises(TimeoutError, match="item lease"), bend_state.item_lease(repo, "SALE"):
+            pytest.fail("withdrawal lacked the item lock")
+        raise TimeoutError("provider unavailable")
+
+    def refused(message):
+        assert cli.main([*command, "--repo", str(repo)]) == 2
+        assert message in capsys.readouterr().err
+
+    with monkeypatch.context() as m:
+        m.setattr(gh, "finish_bend_check", offline)
+        refused("provider unavailable")
+    with bend_state.evidence_reader(repo, "SALE") as reader:
+        pending = reader.delivery_checkpoint()
+    assert events == [withdrawal]
+    assert not pending["check"] and not pending["attempt"] and pending["revoking"] == ticket
+
+    if drop_manifest:
+        (repo / "specs/SALE/bend.json").unlink()
+    reason = "unfinished protected delivery" if drop_manifest else "missing or mismatched enrollment"
+    refused(reason)
+    refused(reason)  # The PR is still open; do not enter legacy after withdrawal.
+    assert events == [withdrawal, withdrawal]
+    assert (repo / lifecycle.RECORD_FILE).read_bytes() == history
+    with bend_state.evidence_reader(repo, "SALE") as reader:
+        assert not reader.delivery_checkpoint()["revoking"]
+
+
+@pytest.mark.parametrize("refusal,reason", [("alias", "mismatched enrollment"), ("wrong-app", "GitHub App"),
+                                           ("no-policy", "original repository and App"), ("merge-intent", "reconcile")])
+def test_public_run_preserves_ticket_on_wrong_identity_or_unknown_merge(public_delivery, monkeypatch, refusal, reason):
+    repo, config, registry, gh, _, events = public_delivery
+    with bend_state.item_lease(repo, "SALE") as lease:
+        before = lease.delivery_checkpoint()
+        if refusal == "merge-intent":
+            before.update(review={"id": 812}, intent={"ci": before["ci"], "check": before["check"], "review": 812})
+            lease.save_delivery(before)
+            gh.release_pr = lambda n: dict(number=n, state="open", merged=False, head_repo=gh.repo, base_repo=gh.repo,
+                                           base_ref="main", head_ref="factory/SALE", head_sha=before["context"]["head"],
+                                           base_sha=before["context"]["base"])
+    if refusal != "alias":
+        registry.write_text("{}")
+    if refusal == "wrong-app":
+        gh.token.app_id += 1
+    if refusal == "no-policy":
+        monkeypatch.setattr(factory_config, "bend_release_policy", lambda repo: None)
+    with pytest.raises(ValueError, match=reason):
+        lifecycle.Runner(repo, config).run("sale" if refusal == "alias" else "SALE")
+    with bend_state.evidence_reader(repo, "SALE") as reader:
+        assert reader.delivery_checkpoint() == before
+    assert not events
+
+
+def test_public_run_without_bend_state_never_provisions_it(tmp_path, monkeypatch):
+    repo, home = tmp_path / "legacy", tmp_path / "operator"
+    repo.mkdir()
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setattr(lifecycle, "_default_commit", lambda: "9"*40)
+    runner = lifecycle.Runner(repo, engine=object(), github=object())
+    monkeypatch.setattr(runner, "_run_item", lambda item, *args: item)
+    assert runner.run("LEGACY") == "LEGACY"
+    with pytest.raises(ValueError, match="invalid portable repository path"):
+        runner.run("../LEGACY")
+    (repo / "specs/STRAY").mkdir(parents=True)
+    (repo / "specs/STRAY/bend.json").touch()
+    with pytest.raises(ValueError, match="missing or mismatched enrollment"):
+        runner.run("STRAY")
+    assert not (home / ".ontofactory").exists()
+
+
+def test_public_run_does_not_open_another_checkouts_ticket(public_delivery, monkeypatch):
+    repo, config, _, _, _, events = public_delivery
+    store = repo.parent / "operator/.ontofactory/bend-state"
+    original = set(store.iterdir())
+    other = repo.with_name("another-checkout")
+    other.mkdir()
+    runner = lifecycle.Runner(other, config)
+    monkeypatch.setattr(runner, "_run_item", lambda item, *args: item)
+    assert runner.run("SALE") == "SALE"
+    assert not events and set(store.iterdir()) == original

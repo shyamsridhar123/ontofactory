@@ -450,10 +450,16 @@ def _bend_approval(args, repo: Path, config) -> int:
     return 0
 
 
-def cmd_plan(args, repo: Path, config) -> int:
-    from .pdd.bend_manifest import requires_bend
+def _authoring_enrollment(repo, config, item):
+    from .lifecycle.checkout_lease import checkout_lease
+    from .lifecycle.runner import Runner
 
-    native = requires_bend(repo, config.pdd, args.item)
+    with checkout_lease(repo):
+        return Runner._run_requires_bend(repo, config, item, lambda: _runner(repo, config))
+
+
+def cmd_plan(args, repo: Path, config) -> int:
+    native = _authoring_enrollment(repo, config, args.item)
     if native and not config.engine.cell:
         raise CliError(f"{args.item}: Bend verification is required; authoring requires [engine] cell = true")
     runner = _runner(repo, config)
@@ -469,14 +475,13 @@ def cmd_plan(args, repo: Path, config) -> int:
 
 
 def cmd_run(args, repo: Path, config) -> int:
-    from .pdd.bend_manifest import refuse_python_fallback, requires_bend
-
     if bool(args.item) == bool(args.incident):
         raise CliError("give either an item id or --incident TITLE")
-    if args.item and args.lane == "test":
-        refuse_python_fallback(repo, config.pdd, [args.item])
-    if args.item and requires_bend(repo, config.pdd, args.item) and not config.engine.cell:
-        raise CliError(f"{args.item}: Bend verification is required; authoring requires [engine] cell = true")
+    if args.item and _authoring_enrollment(repo, config, args.item):
+        if args.lane == "test":
+            raise CliError(f"{args.item}: Bend verification is required; refusing the legacy Python-only path")
+        if not config.engine.cell:
+            raise CliError(f"{args.item}: Bend verification is required; authoring requires [engine] cell = true")
     runner = _runner(repo, config)
     who = _who(args)
     if args.lane:

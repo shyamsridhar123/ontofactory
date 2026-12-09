@@ -290,6 +290,41 @@ class Runner:
         self._bend_transport_policy = None
 
     # ------------------------------------------------------------ public
+    @staticmethod
+    def _run_requires_bend(repo, config, item_id, get_runner):
+        """Route under the checkout lease. Losing enrollment can withdraw a check, never authorize a stage."""
+        from ..pdd.bend_manifest import requires_bend
+        from .bend_state import item_lease
+
+        refusal = None
+        try:
+            if requires_bend(repo, config.pdd, item_id):
+                return True
+        except (ValueError, OSError) as exc:
+            refusal = exc
+        with item_lease(repo, item_id, existing_only=True) as lease:
+            journal = lease.delivery_checkpoint() if lease else {}
+            if journal and (journal.get("revoking") or not journal.get("smoked")):
+                # The ledger key folds case. A different spelling must not withdraw the real item's check.
+                if (journal.get("context", {}).get("item") == item_id
+                        and (journal.get("revoking") or journal.get("attempt"))):
+                    from .bend_release import revoke_ticket
+                    runner = get_runner()
+                    revoke_ticket(runner, runner._bound_release_policy(), lease, journal)
+                if refusal is None:
+                    refusal = ValueError(f"{item_id}: Bend verification is required; unfinished protected delivery")
+        if refusal is not None:
+            raise refusal
+        return False
+
+    def _bound_release_policy(self):
+        from ..config import bend_release_policy
+        from ..engine.github import GitHub
+
+        if isinstance(self.github, GitHub):
+            self.github.bind_checkout(self.repo)
+        return bend_release_policy(self.repo)
+
     def run(self, item_id: str, issue: int | str | None = None, restart_from: str | None = None,
             stop_after: str | None = None, *, approver_kind: str | None = None,
             active_minutes: float = 0.0) -> Item:
@@ -300,13 +335,13 @@ class Runner:
         active_minutes describe who acted in this run and for how long: who answered the decision
         cards it accepts, or who sent a human-lane item on by restarting it from intake or route;
         the runner does not time people, so a driver that does passes them (default: _person)."""
-        from ..pdd.bend_manifest import proof_inventory, requires_bend
+        from ..pdd.bend_manifest import proof_inventory
         from .bend_state import item_lease
         from .checkout_lease import checkout_lease
 
         args = (item_id, issue, restart_from, stop_after, approver_kind, active_minutes)
         with checkout_lease(self.repo):
-            if not requires_bend(self.repo, self.config.pdd, item_id):
+            if not self._run_requires_bend(self.repo, self.config, item_id, lambda: self):
                 if proof_inventory(self.repo, self.config.pdd)[1]:
                     # The legacy suite executes the whole checkout, not just this item's files.
                     raise ValueError("no isolated legacy runner for a Bend checkout")
@@ -314,13 +349,9 @@ class Runner:
             if not self.config.engine.cell or getattr(self.engine, "cell", False) is not True:
                 raise ValueError("Bend verification is required; native authoring needs the isolated agent cell")
             with item_lease(self.repo, item_id) as lease:
-                from ..config import bend_release_policy
-                from ..engine.github import GitHub
                 from .bend_release import abort_pending, require_binding
                 try:
-                    if isinstance(self.github, GitHub):
-                        self.github.bind_checkout(self.repo)
-                    policy = bend_release_policy(self.repo)
+                    policy = self._bound_release_policy()
                     if policy:
                         require_binding(self, policy)
                     saved = lease.delivery_checkpoint()
@@ -363,20 +394,9 @@ class Runner:
             # a person sends a human-lane item on by having it routed again: check 8 wants their line before a plan
             self._log(item, "human", action="override", **person, restart_from=restart_from)
         if restart_from:
-            if self._bend_lease is not None and STAGES.index(restart_from) < STAGES.index("merge"):
-                from .bend_release import reconciled_rejection
-                saved = self._bend_lease.delivery_checkpoint()
-                if saved.get("intent"):
-                    reset = reconciled_rejection(self.github, self._bend_transport_policy, saved)
-                    if not reset:
-                        raise ValueError("cannot rewind across a merged or unresolved request; reconcile the pull request")
-                    self._bend_lease.save_delivery(reset)
             self._restart(item, restart_from)
         if self._bend_lease is not None:
-            from .bend_gate import refresh_stage
             from .bend_release import audit_progress
-            if item.done("decide"):
-                refresh_stage(self, item, reset=True)
             audit_progress(self, item)
         self._human = person
         day = self.clock.now().date().isoformat()
@@ -536,6 +556,11 @@ class Runner:
         return status in DONE
 
     def _restart(self, item: Item, name: str) -> None:
+        if self._bend_lease is not None and STAGES.index(name) < STAGES.index("merge"):
+            from .bend_release import reconcile_before_rewind
+            journal = self._bend_lease.delivery_checkpoint()
+            if reset := reconcile_before_rewind(self.github, self._bend_transport_policy, journal):
+                self._bend_lease.save_delivery(reset)
         keep = {OBSERVE, *STAGES[:STAGES.index(name)]}  # observe is recorded once, by observe_incident, and kept
         item.stages = [s for s in item.stages if s.name in keep]
         if self._bend_lease is not None and STAGES.index(name) <= STAGES.index("verify"):
