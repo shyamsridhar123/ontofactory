@@ -57,12 +57,13 @@ The [attribution record](../ATTRIBUTION.md#bend) distinguishes Bend's upstream l
 
 ### The SHA-256 register
 
-The register is the existing per-item SQLite evidence ledger in `~/.ontofactory/bend-state/`, outside the application checkout. Its fingerprints answer “are these the same bytes the factory checked?” The reference values come from the operator's ledger, not from the candidate's copy of `receipt.json`.
+The register is the existing per-item SQLite evidence ledger in `~/.ontofactory/bend-state/`, outside the application checkout. Use the fingerprint for the question you need to answer: approval and execution cover different inputs. The reference values come from the operator's ledger, not from the candidate's copy of `receipt.json`.
 
 | What do you want to match? | Where to look in the Bend receipt |
 | --- | --- |
-| The exact rules and checks the person approved | `gate.approval_sha256` and `gate.spec_sha256` |
-| The committed source and proof snapshot, and the checker/compiler used | `gate.snapshot_sha256` and `gate.toolchain_sha256` |
+| The approved laws and the normalized spec freeze, including the boundary checks | `gate.approval_sha256` and `gate.spec_sha256`, respectively |
+| The exact committed bytes of the declared source, proof and boundary tests that ran | `gate.snapshot_sha256` |
+| The checker/compiler used | `gate.toolchain_sha256` |
 | The kernel verdict and the application test record | `gate.kernel_sha256` and `gate_sha256` |
 | The compiled executable the application tests ran | `gate.binary_sha256` |
 
