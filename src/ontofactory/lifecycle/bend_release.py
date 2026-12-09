@@ -428,15 +428,16 @@ def audit_progress(runner, item):
         _revoke_check(runner.github, policy, journal, save)
 
     completed = any(item.done(s) for s in ("pr", "ci", "approve", "merge", "deploy", "smoke"))
-    if journal.get("revoking"):
-        revoke()
-    if completed or journal.get("attempt"):
+    ticket = journal.get("revoking") or journal.get("attempt")
+    if completed or ticket:
         try:
             require_single_enrollment(runner.repo, runner.config, item.id)
         except (ValueError, OSError):
-            if journal.get("attempt"):
+            if ticket:
                 revoke()
             raise
+        if journal.get("revoking") or (ticket and not journal.get("merged") and not item.done("verify")):
+            revoke()
     if completed:
         context = journal.get("context", {})
         if (context.get("head") != item.metrics.get("bend_receipt_commit")

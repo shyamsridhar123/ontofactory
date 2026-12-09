@@ -166,7 +166,7 @@ def test_completed_delivery_resume_rechecks_current_inventory(delivery):
     d, registry, events = delivery
     issued_ci(d)
     d.i.metrics.update(bend_receipt_commit=d.head, bend_gate_sha256=d.pin)
-    d.i.done = lambda stage: stage in {"pr", "ci"}
+    d.i.done = lambda stage: stage in {"verify", "pr", "ci"}
     d.i.stage = lambda stage: SimpleNamespace(status="passed")
     bend_release.audit_progress(d.r, d.i)
     registry.write_text(json.dumps({str(d.repo.resolve()): ["SALE", "LIMIT"]}))
@@ -176,7 +176,8 @@ def test_completed_delivery_resume_rechecks_current_inventory(delivery):
     assert ("finish", (d.head, 421, 57, None)) in events
 
 
-def test_resume_reconciles_check_after_verify_rewind_and_retries_provider(delivery, monkeypatch):
+@pytest.mark.parametrize("change", ["enrollment", "test-image"])
+def test_resume_reconciles_check_after_verify_rewind_and_retries_provider(delivery, monkeypatch, change):
     from ontofactory.lifecycle import runner as lifecycle
     from ontofactory.lifecycle.model import STAGES, Item, Stage, WorkItem, load, save_items
 
@@ -194,7 +195,10 @@ def test_resume_reconciles_check_after_verify_rewind_and_retries_provider(delive
     runner._bend_lease, runner._bend_transport_policy = d.lease, d.p
     monkeypatch.setattr(runner, "_route_lines", lambda _: [dict(verdict="proof")])
     monkeypatch.setattr(runner, "_work_item", lambda *a, **k: issue)
-    (d.repo / ".ontofactory/config.toml").write_text('[pdd]\nbend_items = ["SALE", "LIMIT"]\n')
+    if change == "enrollment":
+        (d.repo / ".ontofactory/config.toml").write_text('[pdd]\nbend_items = ["SALE", "LIMIT"]\n')
+    else:
+        monkeypatch.setenv("ONTOFACTORY_BEND_PYTHON_IMAGE", "sha256:" + "5" * 64)
     finish = d.gh.finish_bend_check
 
     def offline(*args):
@@ -209,8 +213,11 @@ def test_resume_reconciles_check_after_verify_rewind_and_retries_provider(delive
     pending = d.lease.delivery_checkpoint()
     assert not pending["check"] and pending["revoking"] == ticket
 
-    # Restoring enrollment does not cancel an already-started revocation.
-    (d.repo / ".ontofactory/config.toml").write_text('[pdd]\nbend_items = ["SALE"]\n')
+    # Restoring the inputs does not cancel an already-started revocation.
+    if change == "enrollment":
+        (d.repo / ".ontofactory/config.toml").write_text('[pdd]\nbend_items = ["SALE"]\n')
+    else:
+        monkeypatch.delenv("ONTOFACTORY_BEND_PYTHON_IMAGE")
     monkeypatch.setattr(d.gh, "finish_bend_check", finish)
     runner._run_item(item.id, None, None, "implement", None, 0)
     assert events == [("finish", (d.head, 421, 57, None))]
