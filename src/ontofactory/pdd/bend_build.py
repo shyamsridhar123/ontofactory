@@ -57,11 +57,16 @@ def main() -> IO(Unit):
 """
 
 
-def _require_delegating_entry(source: Path, manifest: BendManifest, entry: str) -> None:
+def render_discount_io(manifest: BendManifest, entry: str) -> str:
+    """Literal reference IO, with its import relative to the selected entry file."""
     subject = posixpath.relpath(manifest.subject, posixpath.dirname(entry))
     if not subject.startswith("."):
         subject = "./" + subject
-    expected = _DISCOUNT_IO.replace("@SUBJECT@", subject).replace("@ENTRYPOINT@", manifest.entrypoint).encode()
+    return _DISCOUNT_IO.replace("@SUBJECT@", subject).replace("@ENTRYPOINT@", manifest.entrypoint)
+
+
+def _require_delegating_entry(source: Path, manifest: BendManifest, entry: str) -> None:
+    expected = render_discount_io(manifest, entry).encode("utf-8")
     if (source / entry).read_bytes().replace(b"\r\n", b"\n") != expected:
         raise ValueError("Bend runtime requires the reviewed delegation-only discount IO entry")
 

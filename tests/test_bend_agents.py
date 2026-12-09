@@ -12,6 +12,8 @@ from ontofactory.engine.claude import ClaudeEngine, parse_stream
 from ontofactory.lifecycle import bend_agents, runner as stages
 from ontofactory.lifecycle.integrity import check_digest
 from ontofactory.lifecycle.model import Item, WorkItem
+from ontofactory.pdd.bend_build import _require_delegating_entry
+from ontofactory.pdd.bend_manifest import load_manifest
 from ontofactory.pdd.intent import parse_cards
 
 
@@ -126,6 +128,49 @@ def test_role_scopes_check_freeze_and_no_agent_verdict(author):
     assert [row["role"] for row in lines] == ["plan_bend", "review_bend_intent", "review_bend_scope",
                                                "plan_bend_checks", "implement_bend", "prove_bend", "fix_bend"]
     assert all(row["cost_usd"] is not None and row["events_sha256"] for row in lines)
+
+
+@pytest.mark.parametrize("role", ["implement", "repair"])
+def test_author_can_copy_exact_reviewed_io_from_prompt_into_fresh_entry(author, role):
+    r, item = author
+    subject, entry, symbol = "pricing/rules/limit.bend", "cli/bin/discount_io.bend", "authorize"
+    draft(r.repo, {**MANIFEST, "subject": subject, "sources": [entry], "entrypoint": symbol,
+                   "domain": "0..10000 whole basis points and a manager approval flag",
+                   "interface": "authorize returns whether the requested discount is allowed"})
+    for path in (subject, GLUE, TEST, PROOF, LEMMA):
+        write(r.repo, path, "fixture\n")
+
+    def copy_from_prompt(root):
+        assert not (root / entry).exists()
+        prompt, tools = r.engine.calls[-1]
+        assert f"Write(./{entry})" in tools
+        _, block = prompt.split(f"`{entry}`:\n\n```bend\n")
+        source, _ = block.split("```", 1)
+        write(root, entry, source)
+
+    if role == "implement":
+        r.engine.steps = [copy_from_prompt, None]
+        result = bend_agents.implement(r, item)
+        assert "IO.print(response(args))" not in r.engine.calls[-1][0]  # proof role
+    else:
+        r.engine.steps = [copy_from_prompt]
+        result = bend_agents.repair(r, item, "native rejection")
+    assert result == bend_agents.AuthoringResult()
+    reference = Path(__file__).resolve().parents[1] / "examples/bend_discount/app/main.bend"
+    expected = reference.read_bytes().replace(b"\r\n", b"\n").replace(
+        b"./policy.bend", b"../../pricing/rules/limit.bend").replace(b"Policy.permit(", b"Policy.authorize(")
+    assert (r.repo / entry).read_bytes() == expected
+    _require_delegating_entry(r.repo, load_manifest(r.repo, "contracts/current", item.id), entry)
+
+
+@pytest.mark.parametrize("sources", [[], ["cli/first.bend", "cli/second.bend"]])
+def test_prompt_does_not_guess_a_missing_or_ambiguous_io_path(author, sources):
+    r, item = author
+    draft(r.repo, {**MANIFEST, "sources": sources})
+    r.engine.steps = [lambda _: "RESULT: blocked: no reviewed IO entry"]
+    assert bend_agents.implement(r, item).blocked
+    [(prompt, _)] = r.engine.calls
+    assert "No reference IO source supplied" in prompt and "```bend" not in prompt
 
 
 @pytest.mark.parametrize("role", bend_agents.ROLES)
