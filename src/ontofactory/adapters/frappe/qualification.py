@@ -113,7 +113,7 @@ def cmd_qualify_frappe(args, repo: Path, config) -> int:
             host_record_sha256=hashlib.sha256(kernel).hexdigest(),
             expected_approval=args.native_sha256,
             image=gates.CPU_IMAGE,
-            entry=gates.entrypoint(manifest),
+            entry=profile.entry,
             reviewed_profile=profile,
         )
         try:
@@ -188,9 +188,10 @@ def recheck_package(git, tree, profile, glue, binary, binary_sha256):
             raise ValueError("Frappe CI package differs from the operator-reviewed runtime")
         copy_reporter(profile.reporter, reporter, profile.reporter_sha256)
         witness = _dotted(profile.witness)
-        module, _, method = witness.rsplit(".", 2)
+        module, class_name, method = witness.rsplit(".", 2)
         rc, xml = run_site(package, _program(work, "policy", binary), app=profile.app, reporter=reporter,
                            executable_sha256=binary_sha256, executable_path=profile.executable_path,
-                           pin_env=profile.pin_env, checkout_roots=(git.repo, profile.checkout), selection=(module, method))
+                           pin_env=profile.pin_env, checkout_roots=(git.repo, profile.checkout),
+                           selection=(module, class_name, method))
         passing_suite(xml, rc, {witness})
     return files, index

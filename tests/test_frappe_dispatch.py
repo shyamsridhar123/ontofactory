@@ -1,6 +1,7 @@
 """Opt-in dispatch and gate freshness must stay fail closed without a reviewed host profile."""
 
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from ontofactory.lifecycle import bend_gate as gates
@@ -15,7 +16,7 @@ def host_profile(checkout, base="a" * 40):
         "orders",
         "app/policy.bend",
         "permit",
-        "app/main.bend",
+        "app/io.bend",
         "1" * 64,
         checkout / "reporter",
         "2" * 64,
@@ -76,20 +77,22 @@ def test_freshness_requires_the_same_backend_and_exact_profile_pin(tmp_path):
         assert not gates.matches_profile(dict(v2, service_images={**service_images(), key: "another"}), p)
 
 
-def test_qualification_requires_both_hashes_before_native_execution(tmp_path, monkeypatch):
+@pytest.fixture
+def qualification_command(tmp_path, monkeypatch):
     from ontofactory import cli
     from ontofactory.lifecycle import bend_state, checkout_lease
-    from ontofactory.pdd import bend, bend_manifest
+    from ontofactory.pdd import bend_manifest
     from ontofactory.adapters.frappe import frappe_profile
     from contextlib import nullcontext
 
-    profile = SimpleNamespace(item="ORDERS", app="orders")
+    profile = host_profile(tmp_path)
+    m = SimpleNamespace(spec="specs/ORDERS", subject=profile.subject,
+                        candidate_files=(profile.subject, "app/helper.bend", profile.entry))
     monkeypatch.setattr(frappe_profile, "load_profile", lambda *_: profile)
     monkeypatch.setattr(checkout_lease, "checkout_lease", lambda *_: nullcontext())
-    monkeypatch.setattr(bend_manifest, "load_manifest", lambda *_: SimpleNamespace(spec="specs/ORDERS"))
+    monkeypatch.setattr(bend_manifest, "load_manifest", lambda *_: m)
     monkeypatch.setattr(gates, "require_clean", lambda *_: None)
     monkeypatch.setattr(bend_state, "contract_pins", lambda *_: ("a" * 64, "b" * 64))
-    monkeypatch.setattr(bend, "check_bend", lambda *a, **kw: pytest.fail("must not launch kernel"))
     args = cli.parser().parse_args(
         [
             "qualify-frappe",
@@ -101,13 +104,41 @@ def test_qualification_requires_both_hashes_before_native_execution(tmp_path, mo
             "--native-sha256",
             "a" * 64,
             "--spec-sha256",
-            "0" * 64,
+            "b" * 64,
         ]
     )
     c = config()
     c.pdd = SimpleNamespace(specs_dir="specs")
+    return args, c, profile
+
+
+def test_qualification_requires_both_hashes_before_native_execution(tmp_path, monkeypatch, qualification_command):
+    from ontofactory.pdd import bend
+
+    args, c, _ = qualification_command
+    args.spec_sha256 = "0" * 64
+    monkeypatch.setattr(bend, "check_bend", lambda *a, **kw: pytest.fail("must not launch kernel"))
     with pytest.raises(ValueError, match="both independently reviewed"):
         args.func(args, tmp_path, c)
+
+
+def test_qualification_builds_the_reviewed_entry_among_multiple_sources(tmp_path, monkeypatch, qualification_command):
+    from ontofactory.adapters.frappe import frappe_gate
+    from ontofactory.pdd import bend, bend_build
+    from ontofactory.pdd.bend_app_tests import AppResults
+
+    args, c, profile = qualification_command
+    monkeypatch.setattr(gates, "head_commit", lambda *_: "b" * 40)
+    monkeypatch.setattr(gates, "base_commit", lambda *_: profile.base_commit)
+    evidence = SimpleNamespace(outcome=gates.BendOutcome.KERNEL_ACCEPTED, accepted_laws=(), to_bytes=lambda: b"kernel")
+    monkeypatch.setattr(bend, "check_bend", lambda *a, **kw: SimpleNamespace(evidence=evidence))
+    build = Mock(return_value=SimpleNamespace(binding=SimpleNamespace(binary_sha256="3" * 64)))
+    monkeypatch.setattr(bend_build, "build_bend", build)
+    result = AppResults((profile.witness,), "1 passed", profile.witness)
+    monkeypatch.setattr(frappe_gate, "run_frappe_tests", lambda *a, **kw: result)
+    assert args.func(args, tmp_path, c) == 0
+    assert build.call_args.kwargs["entry"] == profile.entry
+    assert build.call_args.kwargs["reviewed_profile"] is profile
 
 
 def test_original_gate_unchanged_and_frappe_gate_records_profile_provenance(tmp_path, monkeypatch):
@@ -119,11 +150,10 @@ def test_original_gate_unchanged_and_frappe_gate_records_profile_provenance(tmp_
     m = SimpleNamespace(
         item="ORDERS",
         spec="specs/ORDERS",
-        candidate_files=("app/policy.bend", "app/main.bend"),
+        candidate_files=("app/policy.bend", "app/main.bend", p.entry),
         subject="app/policy.bend",
     )
     approval = SimpleNamespace(native_sha256="1" * 64, spec_sha256="2" * 64, epoch="review-epoch")
-    binding = SimpleNamespace(entry="app/main.bend", snapshot_sha256="4" * 64, binary_sha256="3" * 64)
     result = AppResults(
         ("orders/test_orders.py::Case::test_submit",), "3 passed", "orders/test_orders.py::Case::test_submit"
     )
@@ -132,9 +162,13 @@ def test_original_gate_unchanged_and_frappe_gate_records_profile_provenance(tmp_
     monkeypatch.setattr(gates, "content_digest", lambda *_: "0" * 64)
     monkeypatch.setattr(gates, "_policy", lambda *_: {})
     options = []
-    monkeypatch.setattr(
-        gates, "build_bend", lambda *a, **kw: (options.append(kw), SimpleNamespace(binding=binding))[1]
-    )
+
+    def build(*args, **kw):
+        options.append(kw)
+        binding = SimpleNamespace(entry=kw["entry"], snapshot_sha256="4" * 64, binary_sha256="3" * 64)
+        return SimpleNamespace(binding=binding)
+
+    monkeypatch.setattr(gates, "build_bend", build)
     calls = []
     monkeypatch.setattr(
         frappe_gate, "run_frappe_tests", lambda *a, **kw: (calls.append(("frappe", kw)), result)[1]
@@ -147,7 +181,9 @@ def test_original_gate_unchanged_and_frappe_gate_records_profile_provenance(tmp_
     assert options[-1]["reviewed_profile"] is p and calls[-1][1]["profile"] is p
     assert calls[-1][0] == "frappe" and calls[-1][1]["original_checkout"] == tmp_path
     assert v2["service_images"] == frappe_bench_cell.service_images() and gates.matches_profile(v2, p)
+    assert v2["entry"] == p.entry
     v1, _ = gates.application_check(*args)
+    assert v1["entry"] == "app/main.bend"
     assert (
         "reviewed_profile" not in options[-1]
         and calls[-1][0] == "reference"

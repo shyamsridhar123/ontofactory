@@ -190,7 +190,8 @@ def application_check(repo, config, m, approval, base, rev, kernel, kernel_pin, 
                 raise ValueError("profiled CI inputs differ from the operator-bound candidate")
             profile = replace(profile, checkout=repo.resolve())
     built = build_bend(repo, m, revision=rev, evidence=kernel, host_record_sha256=kernel_pin,
-                       expected_approval=approval.native_sha256, image=CPU_IMAGE, entry=entrypoint(m),
+                       expected_approval=approval.native_sha256, image=CPU_IMAGE,
+                       entry=profile.entry if profile is not None else entrypoint(m),
                        **({"reviewed_profile": profile} if profile is not None else {}))
     if profile is None:
         results = run_application_tests(repo, m, revision=rev, base=base, artifact=built, python_image=image)

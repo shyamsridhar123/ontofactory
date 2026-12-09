@@ -35,7 +35,8 @@ def ci(snapshot, tmp_path_factory, monkeypatch):
     for path, data in {
         "pyproject.toml": b"[project]\nname = 'store'\n", "store/__init__.py": b"",
         HOOK: b"app_name = 'store'\n", "store/template.html": b"<b>Widget</b>\n",
-        "store/test_widget.py": b"class WidgetCase:\n    def test_submit(self): pass\n",
+        "store/test_widget.py": (b"class WidgetCase:\n    def test_submit(self): pass\n"
+                                 b"class OtherWidgetCase:\n    def test_submit(self): pass\n"),
         "unused.txt": b"not part of the CI application",
     }.items():
         (repo / path).write_bytes(data)
@@ -64,7 +65,7 @@ def ci(snapshot, tmp_path_factory, monkeypatch):
     d.p = SimpleNamespace(app_id=57, repository="fixture/store", base_branch="main")
     d.r = SimpleNamespace(config=SimpleNamespace(pdd=SimpleNamespace(specs_dir="custom/specs")), _log=Mock())
     d.gate = dict(version=2, application_backend="frappe-bench-v1", application_profile_sha256=profile.sha256,
-                  service_images=service_images(), epoch="one", binary_sha256=release._sha(elf()), suite="2 passed", fail_to_pass=WITNESS,
+                  service_images=service_images(), epoch="one", binary_sha256=release._sha(elf()), suite="3 passed", fail_to_pass=WITNESS,
                   base=base, revision=base, kernel_sha256="4"*64, content_sha256="5"*64)
     d.receipt = {"gate": d.gate}
     d.journal = {"context": d.context, "pr": 42}
@@ -111,7 +112,7 @@ def test_ci_retains_and_exercises_exact_remote_package_not_working_copy(ci, monk
         assert (options["reporter"] / "xmlrunner/__init__.py").read_bytes() == b"# fixture\n"
         assert options["reporter"] != profile.reporter
         assert (options["app"], options["executable_path"], options["pin_env"], options["selection"]) == (
-            "store", "/opt/store/discount", "STORE_BEND_SHA256", ("store.test_widget", "test_submit"))
+            "store", "/opt/store/discount", "STORE_BEND_SHA256", ("store.test_widget", "WidgetCase", "test_submit"))
         observed.append(tree)
         return 0, XML
 
@@ -136,7 +137,7 @@ def test_ci_retains_and_exercises_exact_remote_package_not_working_copy(ci, monk
 
 
 @pytest.mark.parametrize("damage", ["profile-absent", "profile-changed", "withdrawn", "client-path", "receipt",
-                                    "runtime", "reporter", "wrong-case", "exit"])
+                                    "runtime", "reporter", "wrong-method", "wrong-class", "exit"])
 def test_ci_never_issues_check_for_unpinned_inputs_or_unobserved_witness(ci, monkeypatch, damage):
     d, clean, profile = ci
     if damage.startswith("profile"):
@@ -158,9 +159,10 @@ def test_ci_never_issues_check_for_unpinned_inputs_or_unobserved_witness(ci, mon
                             {p: m for p, m in select(*a).items() if p != "store/template.html"})
     if damage == "reporter":
         (profile.reporter / "xmlrunner/__init__.py").write_bytes(b"changed")
-    if damage in {"wrong-case", "exit"}:
-        monkeypatch.setattr(frappe_bench_cell, "run_site", lambda *a, **k:
-                            (1, XML) if damage == "exit" else (0, XML.replace(b"test_submit", b"test_other")))
+    if damage in {"wrong-method", "wrong-class", "exit"}:
+        result = {"wrong-method": (0, XML.replace(b"test_submit", b"test_other")),
+                  "wrong-class": (0, XML.replace(b"WidgetCase", b"OtherWidgetCase")), "exit": (1, XML)}[damage]
+        monkeypatch.setattr(frappe_bench_cell, "run_site", lambda *a, **k: result)
     else:
         monkeypatch.setattr(frappe_bench_cell, "run_site", lambda *a, **k: pytest.fail("launched with stale inputs"))
     with pytest.raises(ValueError):

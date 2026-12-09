@@ -22,6 +22,47 @@ _METHOD = re.compile(r"test_\w+", re.ASCII)
 _FRAME = re.compile(r'  File "([^"\n]+)", line [1-9][0-9]*, in (\w+)', re.ASCII)
 
 
+def junit_documents(xml_bytes: bytes, *, limit: int = MAX_XML_BYTES) -> list[bytes]:
+    """Split one bounded Bench output file into complete, nonempty category reports."""
+    if type(xml_bytes) is not bytes or not 0 < len(xml_bytes) <= limit:
+        raise ValueError("empty or oversized Bench XML")
+    reports = []
+    remaining = xml_bytes
+
+    def element(name, _attrs):
+        nonlocal root, has_case
+        if root is None:
+            root = name
+        if name == "testcase":
+            has_case = True
+
+    def reject_dtd(*_):
+        raise ValueError("unsupported Bench XML doctype")
+
+    # Pinned discovery classifies an app's tests as unit, integration, legacy or unspecified.
+    while remaining:
+        if len(reports) == 4:
+            raise ValueError("too many Bench category reports")
+        root, has_case = None, False
+        parser = expat.ParserCreate("UTF-8")
+        parser.StartElementHandler, parser.StartDoctypeDeclHandler = element, reject_dtd
+        end = len(remaining)
+        try:
+            parser.Parse(remaining, True)
+        except expat.ExpatError as exc:
+            # Only a new reporter declaration *after* a complete root starts a category.
+            # Expat locates it, so declaration-like text in a comment or CDATA cannot split a report.
+            end = parser.ErrorByteIndex
+            if (exc.code != expat.errors.codes[expat.errors.XML_ERROR_JUNK_AFTER_DOC_ELEMENT]
+                    or remaining[end:end + 6] != b"<?xml "):
+                raise ValueError("malformed Bench XML") from None
+        if root not in ("testsuite", "testsuites") or not has_case:
+            raise ValueError("missing Bench suite or testcase")
+        reports.append(remaining[:end])
+        remaining = remaining[end:]
+    return reports
+
+
 def _read(xml_bytes: bytes) -> ET.Element:
     if type(xml_bytes) is not bytes or not 0 < len(xml_bytes) <= MAX_XML_BYTES:
         raise ValueError("empty or oversized Bench XML")
@@ -55,7 +96,7 @@ def _read(xml_bytes: bytes) -> ET.Element:
     # Reject DTDs before entity expansion or external resolution; keep ordinary XML escapes/CDATA.
     parser = expat.ParserCreate("UTF-8")
     parser.XmlDeclHandler = declaration
-    parser.StartDoctypeDeclHandler = parser.ProcessingInstructionHandler = parser.CommentHandler = reject
+    parser.StartDoctypeDeclHandler = parser.ProcessingInstructionHandler = reject
     parser.StartElementHandler, parser.EndElementHandler, parser.CharacterDataHandler = start, end, text
     try:
         parser.Parse(xml_bytes, True)
@@ -98,17 +139,13 @@ def _assertion(failure: ET.Element, case: ET.Element, relative: str) -> None:
         raise ValueError("inconsistent Bench assertion result")
 
 
-def _verify(xml_bytes: bytes, exit_code: int, expected: set[str], *, red: bool) -> None:
-    if type(exit_code) is not int or exit_code != int(red):
-        raise ValueError("unexpected Bench exit code")
-    if not expected:
-        raise ValueError("empty expected Bench test inventory")
-    root = _read(xml_bytes)
-    seen = set()
+def _verify_document(root: ET.Element, expected: set[str], seen: set[str], *, red: bool) -> None:
+    count = 0
     for suite in (root if root.tag == "testsuites" else [root]):
         cases = suite.findall("testcase")
         if not cases:
             raise ValueError("empty Bench suite")
+        count += len(cases)
         _counts(suite, len(cases), len(cases) if red else 0)
         # Bench labels class suites with their dotted class and a timestamp. An opaque
         # suite label supplies no case identity, but a qualified label must not contradict it.
@@ -131,10 +168,20 @@ def _verify(xml_bytes: bytes, exit_code: int, expected: set[str], *, red: bool) 
                 raise ValueError("unexpected Bench test outcome")
             if red:
                 _assertion(failures[0], case, relative)
+    if root.tag == "testsuites":
+        _counts(root, count, count if red else 0)
+
+
+def _verify(xml_bytes: bytes, exit_code: int, expected: set[str], *, red: bool) -> None:
+    if type(exit_code) is not int or exit_code != int(red):
+        raise ValueError("unexpected Bench exit code")
+    if not expected:
+        raise ValueError("empty expected Bench test inventory")
+    seen = set()
+    for doc in junit_documents(xml_bytes):
+        _verify_document(_read(doc), expected, seen, red=red)
     if seen != expected:
         raise ValueError("incomplete Bench test inventory")
-    if root.tag == "testsuites":
-        _counts(root, len(seen), len(seen) if red else 0)
 
 
 def passing_suite(xml_bytes: bytes, exit_code: int, expected: set[str]) -> None:

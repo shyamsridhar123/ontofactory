@@ -13,11 +13,11 @@ import time
 import uuid
 from contextlib import ExitStack
 from pathlib import Path
-from xml.parsers import expat
 
 from ...pdd import bend_cell as cell
 from ...pdd.bend_app_tests import _mount
 from ...pdd.bend_build import _MAX_BINARY
+from .frappe_observations import MAX_XML_BYTES as _MAX_XML, junit_documents
 
 
 ERP_IMAGE = "frappe/erpnext@sha256:e7f76768e57aa7a3b270f1a3689bacc384b1de64c665776cacc4c98308926ce1"
@@ -28,7 +28,6 @@ _PYTHON = _BENCH + "/env/bin/python"
 _SITE = "test.localhost"
 _ISOLATION = "com.docker.network.bridge.gateway_mode_ipv4"
 _OWNER = "ontofactory.frappe.owner"
-_MAX_XML = 1024**2
 _MOUNT_DENY = {".git", ".ssh", ".aws", ".azure", ".docker", ".kube", ".gnupg",
                ".env", ".netrc", ".git-credentials", "id_rsa", "id_ed25519"}
 
@@ -87,14 +86,14 @@ def _protocol(app, executable_path, pin_env, digest, selection):
         raise ValueError("expected a SHA256 executable pin")
     if selection is None:
         return ["--app", app]
-    if not isinstance(selection, tuple) or len(selection) != 2:
-        raise ValueError("expected a module and test method")
-    module, method = selection
+    if not isinstance(selection, tuple) or len(selection) != 3:
+        raise ValueError("expected a module, class and test method")
+    module, class_name, method = selection
     if (not isinstance(module, str) or len(module) > 512 or not module.startswith(app + ".")
             or not all(_identifier(part) for part in module.split("."))
-            or not _identifier(method) or not method.startswith("test_")):
-        raise ValueError("expected a test method in a module beneath the Frappe app")
-    return ["--module", module, "--test", method]
+            or not _identifier(class_name) or not _identifier(method) or not method.startswith("test_")):
+        raise ValueError("expected a class and test method in a module beneath the Frappe app")
+    return ["--module", module, "--case", class_name, "--test", method]
 
 
 def _linked(info):
@@ -240,32 +239,11 @@ class _Docker:
 
 
 def _junit(xml):
-    if not 0 < len(xml) <= _MAX_XML:
-        raise RuntimeError("empty or oversized Frappe JUnit")
-    # Validate the envelope without constructing a tree or expanding a DTD. Preserve the
-    # original bytes; matching test identities, assertions and counts is a caller policy.
-    parser = expat.ParserCreate("UTF-8")
-    root = None
-    has_case = False
-
-    def element(name, attrs):
-        nonlocal root, has_case
-        if root is None:
-            root = name
-        if name == "testcase":
-            has_case = True
-
-    def reject_dtd(*args):
-        raise RuntimeError("unsafe Frappe JUnit doctype")
-
-    parser.StartElementHandler = element
-    parser.StartDoctypeDeclHandler = reject_dtd
+    # Check every envelope, but preserve Bench's original evidence for caller policy.
     try:
-        parser.Parse(xml, True)
-    except expat.ExpatError as exc:
-        raise RuntimeError("malformed Frappe JUnit") from exc
-    if root not in ("testsuite", "testsuites") or not has_case:
-        raise RuntimeError("missing Frappe JUnit suite or testcase")
+        junit_documents(xml, limit=_MAX_XML)
+    except ValueError as exc:
+        raise RuntimeError("invalid Frappe JUnit") from exc
     return xml
 
 
@@ -338,13 +316,15 @@ def service_images():
 
 
 def run_site(app_tree: Path, binary: Path, *, app: str, executable_sha256: str, reporter: Path,
-             executable_path: str, pin_env: str, checkout_roots: tuple[Path, ...], selection: tuple[str, str] | None = None) -> tuple[int, bytes]:
+             executable_path: str, pin_env: str, checkout_roots: tuple[Path, ...],
+             selection: tuple[str, str, str] | None = None) -> tuple[int, bytes]:
     """Run one suite or method against a fresh site and the supplied artifact, including on base.
 
     The caller must exclusively control the staged, credential-free sources throughout the
     call (app_tree contains the app package; reporter contains xmlrunner). Neither Git nor
     candidate code runs on the host. A trusted local Linux Docker engine with all three
-    image digests preloaded is required. Exit 1 with JUnit is evidence, not acceptance.
+    image digests preloaded is required. JUnit bytes contain one document per nonempty
+    test category. Exit 1 with JUnit is evidence, not acceptance.
     Setup, transport, report or teardown failures raise rather than returning test evidence.
     """
     goals = _protocol(app, executable_path, pin_env, executable_sha256, selection)

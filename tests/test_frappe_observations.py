@@ -1,5 +1,6 @@
-"""Synthetic Bench reports. The expected inventory and the process exit are host inputs."""
+"""Bench evidence, with the expected inventory and process exit supplied by the host."""
 
+from pathlib import Path
 from xml.etree import ElementTree as ET
 
 import pytest
@@ -57,6 +58,70 @@ def test_head_requires_all_and_only_expected_cases_across_suites():
             passing_suite(xml(root), 0, wrong)
 
 
+def test_stock_xmlrunner_documented_cases_across_bench_categories():
+    # Captured from the pinned Frappe reporting loop with unittest-xml-reporting 3.2.0:
+    # one UnitTestCase and one plain TestCase, same module and method, no database hooks.
+    stream = (Path(__file__).parent / "fixtures/frappe_bench_categories.xml").read_bytes()
+    expected = {f"sample_app.test_prices.{cls}.test_total" for cls in ("RetailPrices", "WholesalePrices")}
+    passing_suite(stream, 0, expected)
+    for wrong in (expected - {min(expected)}, expected | {SELECTED}):
+        with pytest.raises(ValueError):
+            passing_suite(stream, 0, wrong)
+
+
+def test_rollups_are_local_to_each_document_but_ids_are_unique_across_documents():
+    first, second = report(), report((OTHER_CLASS, [METHOD, "test_price"]))
+    expected = {SELECTED, f"{OTHER_CLASS}.{METHOD}", f"{OTHER_CLASS}.test_price"}
+    first.set("tests", "1")
+    second.set("tests", "2")
+    passing_suite(xml(first) + xml(second), 0, expected)
+    for level in (second, second[0]):
+        level.set("tests", "3")  # Stream total, not this category's count.
+        with pytest.raises(ValueError):
+            passing_suite(xml(first) + xml(second), 0, expected)
+        level.set("tests", "2")
+    with pytest.raises(ValueError):
+        passing_suite(xml(first) + xml(second) + xml(first), 0, expected)
+
+
+def test_comments_and_output_are_not_category_boundaries_or_witnesses():
+    root = report()
+    case = root[0][0]
+    case.append(ET.Comment('Example: <?xml version="1.0"?><failure/>'))
+    ET.SubElement(case, "system-out").text = "example-output"
+    payload = xml(root).replace(b"example-output", b'<![CDATA[<?xml version="1.0"?><testsuites/>]]>')
+    passing_suite(payload, 0, {SELECTED})
+    root[0].set("failures", "1")
+    with pytest.raises(ValueError):
+        failing_witness(xml(root), 1, SELECTED)
+
+
+@pytest.mark.parametrize("tail", [
+    b"extra text", b'<?xml version="1.0"?><testsuites>',
+    b'<?xml version="1.0"?><testsuites/>',
+])
+def test_valid_first_category_does_not_hide_trailing_data_or_an_empty_category(tail):
+    with pytest.raises(ValueError):
+        passing_suite(xml(report()) + tail, 0, {SELECTED})
+
+
+@pytest.mark.parametrize("markup", [b'<!DOCTYPE testsuites>', b'<?unwanted instruction?>'])
+def test_later_categories_do_not_bypass_markup_checks(markup):
+    second = xml(report((OTHER_CLASS, [METHOD]))).replace(b"<testsuites>", markup + b"<testsuites>")
+    with pytest.raises(ValueError):
+        passing_suite(xml(report()) + second, 0, {SELECTED, f"{OTHER_CLASS}.{METHOD}"})
+
+
+def test_pinned_category_and_total_byte_limits():
+    docs = [xml(report((CLASS, [f"test_{i}"]))) for i in range(5)]
+    expected = {f"{CLASS}.test_{i}" for i in range(4)}
+    passing_suite(b"".join(docs[:4]), 0, expected)
+    with pytest.raises(ValueError, match="too many"):
+        passing_suite(b"".join(docs), 0, expected | {f"{CLASS}.test_4"})
+    with pytest.raises(ValueError, match="oversized"):
+        passing_suite(docs[0].ljust(1024 * 1024) + docs[1], 0, {f"{CLASS}.test_0", f"{CLASS}.test_1"})
+
+
 def test_selected_is_red_only_on_base_and_green_only_on_head():
     base = xml(report(red=True)).replace(TRACE.encode(), b"<![CDATA[" + TRACE.encode() + b"]]>")
     head = xml(report())
@@ -67,6 +132,8 @@ def test_selected_is_red_only_on_base_and_green_only_on_head():
         passing_suite(base, 0, {SELECTED})
     with pytest.raises(ValueError):
         failing_witness(head, 1, SELECTED)
+    with pytest.raises(ValueError):
+        failing_witness(base + base, 1, SELECTED)
 
 
 def test_module_and_method_bind_the_witness_even_without_optional_metadata():
@@ -259,7 +326,7 @@ def test_size_limit_applies_even_to_an_otherwise_valid_report():
     '<!DOCTYPE testsuites [<!ENTITY x "sensitive-marker">]>',
     '<!DOCTYPE testsuites SYSTEM "file:///sensitive-marker">',
     '<!DOCTYPE testsuites [<!ENTITY % secret SYSTEM "file:///sensitive-marker">%secret;]>',
-    '<?hidden sensitive-marker?>', '<!--sensitive-marker-->', '<?xml version="1.0" encoding="other"?>',
+    '<?hidden sensitive-marker?>', '<?xml version="1.0" encoding="other"?>',
 ])
 @pytest.mark.parametrize("encoding", ["utf-8", "utf-16"])
 def test_declarations_cannot_hide_data_or_expand_entities(prefix, encoding):

@@ -78,6 +78,10 @@ def _stage(git, tree, dest):
         if git.blob(tree, path):
             raise ValueError("nonempty Frappe marker")
         p.touch(exist_ok=False)
+        if os.name != "nt":
+            p.chmod(0o755 if tree[path][0] == b"100755" else 0o644)
+            for parent in PurePosixPath(path).parents:
+                (dest / parent).chmod(0o755)
 
 
 def _test_ids(git, tree, path):
@@ -164,8 +168,8 @@ def _exercise_sites(base_app, app, elf, witness, expected, options):
     from .frappe_bench_cell import run_site
     from .frappe_observations import passing_suite, failing_witness
 
-    module, _, method = witness.rsplit(".", 2)
-    selection = (module, method)
+    module, class_name, method = witness.rsplit(".", 2)
+    selection = (module, class_name, method)
     red_rc, red_xml = run_site(base_app, elf, selection=selection, **options)
     failing_witness(red_xml, red_rc, witness)
     green_rc, green_xml = run_site(app, elf, selection=selection, **options)

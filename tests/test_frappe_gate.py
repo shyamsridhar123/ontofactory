@@ -1,11 +1,15 @@
 """Synthetic project fixtures for the Frappe qualification gate."""
 
 import hashlib
+import os
+import time
 from types import SimpleNamespace
 
 import pytest
 
 from ontofactory.adapters.frappe import frappe_gate as gate
+from ontofactory.pdd.bend_app_snapshot import GitInputs
+from test_pdd_bend import git
 
 
 class Tree:
@@ -80,6 +84,35 @@ def test_hidden_markers_must_be_empty_and_links_or_case_aliases_refused():
         gate.runtime_files(git, tree, "orders", "pilot/test_adapter.py")
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX staging modes")
+def test_staging_normalizes_nested_marker_only_directories_without_changing_checkout(tmp_path):
+    repo, staged = tmp_path / "source", tmp_path / "staged"
+    files = sample() | {"orders/helpers/empty/nested/.gitkeep": b""}
+    executable_marker = "orders/helpers/.frappe"
+    old_mask = os.umask(0o077)
+    try:
+        for path, data in files.items():
+            target = repo / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        git(repo, "init", "-q")
+        git(repo, "add", ".")
+        git(repo, "update-index", "--chmod=+x", executable_marker)
+        inputs = GitInputs(repo, tmp_path, time.monotonic() + 60)
+        tree = inputs.tree(git(repo, "write-tree").decode().strip())
+        gate._stage(inputs, gate.runtime_files(inputs, tree, "orders", "pilot/test_adapter.py"), staged)
+    finally:
+        os.umask(old_mask)
+
+    for path in staged.rglob("*"):
+        relative = path.relative_to(staged)
+        executable = path.is_dir() or relative.as_posix() == executable_marker
+        assert path.stat().st_mode & 0o777 == (0o755 if executable else 0o644)
+        assert (repo / relative).stat().st_mode & 0o777 == (0o700 if path.is_dir() else 0o600)
+    for path, data in files.items():
+        assert (staged / path).read_bytes() == (repo / path).read_bytes() == data
+
+
 def test_shared_mapping_does_not_double_count_tests_and_unknown_selector_is_rejected():
     w = "orders/test_order.py::TestOrder::test_submit"
     a = "pilot/test_adapter.py::test_checked"
@@ -92,33 +125,37 @@ def test_shared_mapping_does_not_double_count_tests_and_unknown_selector_is_reje
         gate.required(m, p, *gate.inventory(git, tree, p.app, p.runtime_tests))
 
 
-def test_green_in_the_full_suite_cannot_replace_isolated_head_witness(monkeypatch):
-    from ontofactory.adapters.frappe import frappe_bench_cell as bench, frappe_observations as observed
+@pytest.mark.parametrize("green_witness", [True, False], ids=["full-suite", "isolated-head-failed"])
+def test_exercise_sites_isolates_the_selected_class_before_the_full_suite(monkeypatch, green_witness):
+    from ontofactory.adapters.frappe import frappe_bench_cell as bench
+    from test_frappe_observations import CLASS, METHOD, SELECTED, report, xml
 
+    module, class_name = CLASS.rsplit(".", 1)
+    selected = (module, class_name, METHOD)
+    sibling = module + ".OtherWidgets"
+    expected = {SELECTED, f"{sibling}.{METHOD}"}
     logs = []
 
     def run(tree, binary, *, selection):
         logs.append((tree, selection))
-        return (1, b"rejected") if selection else (0, b"green")
+        if selection is None:
+            return 0, xml(report((CLASS, [METHOD]), (sibling, [METHOD])))
+        assert selection == selected
+        red = tree == "base" or not green_witness
+        return int(red), xml(report(red=red))
 
     monkeypatch.setattr(bench, "run_site", run)
-    monkeypatch.setattr(observed, "failing_witness", lambda *a: None)
-
-    def passing(xml, rc, ids):
-        if rc:
-            raise ValueError("only passed later in a suite")
-
-    monkeypatch.setattr(observed, "passing_suite", passing)
-    with pytest.raises(ValueError, match="only passed later"):
-        gate._exercise_sites("base", "head", "bin", "sample.test_orders.Case.test_order", set(), {})
-    assert logs == [
-        ("base", ("sample.test_orders", "test_order")),
-        ("head", ("sample.test_orders", "test_order")),
-    ]
+    if green_witness:
+        gate._exercise_sites("base", "head", "bin", SELECTED, expected, {})
+        assert logs == [("base", selected), ("head", selected), ("head", None)]
+    else:
+        with pytest.raises(ValueError, match="exit code"):
+            gate._exercise_sites("base", "head", "bin", SELECTED, expected, {})
+        assert logs == [("base", selected), ("head", selected)]
 
 
 def test_reporter_copy_not_dependent_on_operator_umask(tmp_path):
-    import os, json
+    import json
 
     source = tmp_path / "source"
     dest = tmp_path / "staged"

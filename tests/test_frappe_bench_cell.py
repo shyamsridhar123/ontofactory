@@ -33,10 +33,11 @@ def inputs(tmp_path):
     {"executable_path": "/opt/other/discount"}, {"executable_path": "/opt/sample/../sample/discount"},
     {"executable_path": "/opt/sample/discount,readonly=false"}, {"pin_env": "PYTHONPATH"},
     {"pin_env": "OTHER_BEND_SHA256"}, {"executable_sha256": "0" * 64}, {"executable_sha256": "a\n"},
-    {"selection": ("samplex.tests", "test_one")}, {"selection": ("sample..tests", "test_one")},
-    {"selection": ("sample", "test_one")}, {"selection": ("sample.class", "test_one")},
-    {"selection": ("sample.tests", "__init__")}, {"selection": ("sample.tests", "test_x;echo")},
-    {"selection": ["sample.tests", "test_one"]}, {"selection": ("sample.tests",)},
+    {"selection": ("samplex.tests", "Orders", "test_one")}, {"selection": ("sample..tests", "Orders", "test_one")},
+    {"selection": ("sample", "Orders", "test_one")}, {"selection": ("sample.class", "Orders", "test_one")},
+    {"selection": ("sample.tests", "Orders", "__init__")}, {"selection": ("sample.tests", "Orders", "test_x;echo")},
+    {"selection": ("sample.tests", "other.Orders", "test_one")}, {"selection": ("sample.tests", "class", "test_one")},
+    {"selection": ["sample.tests", "Orders", "test_one"]}, {"selection": ("sample.tests", "test_one")},
 ])
 def test_invalid_inputs_never_stage_or_launch(inputs, override, monkeypatch):
     monkeypatch.setattr(runner.tempfile, "TemporaryDirectory", lambda **kw: pytest.fail("staged invalid inputs"))
@@ -155,9 +156,11 @@ def test_bench_and_capture_protocol(inputs, daemon, selected, monkeypatch):
     for key in ("DOCKER_CONTEXT", "DOCKER_HOST", "DOCKER_CONFIG", "GH_TOKEN", "HTTP_PROXY"):
         monkeypatch.setenv(key, "must-not-use")
     if selected:
-        inputs["selection"] = ("sample.tests.test_orders", "test_one")
+        inputs["selection"] = ("sample.tests.test_orders", "Orders", "test_one")
         daemon.xml = b'<testsuite><testcase name="test_one"><failure type="AssertionError"/></testcase></testsuite>'
         daemon.exit = 1
+    else:
+        daemon.xml = (Path(__file__).parent / "fixtures/frappe_bench_categories.xml").read_bytes()
     assert runner.run_site(**inputs) == (daemon.exit, daemon.xml)
     assert not daemon.labels and len(daemon.created) == 4
     removals = [a[-1] for a in daemon.calls if a[0] == "rm" or a[:2] == ["network", "rm"]]
@@ -185,7 +188,8 @@ def test_bench_and_capture_protocol(inputs, daemon, selected, monkeypatch):
     assert "migrate" in bench[1] and bench[2][-3:] == ["set-config", "allow_tests", "true"]
     args = bench[3]
     assert args[args.index("run-tests") + 1:args.index("--junit-xml-output")] == (
-        ["--module", "sample.tests.test_orders", "--test", "test_one"] if selected else ["--app", "sample"])
+        ["--module", "sample.tests.test_orders", "--case", "Orders", "--test", "test_one"]
+        if selected else ["--app", "sample"])
     assert args[-1].startswith("/tmp/") and args[-1].endswith(".xml")
 
 
