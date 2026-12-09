@@ -372,10 +372,11 @@ class Runner:
                         raise ValueError("cannot rewind across a merged or unresolved request; reconcile the pull request")
                     self._bend_lease.save_delivery(reset)
             self._restart(item, restart_from)
-        if self._bend_lease is not None and item.done("decide"):
+        if self._bend_lease is not None:
             from .bend_gate import refresh_stage
             from .bend_release import audit_progress
-            refresh_stage(self, item, reset=True)
+            if item.done("decide"):
+                refresh_stage(self, item, reset=True)
             audit_progress(self, item)
         self._human = person
         day = self.clock.now().date().isoformat()

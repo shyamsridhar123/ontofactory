@@ -415,20 +415,29 @@ def abort_pending(lease):
 def audit_progress(runner, item):
     """A lifecycle file alone is not proof that the external actions took place."""
     journal = runner._bend_lease.delivery_checkpoint()
-    if any(item.done(s) for s in ("pr", "ci", "approve", "merge", "deploy", "smoke")):
+
+    def revoke():
+        policy = runner._bend_transport_policy
+        if policy:
+            require_binding(runner, policy)
+
+        def save(**fields):
+            journal.update(fields)
+            runner._bend_lease.save_delivery(journal)
+
+        _revoke_check(runner.github, policy, journal, save)
+
+    completed = any(item.done(s) for s in ("pr", "ci", "approve", "merge", "deploy", "smoke"))
+    if journal.get("revoking"):
+        revoke()
+    if completed or journal.get("attempt"):
         try:
             require_single_enrollment(runner.repo, runner.config, item.id)
         except (ValueError, OSError):
-            policy = runner._bend_transport_policy
-            if policy:
-                require_binding(runner, policy)
-
-            def save(**fields):
-                journal.update(fields)
-                runner._bend_lease.save_delivery(journal)
-
-            _revoke_check(runner.github, policy, journal, save)
+            if journal.get("attempt"):
+                revoke()
             raise
+    if completed:
         context = journal.get("context", {})
         if (context.get("head") != item.metrics.get("bend_receipt_commit")
                 or context.get("gate") != item.metrics.get("bend_gate_sha256")):

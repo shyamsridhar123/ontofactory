@@ -174,3 +174,44 @@ def test_completed_delivery_resume_rechecks_current_inventory(delivery):
         bend_release.audit_progress(d.r, d.i)
     assert not d.lease.delivery_checkpoint().get("check")
     assert ("finish", (d.head, 421, 57, None)) in events
+
+
+def test_resume_reconciles_check_after_verify_rewind_and_retries_provider(delivery, monkeypatch):
+    from ontofactory.lifecycle import runner as lifecycle
+    from ontofactory.lifecycle.model import STAGES, Item, Stage, WorkItem, load, save_items
+
+    d, _, events = delivery
+    issued_ci(d)
+    ticket = d.lease.delivery_checkpoint()["attempt"]
+    issue = WorkItem(id=d.i.id, title="Reviewed discount")
+    item = Item(id=issue.id, stages=[Stage(s, "passed") for s in STAGES[:STAGES.index("approve")]],
+                metrics=dict(issue_sha=lifecycle._issue_sha(issue), bend_epoch=d.gate["epoch"],
+                             bend_receipt_commit=d.head, bend_gate_sha256=d.pin))
+    record = d.repo.parent / "history.json"
+    save_items(record, [item])
+    monkeypatch.setattr(lifecycle, "_default_commit", lambda: d.r.commit)
+    runner = lifecycle.Runner(d.repo, d.r.config, engine=SimpleNamespace(cell=True), github=d.gh, record_path=record)
+    runner._bend_lease, runner._bend_transport_policy = d.lease, d.p
+    monkeypatch.setattr(runner, "_route_lines", lambda _: [dict(verdict="proof")])
+    monkeypatch.setattr(runner, "_work_item", lambda *a, **k: issue)
+    (d.repo / ".ontofactory/config.toml").write_text('[pdd]\nbend_items = ["SALE", "LIMIT"]\n')
+    finish = d.gh.finish_bend_check
+
+    def offline(*args):
+        assert args == (d.head, 421, 57, None)
+        raise ConnectionError("provider offline")
+
+    monkeypatch.setattr(d.gh, "finish_bend_check", offline)
+    with pytest.raises(ConnectionError, match="provider offline"):
+        runner._run_item(item.id, None, None, "implement", None, 0)
+    rewound = load(record).item(item.id)
+    assert rewound.done("implement") and not any(rewound.done(s) for s in ("verify", "pr", "ci"))
+    pending = d.lease.delivery_checkpoint()
+    assert not pending["check"] and pending["revoking"] == ticket
+
+    # Restoring enrollment does not cancel an already-started revocation.
+    (d.repo / ".ontofactory/config.toml").write_text('[pdd]\nbend_items = ["SALE"]\n')
+    monkeypatch.setattr(d.gh, "finish_bend_check", finish)
+    runner._run_item(item.id, None, None, "implement", None, 0)
+    assert events == [("finish", (d.head, 421, 57, None))]
+    assert not d.lease.delivery_checkpoint()["revoking"]
