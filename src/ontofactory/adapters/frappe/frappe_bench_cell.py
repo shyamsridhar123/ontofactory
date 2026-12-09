@@ -15,9 +15,9 @@ from contextlib import ExitStack
 from pathlib import Path
 from xml.parsers import expat
 
-from . import bend_cell as cell
-from .bend_app_tests import _mount
-from .bend_build import _MAX_BINARY
+from ...pdd import bend_cell as cell
+from ...pdd.bend_app_tests import _mount
+from ...pdd.bend_build import _MAX_BINARY
 
 
 ERP_IMAGE = "frappe/erpnext@sha256:e7f76768e57aa7a3b270f1a3689bacc384b1de64c665776cacc4c98308926ce1"

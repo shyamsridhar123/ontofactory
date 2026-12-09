@@ -4,7 +4,7 @@ from xml.etree import ElementTree as ET
 
 import pytest
 
-from ontofactory.pdd.frappe_observations import failing_witness, passing_suite
+from ontofactory.adapters.frappe.frappe_observations import failing_witness, passing_suite
 
 
 CLASS = "sample_app.setup.test_widgets.TestWidgets"

@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from ontofactory.pdd import bend_build
-from ontofactory.pdd.frappe_profile import load_profile
+from ontofactory.adapters.frappe.frappe_profile import load_profile
 from test_bend_build import ENTRY, IO, case, elf
 from test_bend_manifest import ITEM, SUBJECT, snapshot
 from test_pdd_bend import git
@@ -21,9 +21,9 @@ def sha(raw):
 
 
 @pytest.fixture
-def operator(tmp_path):
-    # Windows Temp may have shared ACLs. Exercise the real checks on a disposable private directory.
-    with tempfile.TemporaryDirectory(dir=Path.home() if os.name == "nt" else tmp_path) as directory:
+def operator(tmp_path_factory):
+    # Keep operator files outside the candidate repository on both platforms. Windows Temp may have shared ACLs.
+    with tempfile.TemporaryDirectory(dir=Path.home() if os.name == "nt" else tmp_path_factory.getbasetemp()) as directory:
         state = Path(directory)
         reporter = state / "reporter"
         reporter.mkdir(mode=0o700)

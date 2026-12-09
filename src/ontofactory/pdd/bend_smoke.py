@@ -1,8 +1,6 @@
-"""Fixed discount release smoke and a separate, CI-only Frappe package rehearsal."""
+"""Fixed discount release smoke."""
 from __future__ import annotations
 
-import hashlib
-import json
 import os
 import tempfile
 import time
@@ -11,46 +9,6 @@ from pathlib import Path
 
 from . import bend_cell as cell
 from .bend_app_tests import _mount
-
-
-def recheck_frappe_package(git, tree, profile, glue, binary, binary_sha256):
-    """Rehearse the reviewed witness on the CI package. Return the exact files and their mode/hash index.
-
-    This runs before CI attestation, not against an activated release. Nothing here updates a destination.
-    """
-    from .bend_app_tests import _program
-    from .bend_build import _elf, _MAX_BINARY
-    from .frappe_bench_cell import run_site
-    from .frappe_gate import _dotted, _stage, copy_reporter, runtime_files
-    from .frappe_observations import passing_suite
-
-    runtime = runtime_files(git, tree, profile.app, profile.runtime_tests)
-    if not {profile.app + "/hooks.py", profile.witness.split("::")[0], profile.runtime_tests, *glue} <= runtime.keys():
-        raise ValueError("missing reviewed Frappe hook, glue or test in CI package")
-    if type(binary) is not bytes or len(binary) > _MAX_BINARY or hashlib.sha256(binary).hexdigest() != binary_sha256:
-        raise ValueError("Frappe CI executable does not match the application gate")
-    _elf(binary)
-    # Stage beside the CI checkout, never in the app, the original checkout or the reporter.
-    if any(git.private.is_relative_to(path) for path in (git.repo, profile.checkout, profile.reporter)):
-        raise ValueError("Frappe CI staging overlaps protected inputs")
-    with tempfile.TemporaryDirectory(prefix="rehearsal-", dir=git.private) as tmp:
-        work = Path(tmp)
-        package, reporter = work / "app", work / "reporter"
-        _stage(git, runtime, package)  # Applies the same path, mode and materialized-size checks as the gate.
-        files = {path: git.blob(runtime, path) for path in runtime}
-        index = {path: [meta[0].decode("ascii"), hashlib.sha256(files[path]).hexdigest()]
-                 for path, meta in runtime.items()}
-        encoded = json.dumps(index, sort_keys=True, separators=(",", ":")).encode()
-        if hashlib.sha256(encoded).hexdigest() != profile.head_runtime_sha256:
-            raise ValueError("Frappe CI package differs from the operator-reviewed runtime")
-        copy_reporter(profile.reporter, reporter, profile.reporter_sha256)
-        witness = _dotted(profile.witness)
-        module, _, method = witness.rsplit(".", 2)
-        rc, xml = run_site(package, _program(work, "policy", binary), app=profile.app, reporter=reporter,
-                           executable_sha256=binary_sha256, executable_path=profile.executable_path,
-                           pin_env=profile.pin_env, checkout_roots=(git.repo, profile.checkout), selection=(module, method))
-        passing_suite(xml, rc, {witness})
-    return files, index
 
 
 _SUCCESS = b"discount-smoke-v1: passed\n"

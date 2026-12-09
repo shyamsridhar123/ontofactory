@@ -4,7 +4,7 @@ Use this path when an enrolled Bend component is called from a Frappe applicatio
 
 ## Local qualification (does not grant approval)
 
-1. Start with a trusted factory installation, clean target checkout, explicit item, exact base commit and reviewed head. Preload the fixed Linux/amd64 compiler, adapter-test, ERPNext, MariaDB and Redis images named in `pdd/bend_build.py`, `pdd/bend_app_tests.py` and `pdd/frappe_bench_cell.py` from a trusted source. The run never pulls images.
+1. Start with a trusted factory installation, clean target checkout, explicit item, exact base commit and reviewed head. Preload the fixed Linux/amd64 compiler, adapter-test, ERPNext, MariaDB and Redis images named in `pdd/bend_build.py`, `pdd/bend_app_tests.py` and `adapters/frappe/frappe_bench_cell.py` from a trusted source. The run never pulls images.
 2. Review the **exact IO source** and its import of the subject function, the Python caller/adapter, the package (including all tests), witness selector, and reporter sources. This review of IO behavior is essential: a hash identifies the bytes, but does not establish that the IO delegates to the proved function. Provide a private directory containing just the approved `xmlrunner/` Python sources, outside every Git tree. Never mount a whole Python environment, credentials, Docker socket or an operator home into a test cell.
 3. Prepare one private, operator-owned UTF-8 JSON profile outside Git. Each profile is bound to the exact checkout; it does not persist enrollment. Relative paths, links, unknown keys and duplicate keys are rejected. The following field descriptions are an inventory rather than an executable example:
 

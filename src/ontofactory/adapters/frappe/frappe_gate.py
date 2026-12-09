@@ -11,10 +11,10 @@ import tempfile
 import time
 from pathlib import Path, PurePosixPath
 
-from ..lifecycle import integrity
-from . import bend_app_tests as checks
-from .bend_app_snapshot import GitInputs
-from .bend_manifest import _checked_path, _validate_file_set
+from ...lifecycle import integrity
+from ...pdd import bend_app_tests as checks
+from ...pdd.bend_app_snapshot import GitInputs
+from ...pdd.bend_manifest import _checked_path, _validate_file_set
 
 
 def _hash(data):

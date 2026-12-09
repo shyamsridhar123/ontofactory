@@ -10,9 +10,9 @@ import stat
 from dataclasses import dataclass
 from pathlib import Path
 
-from ..config import _operator_owned, _outside_git, _release_path
-from .bend import _git
-from .bend_manifest import _SYMBOL, _parts, _unique_pairs, _validate_file_set, validate_items
+from ...config import _operator_owned, _outside_git, _release_path
+from ...pdd.bend import _git
+from ...pdd.bend_manifest import _SYMBOL, _parts, _unique_pairs, _validate_file_set, validate_items
 
 _KEYS = set(("version checkout item app subject entrypoint entry io_sha256 reporter reporter_sha256 witness "
              "runtime_tests base_commit head_runtime_sha256 base_runtime_sha256").split())
@@ -72,7 +72,7 @@ def _selectors(data):
 
 
 def _require_bound_checkout(root: Path, bound: Path) -> None:
-    from ..lifecycle.bend_state import _inspect
+    from ...lifecycle.bend_state import _inspect
 
     if bound != root or not bound.samefile(root):
         raise ValueError("Frappe profile is bound to another checkout")
@@ -90,8 +90,8 @@ def load_profile(path: Path, checkout: Path) -> FrappeProfile:
     reporter and base/head runtime pins are expected digests: the caller must verify its actual staged trees.
     Loading a profile executes no repository code, provisions nothing and grants no delivery authority.
     """
-    from ..lifecycle.bend_state import _digest, _directory, _inspect, _windows_acl
-    from ..lifecycle.integrity import _commit
+    from ...lifecycle.bend_state import _digest, _directory, _inspect, _windows_acl
+    from ...lifecycle.integrity import _commit
 
     path = _release_path(str(path))
     root = _directory(checkout)

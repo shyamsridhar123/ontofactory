@@ -26,7 +26,7 @@ from . import bend_cell as cell
 from .bend import _copy_blobs, _git
 from .bend_evidence import BendIdentity, accepted_host_laws
 from .bend_manifest import BendManifest, _validate_file_set, load_manifest
-from .frappe_profile import FrappeProfile, _require_bound_checkout
+from ..adapters import backend_for_profile
 
 CPU_IMAGE = "sha256:b7b61702f045c81e8b9bea8614fd737c7371e9eb95d20e939c1abbb7878bb738"
 _OUTPUT = "/var/tmp/bend-runtime"
@@ -183,7 +183,7 @@ def _compile(repo: Path, source: Path, image: str, entry: str, timeout_s: float)
 
 def build_bend(root: Path, manifest: BendManifest, *, revision: str, evidence: bytes, host_record_sha256: str,
                expected_approval: str, image: str, entry: str, timeout_s: float = 120,
-               reviewed_profile: FrappeProfile | None = None) -> BendArtifact:
+               reviewed_profile=None) -> BendArtifact:
     """Build only a declared IO source of the accepted closure, at the still-current full Git commit.
 
     Supply approval, evidence-byte and image pins independently from trusted host state.
@@ -207,9 +207,7 @@ def build_bend(root: Path, manifest: BendManifest, *, revision: str, evidence: b
         from ..lifecycle.bend_state import _directory
 
         root = _directory(root)
-        if not isinstance(reviewed_profile, FrappeProfile):
-            raise ValueError("expected an operator-reviewed Frappe profile")
-        _require_bound_checkout(root, reviewed_profile.checkout)
+        backend_for_profile(reviewed_profile).validate_checkout(root, reviewed_profile)
     git = shutil.which("git")
     if (not git or not Path(git).is_absolute() or not cell._outside_inputs(Path(git).resolve(), root)
             or (os.name == "nt" and Path(git).suffix.lower() != ".exe")):
@@ -245,10 +243,7 @@ def build_bend(root: Path, manifest: BendManifest, *, revision: str, evidence: b
         if reviewed_profile is None:
             _require_delegating_entry(work, m, entry)
         else:
-            p = reviewed_profile
-            if (entry != p.entry or m.item != p.item or m.subject != p.subject or m.entrypoint != p.entrypoint
-                    or hashlib.sha256((work / entry).read_bytes()).hexdigest() != p.io_sha256):
-                raise ValueError("committed IO does not match the operator-reviewed Frappe profile")
+            backend_for_profile(reviewed_profile).validate_io(work, m, entry, reviewed_profile)
         production = {m.subject, *sources}
         for path in set(files) - production:
             (work / path).unlink()

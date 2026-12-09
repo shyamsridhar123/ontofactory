@@ -1,4 +1,4 @@
-"""Host-only discount delivery and profile-bound Frappe CI; checkout commands never decide release."""
+"""Host-only discount delivery and profile-bound Profile-bound CI; checkout commands never decide release."""
 from __future__ import annotations
 
 import hashlib
@@ -8,6 +8,7 @@ import re
 import time
 from pathlib import Path
 
+from ..adapters import backend_for_profile
 from ..config import load_config
 from ..pdd.bend import check_bend
 from ..pdd.bend_app_snapshot import GitInputs
@@ -51,21 +52,19 @@ def _glue_paths(repo, manifest, profile):
         raise ValueError("delivery manifest changed since load")
     glue = json.loads(raw)["glue"]
     if profile is not None:
-        if ((manifest.item, manifest.subject, manifest.entrypoint) != (profile.item, profile.subject, profile.entrypoint)
-                or not glue or not all(p.startswith(profile.app + "/") for p in glue)):
-            raise ValueError("Frappe delivery requires the reviewed subject, entrypoint and in-package glue")
+        backend_for_profile(profile).validate_glue(manifest, profile, glue)
     elif glue != ["bridge.py"] or manifest.entrypoint != "permit":
         raise ValueError("only the approved Python discount bridge/permit release interface is supported")
     return glue
 
 
 def _check_ci_client_path(*checkouts):
-    # The Bench cell sees a staged package, not the paths to either untrusted checkout.
+    # The application cell sees a staged package, not the paths to either untrusted checkout.
     clients = ("git.exe", "docker.exe") if os.name == "nt" else ("git", "docker")
     for folder in map(Path, os.get_exec_path()):
         if folder.is_absolute() and any((folder / name).resolve().is_relative_to(root)
                                         for name in clients for root in checkouts):
-            raise ValueError("Frappe CI host tools cannot come from an application checkout")
+            raise ValueError("Profile-bound CI host tools cannot come from an application checkout")
 
 
 def require_binding(runner, policy):
@@ -201,14 +200,14 @@ class Delivery:
             # A qualification profile is not permission to publish the app. Inspect an operator-opened PR only.
             number = self.gh.find_release_pr(self.branch, self.p.base_branch)
             if number is None:
-                return "waiting", "Frappe CI requires an operator-published same-repository PR for the exact receipt head"
+                return "waiting", "Profile-bound CI requires an operator-published same-repository PR for the exact receipt head"
             if self.journal.get("pr") not in (None, number):
-                raise ValueError("Frappe CI pull request differs from the protected PR identity")
+                raise ValueError("Profile-bound CI pull request differs from the protected PR identity")
             self.journal = {**self.journal, "pr": number}
             self.view(merged=False)
             self.save(pr=number)
             self.i.pr_url = f"https://github.com/{self.p.repository}/pull/{number}"
-            return "passed", f"confirmed existing PR {number} for Frappe CI; no publication by the factory"
+            return "passed", f"confirmed existing PR {number} for Profile-bound CI; no publication by the factory"
         bend_transport.push_head(self.repo, self.p, self.gh, self.branch, self.head)
         body = self.r._pr_body(self.i, receipts._encoded(self.receipt)["receipt.md"].decode())
         if self.journal.get("pr"):
@@ -281,9 +280,9 @@ class Delivery:
                 if profile is None:
                     files = {p: git.blob(tree, p) for p in glue_paths}
                 else:
-                    from ..pdd.bend_smoke import recheck_frappe_package
+                    backend = backend_for_profile(profile)
                     self.profile(m.item)  # Do not start another site after the qualification profile is withdrawn.
-                    files, ci["frappe_runtime"] = recheck_frappe_package(
+                    files, ci[backend.package_record_key] = backend.recheck_package(
                         git, tree, profile, glue_paths, built.binary, fresh["binary_sha256"])
                 ci["glue"] = {p: _sha(files[p]) for p in glue_paths}
             self.view(merged=False)
@@ -321,8 +320,10 @@ class Delivery:
         kernel = self.lease.release_blob("kernel", ci["gate"]["kernel_sha256"])
         manifest = load_manifest(self.repo, self.r.config.pdd.specs_dir, self.i.id)
         profile = self.profile(manifest.item)
-        if profile is not None and _sha(_wire(ci.get("frappe_runtime"))) != profile.head_runtime_sha256:
-            raise ValueError("protected CI package does not match the current Frappe profile")
+        if profile is not None:
+            index = ci.get(backend_for_profile(profile).package_record_key)
+            if _sha(_wire(index)) != profile.head_runtime_sha256:
+                raise ValueError("protected CI package does not match the current application profile")
         evidence = make_receipt(manifest, ci["gate"], kernel, _sha(_wire(ci["gate"])))
         if evidence["kernel"]["diagnostics_sha256"] != ci["diagnostics"]:
             raise ValueError("missing matching independent kernel evidence")

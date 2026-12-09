@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from ontofactory.pdd import frappe_bench_cell as runner
+from ontofactory.adapters.frappe import frappe_bench_cell as runner
 from ontofactory.pdd.bend_cell import CellResult
 
 

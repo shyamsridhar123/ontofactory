@@ -6,6 +6,7 @@ import re
 import tempfile
 from pathlib import Path
 
+from ..adapters import backend_for_profile, qualification_backends
 from ..pdd.bend import _git, check_bend
 from ..pdd.bend_app_tests import PYTHON_IMAGE, run_application_tests
 from ..pdd.bend_build import CPU_IMAGE, build_bend
@@ -104,29 +105,30 @@ def entrypoint(manifest):
 
 def application_profile(repo, config, item):
     """Only a host-set path may authorize the service network; target commands are never executed."""
-    from ..pdd.frappe_profile import load_profile
-
-    path = os.environ.get("ONTOFACTORY_FRAPPE_PROFILE")
-    if path is None:
+    selected = [(backend, os.environ[backend.profile_env]) for backend in qualification_backends()
+                if backend.profile_env in os.environ]
+    if not selected:
         if config.tests.command or config.tests.trusted_command or config.tests.reset_command:
             raise ValueError("Bend verification does not run checkout-configured host test commands")
         return None
-    profile = load_profile(Path(path), Path(repo))
+    if len(selected) != 1:
+        raise ValueError("multiple application verification profiles configured")
+    backend, path = selected[0]
+    profile = backend.load_profile(Path(path), Path(repo))
     if profile.item != item or profile.app != config.project.app_package:
-        raise ValueError("Frappe profile does not match the selected item and application")
+        raise ValueError("application profile does not match the selected item and application")
     return profile
 
 
 def matches_profile(gate, profile):
-    from ..pdd.frappe_bench_cell import service_images
-
     if profile is None:
         return gate.get("version") == 1 and "application_profile_sha256" not in gate
+    backend = backend_for_profile(profile)
     return (
         gate.get("version") == 2
-        and gate.get("application_backend") == "frappe-bench-v1"
+        and gate.get("application_backend") == backend.backend_id
         and gate.get("application_profile_sha256") == profile.sha256
-        and gate.get("service_images") == service_images()
+        and gate.get("service_images") == backend.service_images()
     )
 
 
@@ -175,10 +177,9 @@ def application_check(repo, config, m, approval, base, rev, kernel, kernel_pin, 
     rules = _policy(repo, config, m.item, base, rev)
     if profile is not None:
         original_checkout = profile.checkout
-        from ..pdd.frappe_bench_cell import service_images
-        from ..pdd.frappe_gate import run_frappe_tests
+        backend = backend_for_profile(profile)
         if profile.item != m.item or profile.app != config.project.app_package or profile.base_commit != base:
-            raise ValueError("Frappe profile differs from verification context")
+            raise ValueError("application profile differs from verification context")
         # For a temporary authenticated CI checkout, verify both exact commits before rebinding
         # the in-memory location. Never persist this copy, or let a candidate choose its source policy.
         if repo.resolve() != profile.checkout:
@@ -186,7 +187,7 @@ def application_check(repo, config, m, approval, base, rev, kernel, kernel_pin, 
             if (application_profile(profile.checkout, config, m.item) != profile
                     or head_commit(profile.checkout) != rev
                     or base_commit(profile.checkout, config, rev) != base):
-                raise ValueError("Frappe CI inputs differ from the operator-bound candidate")
+                raise ValueError("profiled CI inputs differ from the operator-bound candidate")
             profile = replace(profile, checkout=repo.resolve())
     built = build_bend(repo, m, revision=rev, evidence=kernel, host_record_sha256=kernel_pin,
                        expected_approval=approval.native_sha256, image=CPU_IMAGE, entry=entrypoint(m),
@@ -194,7 +195,7 @@ def application_check(repo, config, m, approval, base, rev, kernel, kernel_pin, 
     if profile is None:
         results = run_application_tests(repo, m, revision=rev, base=base, artifact=built, python_image=image)
     else:
-        results = run_frappe_tests(repo, m, revision=rev, base=base, artifact=built, python_image=image, profile=profile,
+        results = backend.run_tests(repo, m, revision=rev, base=base, artifact=built, python_image=image, profile=profile,
                                    original_checkout=original_checkout)
     gate = dict(version=1, item=m.item, epoch=approval.epoch, revision=rev, base=base,
                 content_sha256=content_digest(repo, rev, m.spec), approval_sha256=approval.native_sha256,
@@ -203,8 +204,8 @@ def application_check(repo, config, m, approval, base, rev, kernel, kernel_pin, 
                 kernel_sha256=kernel_pin, binary_sha256=built.binding.binary_sha256,
                 boundary=sorted(results.boundary), suite=results.suite, fail_to_pass=results.fail_to_pass, rules=rules)
     if profile is not None:
-        gate.update(version=2, application_backend="frappe-bench-v1", application_profile_sha256=profile.sha256,
-                    service_images=service_images())
+        gate.update(version=2, application_backend=backend.backend_id, application_profile_sha256=profile.sha256,
+                    service_images=backend.service_images())
     require_clean(repo, m.spec)
     if head_commit(repo) != rev:
         raise ValueError("candidate changed while running Bend application tests")

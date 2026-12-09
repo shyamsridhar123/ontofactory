@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from ontofactory.pdd import frappe_gate as gate
+from ontofactory.adapters.frappe import frappe_gate as gate
 
 
 class Tree:
@@ -93,7 +93,7 @@ def test_shared_mapping_does_not_double_count_tests_and_unknown_selector_is_reje
 
 
 def test_green_in_the_full_suite_cannot_replace_isolated_head_witness(monkeypatch):
-    from ontofactory.pdd import frappe_bench_cell as bench, frappe_observations as observed
+    from ontofactory.adapters.frappe import frappe_bench_cell as bench, frappe_observations as observed
 
     logs = []
 

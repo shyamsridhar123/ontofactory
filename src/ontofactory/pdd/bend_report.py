@@ -140,9 +140,10 @@ def render_receipt(receipt: dict) -> str:
     evidence = _kernel(_wire(receipt["kernel"]), gate["kernel_sha256"])
     _check_scope(receipt, gate, evidence)
 
-    frappe = gate["version"] == 2
-    boundary_label = "Passed Frappe or adapter boundary IDs" if frappe else "Passed pytest boundary IDs"
-    python_runtime = "Python adapter runtime image" if frappe else "Python runtime image"
+    from ..adapters import backend_for_id
+    backend = backend_for_id(gate["application_backend"]) if gate["version"] == 2 else None
+    boundary_label = f"Passed {backend.display_name} or adapter boundary IDs" if backend else "Passed pytest boundary IDs"
+    python_runtime = "Python adapter runtime image" if backend else "Python runtime image"
     lines = [
         f"## Receipt: Bend verification for {receipt['item']}", "",
         f"Kernel outcome: `{evidence.outcome.value}` for `{receipt['subject']}` using `{receipt['proof']}`.", "",
@@ -169,9 +170,9 @@ def render_receipt(receipt: dict) -> str:
         f"- Protected kernel diagnostics SHA256: `{evidence.diagnostics_sha256}`.",
         "", "### Compiled artifact and runtime tests", "",
     ]
-    if frappe:
+    if backend:
         lines += [
-            f"Frappe application backend: `{gate['application_backend']}`.",
+            f"{backend.display_name} application backend: `{gate['application_backend']}`.",
             f"Operator profile SHA256: `{gate['application_profile_sha256']}`.",
             "These are historical observations for the tested revision. Replay does not check the current "
             "operator profile or service images.", "",

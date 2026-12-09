@@ -4,6 +4,27 @@ from types import SimpleNamespace
 
 import pytest
 from ontofactory.lifecycle import bend_gate as gates
+from ontofactory.adapters.frappe.frappe_profile import FrappeProfile
+
+
+def host_profile(checkout, base="a" * 40):
+    return FrappeProfile(
+        "a" * 64,
+        checkout,
+        "ORDERS",
+        "orders",
+        "app/policy.bend",
+        "permit",
+        "app/main.bend",
+        "1" * 64,
+        checkout / "reporter",
+        "2" * 64,
+        "orders/test_orders.py::Case::test_submit",
+        "tests/test_adapter.py",
+        base,
+        "3" * 64,
+        "4" * 64,
+    )
 
 
 def config():
@@ -23,7 +44,7 @@ def test_checkout_cannot_turn_on_network_via_config(monkeypatch, tmp_path):
 
 
 def test_explicit_profile_must_match_item_and_app(tmp_path, monkeypatch):
-    from ontofactory.pdd import frappe_profile
+    from ontofactory.adapters.frappe import frappe_profile
 
     monkeypatch.setenv("ONTOFACTORY_FRAPPE_PROFILE", str(tmp_path / "op.json"))
     monkeypatch.setattr(
@@ -38,9 +59,9 @@ def test_explicit_profile_must_match_item_and_app(tmp_path, monkeypatch):
         gates.application_profile(tmp_path, config(), "ORDERS")
 
 
-def test_freshness_requires_the_same_backend_and_exact_profile_pin():
-    p = SimpleNamespace(sha256="a" * 64)
-    from ontofactory.pdd.frappe_bench_cell import service_images
+def test_freshness_requires_the_same_backend_and_exact_profile_pin(tmp_path):
+    p = host_profile(tmp_path)
+    from ontofactory.adapters.frappe.frappe_bench_cell import service_images
 
     v2 = {
         "version": 2,
@@ -58,7 +79,8 @@ def test_freshness_requires_the_same_backend_and_exact_profile_pin():
 def test_qualification_requires_both_hashes_before_native_execution(tmp_path, monkeypatch):
     from ontofactory import cli
     from ontofactory.lifecycle import bend_state, checkout_lease
-    from ontofactory.pdd import bend, bend_manifest, frappe_profile
+    from ontofactory.pdd import bend, bend_manifest
+    from ontofactory.adapters.frappe import frappe_profile
     from contextlib import nullcontext
 
     profile = SimpleNamespace(item="ORDERS", app="orders")
@@ -84,16 +106,16 @@ def test_qualification_requires_both_hashes_before_native_execution(tmp_path, mo
     )
     c = config()
     c.pdd = SimpleNamespace(specs_dir="specs")
-    with pytest.raises(cli.CliError, match="both independently reviewed"):
-        cli.cmd_qualify_frappe(args, tmp_path, c)
+    with pytest.raises(ValueError, match="both independently reviewed"):
+        args.func(args, tmp_path, c)
 
 
 def test_original_gate_unchanged_and_frappe_gate_records_profile_provenance(tmp_path, monkeypatch):
-    from ontofactory.pdd import frappe_gate, frappe_bench_cell
+    from ontofactory.adapters.frappe import frappe_gate, frappe_bench_cell
     from ontofactory.pdd.bend_app_tests import AppResults
 
     base, head = "a" * 40, "b" * 40
-    p = SimpleNamespace(sha256="c" * 64, item="ORDERS", app="orders", base_commit=base, checkout=tmp_path)
+    p = host_profile(tmp_path, base)
     m = SimpleNamespace(
         item="ORDERS",
         spec="specs/ORDERS",
@@ -132,3 +154,61 @@ def test_original_gate_unchanged_and_frappe_gate_records_profile_provenance(tmp_
         and gates.matches_profile(v1, None)
     )
     assert "service_images" not in v1 and "application_profile_sha256" not in v1
+
+
+def test_backend_lookup_rejects_unknown_or_ambiguous_authority(tmp_path, monkeypatch):
+    from ontofactory import adapters
+    from ontofactory.adapters.frappe import qualification
+
+    profile = host_profile(tmp_path)
+    assert (
+        adapters.backend_for_profile(profile) is adapters.backend_for_id("frappe-bench-v1") is qualification
+    )
+    with pytest.raises(ValueError):
+        adapters.backend_for_id("uninstalled.module")
+    with pytest.raises(ValueError):
+        adapters.backend_for_profile(
+            SimpleNamespace(**{key: getattr(profile, key) for key in profile.__slots__})
+        )
+    monkeypatch.setattr(adapters, "qualification_backends", lambda: (qualification, qualification))
+    with pytest.raises(ValueError):
+        adapters.backend_for_profile(profile)
+    with pytest.raises(ValueError):
+        adapters.backend_for_id("frappe-bench-v1")
+
+
+def test_qualification_usage_errors_are_caught_when_cli_runs_as_main(tmp_path, monkeypatch, capsys):
+    import runpy
+    import sys
+    from ontofactory import config as factory_config
+    from ontofactory.adapters.frappe import frappe_profile
+
+    monkeypatch.setattr(factory_config, "load_operator_env", lambda: [])
+    monkeypatch.setattr(factory_config, "load_config", lambda _: config())
+    monkeypatch.setattr(
+        frappe_profile, "load_profile", lambda *_: SimpleNamespace(item="OTHER", app="orders")
+    )
+    # Exercise a fresh module entry point rather than calling an already imported CLI handler.
+    monkeypatch.delitem(sys.modules, "ontofactory.cli", raising=False)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "ontofactory.cli",
+            "qualify-frappe",
+            "ORDERS",
+            "--repo",
+            str(tmp_path),
+            "--profile",
+            str(tmp_path / "p"),
+            "--native-sha256",
+            "a" * 64,
+            "--spec-sha256",
+            "b" * 64,
+        ],
+    )
+    with pytest.raises(SystemExit) as stopped:
+        runpy.run_module("ontofactory.cli", run_name="__main__", alter_sys=True)
+    assert stopped.value.code == 2
+    error = capsys.readouterr().err
+    assert "ontofactory qualify-frappe: profile does not match" in error and "Traceback" not in error

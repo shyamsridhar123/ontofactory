@@ -12,7 +12,7 @@ Call ``invalidate_application`` before even checking gate options. Only a fresh
 ``finish_check`` on this lease permits one ``record_application`` with direct
 successful host observations, never a payload read from a receipt. ``application``
 checks Git and approval freshness; the caller must independently compare its
-current base, images, entry, rule policy and (for Frappe) operator profile. ``provenance`` is historical only.
+current base, images, entry, rule policy and (for profiled checks) operator profile. ``provenance`` is historical only.
 
 Only the separate local operator entry point may call ``operator_approve`` after
 a person reviews both displayed pins. The OS login identifies the actor; it is
@@ -168,25 +168,14 @@ _GATE_SCHEMAS = {
     1: _GATE_FIELDS,
     2: _GATE_FIELDS | {"application_backend", "application_profile_sha256", "service_images"},
 }
-# Receipt v2 fixes the repository for each service, not the digest observed by a particular run.
-_FRAPPE_SERVICE_REPOS = {"erpnext": "frappe/erpnext", "mariadb": "mariadb", "redis": "redis"}
-
-
 def _validate_gate_schema(gate):
     """A v2 profile identifies the operator inputs; it never replaces the image, binary or test observations."""
     if (type(gate) is not dict or type(gate.get("version")) is not int
             or gate.keys() != _GATE_SCHEMAS.get(gate["version"])):
         raise ValueError("unverified: unknown or incomplete Bend application gate")
     if gate["version"] == 2:
-        if gate["application_backend"] != "frappe-bench-v1":
-            raise ValueError("unverified: expected Frappe application backend frappe-bench-v1")
-        images = gate["service_images"]
-        if type(images) is not dict or images.keys() != _FRAPPE_SERVICE_REPOS.keys():
-            raise ValueError("unverified: expected exactly erpnext, mariadb and redis service images")
-        for service, repo in _FRAPPE_SERVICE_REPOS.items():
-            ref = images[service]
-            if not isinstance(ref, str) or not re.fullmatch(re.escape(repo) + r"@sha256:[0-9a-f]{64}", ref):
-                raise ValueError(f"unverified: expected a digest-qualified {repo} image for {service}")
+        from ..adapters import backend_for_id
+        backend_for_id(gate["application_backend"]).validate_service_images(gate["service_images"])
     if (not isinstance(gate["epoch"], str) or not gate["epoch"].strip()
             or _commit(gate["base"]) == _commit(gate["revision"])):
         raise ValueError("unverified: missing or invalid application identity")
@@ -761,7 +750,7 @@ class ItemLease:
 
         ``boundary`` lists all passed manifest node IDs. The trusted caller supplies
         the suite summary, fail-to-pass observation, static rule results, pinned
-        Python image and built ELF digest. For Frappe it also supplies the observed service
+        Python image and built ELF digest. For a profiled backend it also supplies the observed service
         image references and the digest of the operator profile, never the profile itself.
         Never reconstruct these observations from a receipt.
         No test or executable is run by this method.

@@ -7,13 +7,13 @@ from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-from ontofactory.pdd.frappe_bench_cell import service_images
+from ontofactory.adapters.frappe.frappe_bench_cell import service_images
 import pytest
 
 from ontofactory.lifecycle import bend_release as release
-from ontofactory.pdd import frappe_bench_cell, frappe_gate
+from ontofactory.adapters.frappe import frappe_bench_cell, frappe_gate
 from ontofactory.pdd.bend_app_snapshot import GitInputs
-from ontofactory.pdd.frappe_profile import FrappeProfile
+from ontofactory.adapters.frappe.frappe_profile import FrappeProfile
 from test_bend_build import elf
 from test_bend_manifest import ITEM, M, SUBJECT, TEST, snapshot
 from test_pdd_bend import git
@@ -198,5 +198,5 @@ def test_qualification_cannot_use_legacy_release_or_resume_a_discount_smoke(stag
     d = release.Delivery.__new__(release.Delivery)
     d.gate = {"version": 2, "application_backend": "frappe-bench-v1", "application_profile_sha256": "1"*64}
     d.journal = {"release": "a"*64, "smoked": "a"*64}
-    with pytest.raises(ValueError, match="Frappe.*release"):
+    with pytest.raises(ValueError, match="qualification.*release"):
         getattr(d, stage)()
