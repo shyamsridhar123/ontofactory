@@ -1,8 +1,9 @@
-"""Host-only delivery of the accepted Bend reference application; checkout commands never decide release."""
+"""Host-only discount delivery and profile-bound Frappe CI; checkout commands never decide release."""
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import time
 from pathlib import Path
@@ -11,7 +12,8 @@ from ..config import load_config
 from ..pdd.bend import check_bend
 from ..pdd.bend_app_snapshot import GitInputs
 from ..pdd.bend_evidence import BendOutcome
-from ..pdd.bend_manifest import enrolled_items, load_manifest
+from ..pdd.bend_manifest import _checked_path, enrolled_items, load_manifest
+from .bend_deploy import require_reference_gate
 from . import bend_gate as gates, bend_receipt as receipts, bend_state as state, bend_transport
 from .integrity import _commit
 
@@ -43,11 +45,27 @@ def guard_controls(repo, base, head):
             raise ValueError("enrolled product cannot change delivery controls; review infrastructure separately")
 
 
-def _reference(repo, manifest):
-    data = json.loads((repo / manifest.spec / "bend.json").read_bytes())
-    if data["glue"] != ["bridge.py"] or manifest.entrypoint != "permit":
+def _glue_paths(repo, manifest, profile):
+    raw = _checked_path(repo, manifest.spec + "/bend.json").read_bytes()
+    if _sha(raw) != manifest.manifest_sha256:
+        raise ValueError("delivery manifest changed since load")
+    glue = json.loads(raw)["glue"]
+    if profile is not None:
+        if ((manifest.item, manifest.subject, manifest.entrypoint) != (profile.item, profile.subject, profile.entrypoint)
+                or not glue or not all(p.startswith(profile.app + "/") for p in glue)):
+            raise ValueError("Frappe delivery requires the reviewed subject, entrypoint and in-package glue")
+    elif glue != ["bridge.py"] or manifest.entrypoint != "permit":
         raise ValueError("only the approved Python discount bridge/permit release interface is supported")
-    return data["glue"]
+    return glue
+
+
+def _check_ci_client_path(*checkouts):
+    # The Bench cell sees a staged package, not the paths to either untrusted checkout.
+    clients = ("git.exe", "docker.exe") if os.name == "nt" else ("git", "docker")
+    for folder in map(Path, os.get_exec_path()):
+        if folder.is_absolute() and any((folder / name).resolve().is_relative_to(root)
+                                        for name in clients for root in checkouts):
+            raise ValueError("Frappe CI host tools cannot come from an application checkout")
 
 
 def require_binding(runner, policy):
@@ -141,6 +159,12 @@ class Delivery:
             self.revoke_check()
             raise
 
+    def profile(self, item):
+        profile = gates.application_profile(self.repo, self.r.config, item)
+        if not gates.matches_profile(self.gate, profile):
+            raise ValueError("current operator application profile differs from the authenticated gate")
+        return profile
+
     def view(self, *, merged=None):
         number = self.active()
         view = self.gh.release_pr(number)
@@ -163,7 +187,8 @@ class Delivery:
         if self.gh.branch_head(self.p.base_branch) != self.base:
             raise ValueError("default branch moved before publication")
         m = load_manifest(self.repo, self.r.config.pdd.specs_dir, self.i.id)
-        _reference(self.repo, m)
+        profile = self.profile(m.item)
+        _glue_paths(self.repo, m, profile)
         guard_controls(self.repo, self.base, self.head)
         self.revoke_check()
         if self.journal.get("context") != self.context:
@@ -172,6 +197,18 @@ class Delivery:
             old = self.journal.get("pr") if self.journal.get("context", {}).get("repository") == self.p.repository else None
             self.journal = {"context": self.context, "pr": old}
             self.save()
+        if profile is not None:
+            # A qualification profile is not permission to publish the app. Inspect an operator-opened PR only.
+            number = self.gh.find_release_pr(self.branch, self.p.base_branch)
+            if number is None:
+                return "waiting", "Frappe CI requires an operator-published same-repository PR for the exact receipt head"
+            if self.journal.get("pr") not in (None, number):
+                raise ValueError("Frappe CI pull request differs from the protected PR identity")
+            self.journal = {**self.journal, "pr": number}
+            self.view(merged=False)
+            self.save(pr=number)
+            self.i.pr_url = f"https://github.com/{self.p.repository}/pull/{number}"
+            return "passed", f"confirmed existing PR {number} for Frappe CI; no publication by the factory"
         bend_transport.push_head(self.repo, self.p, self.gh, self.branch, self.head)
         body = self.r._pr_body(self.i, receipts._encoded(self.receipt)["receipt.md"].decode())
         if self.journal.get("pr"):
@@ -216,7 +253,10 @@ class Delivery:
             with bend_transport.remote_checkout(self.repo, self.p, self.gh, self.branch, self.head, self.base) as clean:
                 self.enrollment(clean)
                 m = load_manifest(clean, self.r.config.pdd.specs_dir, self.i.id)
-                glue_paths = _reference(clean, m)
+                profile = self.profile(m.item)
+                glue_paths = _glue_paths(clean, m, profile)
+                if profile is not None:
+                    _check_ci_client_path(profile.checkout, clean)
                 guard_controls(clean, self.base, self.head)
                 for path, data in receipts._encoded(self.receipt).items():
                     if not receipts._matches(clean / m.spec / path, data):
@@ -231,21 +271,29 @@ class Delivery:
                     raise ValueError(f"independent CI kernel did not accept: {check.evidence.outcome.value}")
                 kernel = check.evidence.to_bytes()
                 fresh, built = gates.application_check(clean, self.r.config, m, approval, self.base, self.head,
-                                                      kernel, _sha(kernel), gates.test_image())
-                if any(fresh[k] != v for k, v in self.gate.items() if k not in {"kernel_sha256", "revision"}):
+                                                      kernel, _sha(kernel), gates.test_image(), profile=profile)
+                if fresh != {**self.gate, "revision": self.head, "kernel_sha256": _sha(kernel)}:
                     raise ValueError("independent CI differs from accepted product, executable, tools or tests")
-                git = GitInputs(clean, clean.parent, time.monotonic() + 60)
+                git = GitInputs(clean, clean.parent, time.monotonic() + (600 if profile else 60))
                 tree = git.tree(self.head)
-                glue = {p: git.blob(tree, p) for p in glue_paths}
                 ci = dict(context=self.context, pr=self.active(), tree=tree_id(clean, self.head), gate=fresh,
-                          diagnostics=check.evidence.diagnostics_sha256, glue={p: _sha(b) for p, b in glue.items()})
+                          diagnostics=check.evidence.diagnostics_sha256)
+                if profile is None:
+                    files = {p: git.blob(tree, p) for p in glue_paths}
+                else:
+                    from ..pdd.bend_smoke import recheck_frappe_package
+                    self.profile(m.item)  # Do not start another site after the qualification profile is withdrawn.
+                    files, ci["frappe_runtime"] = recheck_frappe_package(
+                        git, tree, profile, glue_paths, built.binary, fresh["binary_sha256"])
+                ci["glue"] = {p: _sha(files[p]) for p in glue_paths}
             self.view(merged=False)
+            self.profile(m.item)
             payload = _wire(ci)
             pin = _sha(payload)
             blobs = [("ci-gate", pin, payload), ("kernel", _sha(kernel), kernel),
                      ("diagnostics", ci["diagnostics"], check.diagnostics),
                      ("release-file", fresh["binary_sha256"], built.binary),
-                     *(("release-file", ci["glue"][p], b) for p, b in glue.items())]
+                     *(("release-file", _sha(b), b) for b in files.values())]
             self.save(blobs=blobs, ci=pin)
             self.gh.finish_bend_check(self.head, run, self.p.app_id, pin)
             self.save(check=run)
@@ -258,7 +306,8 @@ class Delivery:
                 self.r._log(self.i, "ci", head=self.head, passed=False)
             raise
         self.r._log(self.i, "ci", head=self.head, passed=True)
-        return "passed", f"independent kernel + {fresh['suite']}; App check {run}, ELF {fresh['binary_sha256']}"
+        detail = "; disposable Bench witness passed (CI only)" if profile is not None else ""
+        return "passed", f"independent kernel + {fresh['suite']}; App check {run}, ELF {fresh['binary_sha256']}{detail}"
 
     def checked(self):
         from ..pdd.bend_report import make_receipt
@@ -271,6 +320,9 @@ class Delivery:
             raise ValueError("protected CI identity does not match the current release")
         kernel = self.lease.release_blob("kernel", ci["gate"]["kernel_sha256"])
         manifest = load_manifest(self.repo, self.r.config.pdd.specs_dir, self.i.id)
+        profile = self.profile(manifest.item)
+        if profile is not None and _sha(_wire(ci.get("frappe_runtime"))) != profile.head_runtime_sha256:
+            raise ValueError("protected CI package does not match the current Frappe profile")
         evidence = make_receipt(manifest, ci["gate"], kernel, _sha(_wire(ci["gate"])))
         if evidence["kernel"]["diagnostics_sha256"] != ci["diagnostics"]:
             raise ValueError("missing matching independent kernel evidence")
@@ -293,6 +345,7 @@ class Delivery:
         return review
 
     def approve(self):
+        require_reference_gate(self.gate)
         self.view(merged=False)
         self.checked()
         review = self.current_review()
@@ -303,6 +356,7 @@ class Delivery:
     def merge(self):
         from ..engine.github import GhMergeRejected
 
+        require_reference_gate(self.gate)
         if self.journal.get("rejected"):
             reset = reconciled_rejection(self.gh, self.p, self.journal)
             if not reset:
@@ -360,6 +414,7 @@ class Delivery:
 
     def deploy(self):
         from . import bend_deploy
+        require_reference_gate(self.gate)
         merged, ci = self.merged()
         args = dict(repository=self.p.repository, item=self.i.id,
                     merge_sha=merged, receipt_head=self.head, gate_sha256=self.pin, ci_sha256=self.journal["ci"],
@@ -386,6 +441,7 @@ class Delivery:
 
     def smoke(self):
         from . import bend_deploy
+        require_reference_gate(self.gate)
         release = self.journal.get("release")
         if not release:
             raise ValueError("no protected deployment to smoke")

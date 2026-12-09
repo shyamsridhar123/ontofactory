@@ -42,7 +42,7 @@ def _current(repo, config, item, lease):
     head = bend_gate.head_commit(repo)
     if (gate["base"] != bend_gate.base_commit(repo, config, head)
             or gate["toolchain_sha256"] != bend_gate.CPU_IMAGE[7:] or gate["python_image"] != bend_gate.test_image()
-            or config.tests.command or config.tests.trusted_command or config.tests.reset_command
+            or not bend_gate.matches_profile(gate, bend_gate.application_profile(repo, config, item))
             or any(config.mode(k) != v["mode"] for k, v in gate["rules"].items())
             or PddProver(repo, card_approvers=config.approval.card_approvers).validate_cards(repo / m.spec)):
         raise ValueError("current Bend approval, test policy or toolchain differs from the accepted gate")

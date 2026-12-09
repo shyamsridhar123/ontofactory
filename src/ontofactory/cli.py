@@ -124,6 +124,13 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--replan", action="store_true", help="run the plan stage again, e.g. after cards were answered")
     person(p)
 
+    p = command("qualify-frappe", cmd_qualify_frappe,
+                "qualify pinned Frappe application tests locally; never enroll, write approval, or release")
+    p.add_argument("item")
+    p.add_argument("--profile", type=Path, required=True, help="private operator-reviewed profile outside Git")
+    p.add_argument("--native-sha256", required=True, help="independently reviewed native contract SHA256")
+    p.add_argument("--spec-sha256", required=True, help="independently reviewed full specification SHA256")
+
     p = command("bend-approval", cmd_bend_approval, "inspect the Bend law pins, or approve them as the local operator")
     p.add_argument("item")
     p.add_argument("--native-sha256", help="exact reviewed native approval digest")
@@ -418,6 +425,95 @@ def _runner(repo: Path, config):
     from .lifecycle.runner import Runner
 
     return Runner(repo, config)
+
+
+def cmd_qualify_frappe(args, repo: Path, config) -> int:
+    from .lifecycle import bend_gate as gates, bend_state
+    from .lifecycle.checkout_lease import checkout_lease
+    from .pdd.bend import check_bend
+    from .pdd.bend_build import build_bend
+    from .pdd.bend_evidence import BendOutcome
+    from .pdd.bend_manifest import load_manifest
+    from .pdd.frappe_gate import run_frappe_tests
+    from .pdd.frappe_profile import load_profile
+    import hashlib
+    import tempfile
+
+    # Qualification pins are supplied out of band. Do not initialize an approval epoch or issue a receipt.
+    profile = load_profile(args.profile, repo)
+    if (
+        profile.item != args.item
+        or config.project.app_package != profile.app
+        or Path(tempfile.gettempdir()).resolve().is_relative_to(repo)
+    ):
+        raise CliError("profile does not match the selected item, package, or staging location")
+    with checkout_lease(repo):
+        manifest = load_manifest(repo, config.pdd.specs_dir, args.item)
+        gates.require_clean(repo, manifest.spec)
+        if bend_state.contract_pins(repo, args.item, config.pdd.specs_dir) != (
+            args.native_sha256,
+            args.spec_sha256,
+        ):
+            raise CliError("Frappe qualification requires both independently reviewed specification digests")
+        revision = gates.head_commit(repo)
+        base = gates.base_commit(repo, config, revision)
+        if base != profile.base_commit:
+            raise CliError("profile base differs from the selected checkout base")
+        check = check_bend(
+            repo, manifest, revision=revision, expected_approval=args.native_sha256, image=gates.CPU_IMAGE
+        )
+        if check.evidence.outcome != BendOutcome.KERNEL_ACCEPTED:
+            raise CliError(f"kernel did not accept the Frappe candidate: {check.evidence.outcome.value}")
+        kernel = check.evidence.to_bytes()
+        built = build_bend(
+            repo,
+            manifest,
+            revision=revision,
+            evidence=kernel,
+            host_record_sha256=hashlib.sha256(kernel).hexdigest(),
+            expected_approval=args.native_sha256,
+            image=gates.CPU_IMAGE,
+            entry=gates.entrypoint(manifest),
+            reviewed_profile=profile,
+        )
+        try:
+            results = run_frappe_tests(
+                repo,
+                manifest,
+                revision=revision,
+                base=base,
+                artifact=built,
+                python_image=gates.test_image(),
+                profile=profile,
+            )
+        except RuntimeError as exc:
+            raise CliError(str(exc)) from exc
+        if (
+            load_profile(args.profile, repo) != profile
+            or gates.head_commit(repo) != revision
+            or gates.base_commit(repo, config, revision) != base
+            or bend_state.contract_pins(repo, args.item, config.pdd.specs_dir)
+            != (args.native_sha256, args.spec_sha256)
+        ):
+            raise CliError("Frappe qualification inputs changed during execution")
+        gates.require_clean(repo, manifest.spec)
+        print(
+            json.dumps(
+                dict(
+                    scope="local Frappe qualification only; not approval or a release receipt",
+                    base=base,
+                    revision=revision,
+                    profile_sha256=profile.sha256,
+                    accepted_laws=list(check.evidence.accepted_laws),
+                    binary_sha256=built.binding.binary_sha256,
+                    suite=results.suite,
+                    fail_to_pass=results.fail_to_pass,
+                    boundary=results.boundary,
+                ),
+                sort_keys=True,
+            )
+        )
+    return 0
 
 
 def cmd_bend_approval(args, repo: Path, config) -> int:

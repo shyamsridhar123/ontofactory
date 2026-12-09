@@ -26,6 +26,7 @@ from . import bend_cell as cell
 from .bend import _copy_blobs, _git
 from .bend_evidence import BendIdentity, accepted_host_laws
 from .bend_manifest import BendManifest, _validate_file_set, load_manifest
+from .frappe_profile import FrappeProfile, _require_bound_checkout
 
 CPU_IMAGE = "sha256:b7b61702f045c81e8b9bea8614fd737c7371e9eb95d20e939c1abbb7878bb738"
 _OUTPUT = "/var/tmp/bend-runtime"
@@ -181,14 +182,17 @@ def _compile(repo: Path, source: Path, image: str, entry: str, timeout_s: float)
 
 
 def build_bend(root: Path, manifest: BendManifest, *, revision: str, evidence: bytes, host_record_sha256: str,
-               expected_approval: str, image: str, entry: str, timeout_s: float = 120) -> BendArtifact:
+               expected_approval: str, image: str, entry: str, timeout_s: float = 120,
+               reviewed_profile: FrappeProfile | None = None) -> BendArtifact:
     """Build only a declared IO source of the accepted closure, at the still-current full Git commit.
 
     Supply approval, evidence-byte and image pins independently from trusted host state.
     Revision identifies the checkout being built; v1 evidence authenticates the bytes of a
     closure, not when it was verified. Use a trusted Docker daemon sharing this host's private
-    staging directory. The binary limit is 16 MiB. Git staging and bounded cleanup are
-    outside the Docker deadline.
+    staging directory. The ordinary build accepts only the reference IO. Only a trusted offline
+    runner may pass a profile from load_profile: its byte pin records operator review of delegation,
+    not structural proof. The binary limit is 16 MiB. Git staging and bounded cleanup are outside
+    the Docker deadline.
     Invalid inputs/artifacts raise ValueError; Docker or compiler failures raise RuntimeError.
     """
     if image != CPU_IMAGE:
@@ -197,7 +201,15 @@ def build_bend(root: Path, manifest: BendManifest, *, revision: str, evidence: b
         raise ValueError("expected a full commit and an approved SHA256")
     if type(timeout_s) not in (int, float) or not 0 < timeout_s <= sys.float_info.max:
         raise ValueError("timeout must be positive and finite")
-    root = root.resolve(strict=True)
+    if reviewed_profile is None:
+        root = root.resolve(strict=True)
+    else:
+        from ..lifecycle.bend_state import _directory
+
+        root = _directory(root)
+        if not isinstance(reviewed_profile, FrappeProfile):
+            raise ValueError("expected an operator-reviewed Frappe profile")
+        _require_bound_checkout(root, reviewed_profile.checkout)
     git = shutil.which("git")
     if (not git or not Path(git).is_absolute() or not cell._outside_inputs(Path(git).resolve(), root)
             or (os.name == "nt" and Path(git).suffix.lower() != ".exe")):
@@ -230,7 +242,13 @@ def build_bend(root: Path, manifest: BendManifest, *, revision: str, evidence: b
         sources = json.loads((work / m.spec / "bend.json").read_bytes())["sources"]
         if entry not in sources:
             raise ValueError("IO entry must be explicitly listed in manifest sources")
-        _require_delegating_entry(work, m, entry)
+        if reviewed_profile is None:
+            _require_delegating_entry(work, m, entry)
+        else:
+            p = reviewed_profile
+            if (entry != p.entry or m.item != p.item or m.subject != p.subject or m.entrypoint != p.entrypoint
+                    or hashlib.sha256((work / entry).read_bytes()).hexdigest() != p.io_sha256):
+                raise ValueError("committed IO does not match the operator-reviewed Frappe profile")
         production = {m.subject, *sources}
         for path in set(files) - production:
             (work / path).unlink()

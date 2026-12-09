@@ -12,7 +12,7 @@ Call ``invalidate_application`` before even checking gate options. Only a fresh
 ``finish_check`` on this lease permits one ``record_application`` with direct
 successful host observations, never a payload read from a receipt. ``application``
 checks Git and approval freshness; the caller must independently compare its
-current base, images, entry and rule policy. ``provenance`` is historical only.
+current base, images, entry, rule policy and (for Frappe) operator profile. ``provenance`` is historical only.
 
 Only the separate local operator entry point may call ``operator_approve`` after
 a person reviews both displayed pins. The OS login identifies the actor; it is
@@ -164,14 +164,41 @@ def _committed_inputs(repo, manifest, tree):
 _GATE_FIELDS = set(("version item epoch revision base content_sha256 approval_sha256 spec_sha256 snapshot_sha256 "
                     "kernel_sha256 toolchain_sha256 python_image entry binary_sha256 boundary suite fail_to_pass "
                     "rules").split())
+_GATE_SCHEMAS = {
+    1: _GATE_FIELDS,
+    2: _GATE_FIELDS | {"application_backend", "application_profile_sha256", "service_images"},
+}
+# Receipt v2 fixes the repository for each service, not the digest observed by a particular run.
+_FRAPPE_SERVICE_REPOS = {"erpnext": "frappe/erpnext", "mariadb": "mariadb", "redis": "redis"}
 
 
-def _test_evidence(repo, manifest, tree, gate):
-    required = {test for _, tests in manifest.boundary_tests for test in tests}
+def _validate_gate_schema(gate):
+    """A v2 profile identifies the operator inputs; it never replaces the image, binary or test observations."""
+    if (type(gate) is not dict or type(gate.get("version")) is not int
+            or gate.keys() != _GATE_SCHEMAS.get(gate["version"])):
+        raise ValueError("unverified: unknown or incomplete Bend application gate")
+    if gate["version"] == 2:
+        if gate["application_backend"] != "frappe-bench-v1":
+            raise ValueError("unverified: expected Frappe application backend frappe-bench-v1")
+        images = gate["service_images"]
+        if type(images) is not dict or images.keys() != _FRAPPE_SERVICE_REPOS.keys():
+            raise ValueError("unverified: expected exactly erpnext, mariadb and redis service images")
+        for service, repo in _FRAPPE_SERVICE_REPOS.items():
+            ref = images[service]
+            if not isinstance(ref, str) or not re.fullmatch(re.escape(repo) + r"@sha256:[0-9a-f]{64}", ref):
+                raise ValueError(f"unverified: expected a digest-qualified {repo} image for {service}")
+    if (not isinstance(gate["epoch"], str) or not gate["epoch"].strip()
+            or _commit(gate["base"]) == _commit(gate["revision"])):
+        raise ValueError("unverified: missing or invalid application identity")
+    for key, value in gate.items():
+        if key.endswith("_sha256"):
+            _digest(value)
+    if not isinstance(gate["python_image"], str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", gate["python_image"]):
+        raise ValueError("unverified: unpinned Python image")
     boundary = gate["boundary"]
     if (type(boundary) is not list or not all(isinstance(t, str) for t in boundary)
-            or len(boundary) != len(required) or set(boundary) != required):
-        raise ValueError("application did not pass exactly the required boundary tests")
+            or len(set(boundary)) != len(boundary)):
+        raise ValueError("unverified: invalid application boundary observations")
     if (not isinstance(gate["suite"], str) or not re.fullmatch(r"[1-9][0-9]* passed", gate["suite"])
             or type(gate["rules"]) is not dict or set(gate["rules"]) != set(CHECK_RULES)):
         raise ValueError("missing application suite or rule results")
@@ -180,13 +207,17 @@ def _test_evidence(repo, manifest, tree, gate):
                 or not isinstance(rule["findings"], list) or not all(isinstance(s, str) for s in rule["findings"])
                 or (rule["mode"] == "block" and rule["findings"])):
             raise ValueError("blocking or unknown application rule result")
+    if not isinstance(gate["fail_to_pass"], str) or "::" not in gate["fail_to_pass"]:
+        raise ValueError("missing fail-to-pass node ID")
+
+
+def _test_evidence(repo, manifest, tree, gate):
+    if set(gate["boundary"]) != {test for _, tests in manifest.boundary_tests for test in tests}:
+        raise ValueError("application did not pass exactly the required boundary tests")
     sources = json.loads((repo / manifest.spec / "bend.json").read_bytes())["sources"]
     if gate["entry"] not in sources:
         raise ValueError("application entry is not a declared build source")
-    nodeid = gate["fail_to_pass"]
-    if not isinstance(nodeid, str) or "::" not in nodeid:
-        raise ValueError("missing fail-to-pass node ID")
-    file, name = nodeid.split("::", 1)
+    file, name = gate["fail_to_pass"].split("::", 1)
     path = file.encode()
 
     def node(entries):
@@ -730,7 +761,9 @@ class ItemLease:
 
         ``boundary`` lists all passed manifest node IDs. The trusted caller supplies
         the suite summary, fail-to-pass observation, static rule results, pinned
-        Python image and built ELF digest. Never reconstruct these from a receipt.
+        Python image and built ELF digest. For Frappe it also supplies the observed service
+        image references and the digest of the operator profile, never the profile itself.
+        Never reconstruct these observations from a receipt.
         No test or executable is run by this method.
         """
         pending, self._publish_kernel = self._publish_kernel, None
@@ -738,28 +771,24 @@ class ItemLease:
         cp = self.checkpoint(approval)
         if not ready or ready != cp.record_sha256 or cp.application_sha256 is not None:
             raise ValueError("application publication requires a new kernel pass on this lease")
-        if (type(gate) is not dict or set(gate) != _GATE_FIELDS
-                or type(gate["version"]) is not int or gate["version"] != 1):
-            raise ValueError("unknown or incomplete Bend application gate")
-        if (type(gate["boundary"]) is not list or type(gate["rules"]) is not dict
-                or not isinstance(gate["python_image"], str)
-                or not re.fullmatch(r"sha256:[0-9a-f]{64}", gate["python_image"])):
-            raise ValueError("invalid application observations or unpinned Python image")
+        if (type(gate) is not dict or type(gate.get("version")) is not int
+                or type(gate.get("boundary")) is not list or type(gate.get("rules")) is not dict):
+            raise ValueError("invalid application observations")
         try:
             data = json.dumps(gate, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
             gate = json.loads(data, object_pairs_hook=_unique_pairs)  # validate the exact bytes being pinned
         except (TypeError, RecursionError) as exc:
             raise ValueError("expected JSON application evidence") from exc
-        _digest(gate["binary_sha256"])
-        if revision != _commit(gate["revision"]) or not self._gate_pins_match(gate, approval, cp):
+        _validate_gate_schema(gate)
+        if revision != gate["revision"] or not self._gate_pins_match(gate, approval, cp):
             raise ValueError("application result does not match approved kernel checkpoint")
-        base = _commit(gate["base"])
+        base = gate["base"]
         manifest = load_manifest(self._repo, approval.specs_dir, self._item)
         if not self._kernel(approval, cp, manifest):
             raise ValueError("missing or stale host kernel evidence")
         tree = _tree(self._repo, revision)
         if (gate["content_sha256"] != _content_sha256(tree, manifest.spec)
-                or base == revision or _read_git(self._repo, "merge-base", base, revision).strip() != base.encode()):
+                or _read_git(self._repo, "merge-base", base, revision).strip() != base.encode()):
             raise ValueError("wrong tested Git content or base")
         _committed_inputs(self._repo, manifest, tree)
         _test_evidence(self._repo, manifest, tree, gate)
@@ -784,13 +813,12 @@ class ItemLease:
         if data is not None:
             try:
                 gate = json.loads(data, object_pairs_hook=_unique_pairs)
+                _validate_gate_schema(gate)
             except (ValueError, RecursionError):
                 return None
-            if (isinstance(gate, dict) and set(gate) == _GATE_FIELDS
-                    and type(gate["version"]) is int and gate["version"] == 1):
-                kernel = self._blob("kernel", gate.get("kernel_sha256"))
-                if kernel is not None:
-                    return gate, kernel
+            kernel = self._blob("kernel", gate["kernel_sha256"])
+            if kernel is not None:
+                return gate, kernel
         return None
 
     def archived_inputs(self, gate_sha256):
