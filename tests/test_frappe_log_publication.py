@@ -12,7 +12,7 @@ from ontofactory import config as settings
 from ontofactory.adapters.frappe import qualification
 from ontofactory.engine.github import GhError, GitHub
 from ontofactory.lifecycle import attempts, bend_gate, bend_release, bend_state, bend_transport, runner
-from ontofactory.lifecycle.model import STAGES, Item, Stage
+from ontofactory.lifecycle.model import STAGES, Item, Stage, WorkItem
 from test_bend_gate_state import oid
 from test_bend_receipt_authority import checked
 from test_bend_state import ITEM, paths, verdict
@@ -107,7 +107,11 @@ def test_connected_verify_and_pr_wait_for_operator_publication(audit, monkeypatc
     a.gh.bend_branch_protected.return_value = True
     a.gh.find_release_pr.return_value = None
     r = a.new()
-    item = Item(ITEM, route={"lane": "proof"}, stages=[Stage(s, "passed") for s in STAGES[:STAGES.index("verify")]])
+    issue = WorkItem(ITEM, "Qualify discounts", issue_url="https://github.com/fixture/store/issues/1")
+    a.gh.issue_view.return_value = issue.to_dict()
+    item = Item(ITEM, issue_url=issue.issue_url, route={"lane": "proof"},
+                metrics={"issue_sha": runner._issue_sha(issue)},
+                stages=[Stage(s, "passed") for s in STAGES[:STAGES.index("verify")]])
     r._save(item)
     r._append(item, "decision", rule="route", rule_version=1, verdict="proof", acted=True, issue=1,
               base=gate["base"], backend="rule", lane_source="keyword", issue_text="", issue_sha256=attempts.sha256(""))
@@ -217,3 +221,82 @@ def test_reference_log_keeps_its_original_push(audit):
         r._ready()
         r._log(Item(ITEM), "stage", stage="verify", status="passed", head=a.gate["revision"])
     assert oid(a.origin, f"refs/ontofactory/{ITEM}/{a.gate['revision']}") == a.gate["revision"]
+
+
+@pytest.mark.parametrize("release", [False, True], ids=["generic-child", "bend-second-parent"])
+def test_log_does_not_transfer_another_items_unpublished_ancestor(audit, monkeypatch, release):
+    a = audit
+    r = a.new()
+    base, private = a.gate["base"], a.gate["revision"]
+    git(a.repo, "checkout", "-qb", "unrelated", base)
+    git(a.repo, "commit", "--allow-empty", "-qm", "independent reference work")
+    unrelated = oid(a.repo, "HEAD")
+    parents = ["-p", unrelated, "-p", private] if release else ["-p", private]
+    child = git(a.repo, "commit-tree", oid(a.repo, private + "^{tree}"), *parents, "-m", "dependent work").decode().strip()
+    r._append(Item("EARLIER"), "stage", stage="plan", status="passed", head=unrelated)
+    r._append(Item("EARLIER"), "stage", stage="implement", status="passed", head=child)
+    r._append(Item(ITEM), "stage", stage="verify", status="passed", head=private)
+    monkeypatch.setenv(qualification.profile_env, "fixture-profile")
+    r._bend_transport_policy = a.policy if release else None
+    r._ready()
+    assert has(a.origin, unrelated)
+    assert not has(a.origin, private) and not has(a.origin, child)
+    lines = attempts.read(r.log_path)
+    assert r.log_path.with_name(runner.ANCHORED_FILE).read_text().strip() == lines[0][1]
+    git(a.repo, "push", "-q", str(a.origin), f"{child}:refs/heads/factory/EARLIER", f"{private}:refs/heads/factory/{ITEM}")
+    a.new()._ready()
+    assert [c.args[2] for c in a.gh.status.call_args_list] == [d for _, d in lines]
+
+
+def test_pre_gate_ledger_does_not_disable_reference_logging_or_migrate(audit):
+    import sqlite3
+    from contextlib import closing
+
+    a = audit
+    key = bend_state._item_key(a.repo, "EARLIER")
+    db = bend_state._database(a.repo, key, None)
+    with closing(sqlite3.connect(db)) as conn:
+        conn.executescript("BEGIN;\n" + bend_state._SCHEMA + bend_state._REVIEW_SCHEMA)
+    before = db.read_bytes()
+    r = a.new()
+    r._log(Item("EARLIER"), "stage", stage="plan", status="passed", head=a.gate["revision"])
+    assert has(a.origin, a.gate["revision"])
+    assert bend_state.status_only_log(a.repo, "EARLIER", None, gate_pins=["a"*64])
+    assert bend_state.status_only_log(a.repo, "MISSING", None, gate_pins=["a"*64])
+    assert not (db.parent / (bend_state._item_key(a.repo, "MISSING") + ".sqlite3")).exists()
+    assert db.read_bytes() == before
+
+
+def test_legacy_version_on_gate_capable_ledger_is_not_a_reference_grant(audit):
+    import sqlite3
+    from contextlib import closing
+
+    a = audit
+    db = bend_state._database(a.repo, bend_state._item_key(a.repo, ITEM), None, create=False)
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute("PRAGMA user_version=1")
+    with pytest.raises(ValueError):
+        a.new()._log(Item(ITEM), "stage", stage="plan", status="passed", head=a.gate["revision"])
+    assert not has(a.origin, a.gate["revision"])
+
+
+@pytest.mark.parametrize("uncertainty", ["shallow", "different-origin"])
+def test_unknown_history_or_unconfirmed_destination_leaves_legacy_child_pending(audit, monkeypatch, uncertainty):
+    a = audit
+    r = a.new()
+    git(a.repo, "commit", "--allow-empty", "-qm", "reference child")
+    child, private = oid(a.repo, "HEAD"), a.gate["revision"]
+    # The selected repository already has this parent. A second destination has not published it.
+    git(a.repo, "push", "-q", str(a.origin), f"{private}:refs/heads/factory/{ITEM}")
+    other = a.origin.with_name("other.git")
+    git(a.repo, "init", "--bare", "-qb", "main", str(other))
+    if uncertainty == "shallow":
+        (a.repo / ".git/shallow").write_bytes(child.encode() + b"\n")
+    else:
+        git(a.repo, "remote", "set-url", "--push", "origin", str(other))
+    r._append(Item("EARLIER"), "stage", stage="verify", status="passed", head=child)
+    r._append(Item(ITEM), "stage", stage="verify", status="passed", head=private)
+    monkeypatch.setenv(qualification.profile_env, "fixture-profile")
+    r._ready()
+    assert not has(a.origin, child) and not has(other, private)
+    a.gh.status.assert_not_called()

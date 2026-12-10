@@ -1509,17 +1509,17 @@ class Runner:
     def _ready(self, item_id=None) -> None:
         """Before anything happens: refuse an ontofactory tree with uncommitted changes or a moved HEAD, and
         retry pending statuses. Qualification can continue locally while an object awaits operator publication."""
-        from .bend_gate import selected_profile
+        from .bend_release import check_delivery_enrollment, profile_on_resume
         from .bend_state import status_only_log
 
         self._factory_commit()
+        journal = {}
         if item_id is not None and self._bend_lease is not None:
-            from .bend_release import check_delivery_enrollment
             journal = self._bend_lease.delivery_checkpoint()
             if journal.get("revoking") or (journal.get("attempt") and not journal.get("merged")):
                 # Neither a failed log anchor nor a failed candidate checkout can strand this ticket.
                 check_delivery_enrollment(self, item_id, journal)
-        if profile := selected_profile(self.repo):
+        if profile := profile_on_resume(self, journal):
             status_only_log(self.repo, profile.item, self._bend_lease, remember=True)
         self._anchor()
 
@@ -1588,7 +1588,7 @@ class Runner:
         if not pending:
             return
         # A previous item's line can name the very same object. Classify by object before draining any row.
-        owners, pins, confirmed = {}, {}, set()
+        owners, pins = {}, {}
         for rec, _ in lines:
             for key in ("sha", "commit", "tested_commit"):
                 if rec.get(key):
@@ -1600,23 +1600,53 @@ class Runner:
         def restricted(owner):
             return status_only_log(self.repo, owner, self._bend_lease, gate_pins=pins.get(owner, ()))
 
+        guarded = {sha: scope for sha, items in owners.items() if (scope := sorted(i for i in items if restricted(i)))}
+        on_remote = cache(self._remote_log_commit)
+
+        @cache
+        def ancestry(sha):
+            from .bend_transport import log_ancestors
+            return log_ancestors(self.repo, sha, guarded.keys()) if guarded else set()
+
         for rec, digest in pending:
             item, status_only = rec["item"], False
             objects = [rec["sha"]]
             if rec["kind"] == "agent" and rec.get("role") == "fix" and rec.get("commit"):
                 objects.append(rec["commit"])
             for sha in objects:
-                guarded = sorted(owner for owner in owners[sha] if restricted(owner))
-                if guarded:
+                if sha in guarded:
                     status_only = True
-                    if sha not in confirmed and not any(self._remote_log_commit(owner, sha) for owner in guarded):
+                    if not any(on_remote(owner, sha) for owner in guarded[sha]):
                         return  # Keep the entire suffix pending, including this line. Never fall back to a push.
-                    confirmed.add(sha)
-                else:
+                elif (parents := ancestry(sha)) == set():
                     self._publish(item, sha)
+                elif on_remote(item, sha):
+                    status_only = True
+                elif (parents is None or any(not any(on_remote(owner, p) for owner in guarded[p]) for p in parents)
+                      or not self._push_log_to_confirmed_repo(item, sha)):
+                    return
+                else:
+                    status_only = True
             self.github.status(rec["sha"], f"ontofactory/log/{item}", digest,
                                **({"github_com": True} if status_only else {}))
             mark.write_text(digest + "\n", encoding="utf-8")
+
+    def _push_log_to_confirmed_repo(self, item, sha):
+        """Only for reference work sharing already-published ancestry. Do not send it to a different origin."""
+        from .bend_transport import _origin, push_log
+
+        repository = self.github.repo
+        if self._bend_transport_policy is not None:
+            if self._bend_transport_policy.repository != repository:
+                return False
+        else:
+            url, protocol = _origin(repository)
+            dest = self._git_proc("remote", "get-url", "--push", "--all", "origin")
+            allowed = (url, url.removesuffix(".git")) if protocol == "https" else (url,)
+            if dest.returncode or dest.stdout.strip() not in allowed:
+                return False
+        push_log(self.repo, repository, self.github, item, sha)
+        return True
 
     def _remote_log_commit(self, item: str, sha: str) -> bool:
         from ..config import bend_release_policy
@@ -1640,7 +1670,7 @@ class Runner:
             if not self._git("branch", "-r", "--contains", sha):
                 if self._bend_transport_policy is not None:
                     from .bend_transport import push_log
-                    push_log(self.repo, self._bend_transport_policy, self.github, item_id, sha)
+                    push_log(self.repo, self._bend_transport_policy.repository, self.github, item_id, sha)
                 else:
                     self._push(f"{sha}:refs/ontofactory/{item_id}/{sha}")
             self._published.add(sha)

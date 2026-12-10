@@ -505,30 +505,21 @@ def _item_key(repo, item):
 
 def status_only_log(repo, item, active, *, remember=False, gate_pins=()):
     """Qualification can restrict an item's audit transport, never grant it. Keep the restriction across epochs."""
-    try:
-        if active is not None and active._item.casefold() == item.casefold():
-            holder = nullcontext(active)
-        elif remember:
-            holder = item_lease(repo, item)
-        else:
-            # A legacy item needs no Bend mutex or private directory. Recheck under lock if state exists.
-            (_state_root() / (_item_key(repo, item) + ".sqlite3")).lstat()
-            holder = evidence_reader(repo, item)
-        with holder as lease:
-            if remember:
-                with lease._db:
-                    lease._store("status-only-log", b"status-only-log/v1")
-                return True
-            # Older runners did not write the marker. Archived application gates outlive a profile change,
-            # even if the current checkpoint has been invalidated or replaced with a reference gate.
-            return lease._db.execute(
-                "SELECT 1 FROM evidence WHERE kind='status-only-log' OR "
-                "(kind='application' AND json_extract(CAST(payload AS TEXT),'$.version')=2) LIMIT 1"
-            ).fetchone() is not None or any(lease._blob("application", pin) is None for pin in gate_pins)
-    except FileNotFoundError:
+    holder = (nullcontext(active) if active is not None and active._item.casefold() == item.casefold()
+              else item_lease(repo, item, existing_only=not remember))
+    with holder as lease:
+        if lease is None:
+            return bool(gate_pins)  # absent/pre-gate state cannot establish the provenance of a native gate
         if remember:
-            raise
-        return bool(gate_pins)  # a native log without its original ledger is not proof of a reference gate
+            with lease._db:
+                lease._store("status-only-log", b"status-only-log/v1")
+            return True
+        # Older runners did not write the marker. Archived application gates outlive a profile change,
+        # even if the current checkpoint has been invalidated or replaced with a reference gate.
+        return lease._db.execute(
+            "SELECT 1 FROM evidence WHERE kind='status-only-log' OR "
+            "(kind='application' AND json_extract(CAST(payload AS TEXT),'$.version')=2) LIMIT 1"
+        ).fetchone() is not None or any(lease._blob("application", pin) is None for pin in gate_pins)
 
 
 @contextmanager
@@ -585,8 +576,11 @@ def item_lease(repo, item, state_dir=None, timeout_s=0, *, existing_only=False):
             db.execute("PRAGMA foreign_keys=ON")
             version, = db.execute("PRAGMA user_version").fetchone()
             if existing_only and version in (0, 1):  # predates protected delivery
-                if ItemLease(repo, item, db).delivery_checkpoint():
-                    raise ValueError("unexpected delivery in a legacy Bend ledger")
+                tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                expected = {"approval", "checkpoint"} | ({"plan"} if version == 1 else set())
+                if ((tables or version) and tables != expected
+                        or any(row[1] == "application" for row in db.execute("PRAGMA table_info(checkpoint)"))):
+                    raise ValueError("unrecognized legacy Bend ledger; cannot exclude protected evidence")
                 yield None
                 return
             if version == 0:

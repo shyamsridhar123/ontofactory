@@ -507,6 +507,22 @@ def revoke_ticket(runner, policy, lease, journal):
     _revoke_check(runner.github, policy, journal, save)
 
 
+def profile_on_resume(runner, journal):
+    """Do not leave a pre-merge check green if its qualification profile no longer applies."""
+    if not journal.get("attempt") or journal.get("merged"):
+        return gates.selected_profile(runner.repo)
+    lease = runner._bend_lease
+    try:
+        profile = gates.selected_profile(runner.repo)
+        provenance = lease.provenance(journal["context"]["gate"])
+        if not provenance or not gates.matches_profile(provenance[0], profile):
+            raise ValueError("application profile no longer matches the outstanding Bend check")
+        return profile
+    except (ValueError, OSError):
+        revoke_ticket(runner, runner._bend_transport_policy, lease, journal)
+        raise
+
+
 def check_delivery_enrollment(runner, item_id, journal):
     lease, policy = runner._bend_lease, runner._bend_transport_policy
     if journal.get("revoking"):

@@ -13,14 +13,14 @@ from ..pdd.bend_app_snapshot import GitInputs
 from .integrity import _commit
 
 
-def _origin(policy):
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9][A-Za-z0-9_.-]*", policy.repository):
+def _origin(repository):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9][A-Za-z0-9_.-]*", repository):
         raise ValueError("invalid operator GitHub repository")
-    return f"https://github.com/{policy.repository}.git", "https"
+    return f"https://github.com/{repository}.git", "https"
 
 
 @contextmanager
-def _transport(repo, policy, github):
+def _transport(repo, repository, github):
     with tempfile.TemporaryDirectory(prefix="ontofactory-release-git-") as raw:
         temp = Path(raw).resolve()
         if temp.is_relative_to(repo.resolve()):
@@ -28,7 +28,7 @@ def _transport(repo, policy, github):
         clone = temp / "candidate"
         clone.mkdir()
         plumbing = GitInputs(repo.resolve(), temp, time.monotonic() + 180)
-        url, protocol = _origin(policy)
+        url, protocol = _origin(repository)
 
         def git(*args, transport=None):
             env = {**plumbing.env, "HOME": str(temp), "XDG_CONFIG_HOME": str(temp),
@@ -62,8 +62,8 @@ def _branch(git, name):
     return ref
 
 
-def _push(repo, policy, github, head, *, branch=None, log_item=None):
-    with _transport(repo, policy, github) as (_, git, url, protocol):
+def _push(repo, repository, github, head, *, branch=None, log_item=None):
+    with _transport(repo, repository, github) as (_, git, url, protocol):
         if log_item is None:
             ref = _branch(git, branch)
         else:
@@ -77,18 +77,32 @@ def _push(repo, policy, github, head, *, branch=None, log_item=None):
 
 def push_head(repo, policy, github, branch, head):
     """Only transport the receipt commit. No forced update or credential in the source checkout."""
-    _push(repo, policy, github, head, branch=branch)
+    _push(repo, policy.repository, github, head, branch=branch)
 
 
-def push_log(repo, policy, github, item, head):
+def push_log(repo, repository, github, item, head):
     """Publish a factory log object to the operator-selected repository, not a configurable remote."""
-    _push(repo, policy, github, head, log_item=item)
+    _push(repo, repository, github, head, log_item=item)
+
+
+def log_ancestors(repo, head, protected):
+    """Protected commits a push of head could carry. Unknown or incomplete local history is not disjoint."""
+    from .bend_state import _read_git
+
+    try:
+        if _read_git(repo, "rev-parse", "--is-shallow-repository").strip() != b"false":
+            return None
+        # _read_git disables replacement objects, grafts and lazy fetches and bounds time/output.
+        history = _read_git(repo, "-c", "core.commitGraph=false", "rev-list", _commit(head), "--")
+        return protected & set(history.decode("ascii").splitlines())
+    except (ValueError, OSError):
+        return None
 
 
 @contextmanager
 def remote_checkout(repo, policy, github, branch, head, base=None):
     """Read back the actual pushed branch (and, for CI, base) before exposing any candidate files."""
-    with _transport(repo, policy, github) as (clone, git, url, protocol):
+    with _transport(repo, policy.repository, github) as (clone, git, url, protocol):
         refs = [_branch(git, branch) + ":refs/ontofactory/candidate"]
         if base is not None:
             refs.append(_branch(git, policy.base_branch) + ":refs/ontofactory/base")
