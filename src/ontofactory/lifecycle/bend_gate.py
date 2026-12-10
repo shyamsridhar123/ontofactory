@@ -243,9 +243,8 @@ def runner_gate(runner, item):
 
 
 def refresh_stage(runner, item, *, reset):
-    """Reconcile the history file with protected evidence, even when verify was marked passed."""
+    """Reconcile the local stage history with protected candidate evidence. Issue freshness is checked by the caller."""
     from .bend_receipt import _authenticated_on_lease
-    from .bend_workflow import assert_current_issue
 
     lease = runner._bend_lease
     if not item.done("decide"):
@@ -264,7 +263,6 @@ def refresh_stage(runner, item, *, reset):
         stage = "verify"
         if not item.done("verify"):
             return stage
-        assert_current_issue(runner, item)
         try:
             receipt = _authenticated_on_lease(runner.repo, runner.config, item.id, lease)
             head = head_commit(runner.repo)

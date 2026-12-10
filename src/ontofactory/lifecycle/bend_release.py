@@ -16,6 +16,7 @@ from ..pdd.bend_evidence import BendOutcome
 from ..pdd.bend_manifest import _checked_path, enrolled_items, load_manifest
 from .bend_deploy import require_reference_gate
 from . import bend_gate as gates, bend_receipt as receipts, bend_state as state, bend_transport
+from .bend_workflow import assert_current_issue
 from .integrity import _commit
 
 
@@ -79,9 +80,11 @@ def require_binding(runner, policy):
 
 def require_single_enrollment(repo, config, item, candidate=None):
     # shortcut: delivery stays single-item until CI and release attest every enrolled obligation.
-    items = enrolled_items(repo, config.pdd) | set(load_config(repo).pdd.bend_items)
+    items = enrolled_items(repo, load_config(repo).pdd)
+    # Cached or remote declarations may add a reason to refuse, not grant current enrollment.
+    items.update(set(config.pdd.bend_items) - {item})
     if candidate is not None:
-        items.update(load_config(candidate).pdd.bend_items)
+        items.update(set(load_config(candidate).pdd.bend_items) - {item})
     if items != {item}:
         raise ValueError(f"delivery requires exactly one enrolled Bend item ({item}); "
                          f"found {', '.join(sorted(items)) or 'none'}; aggregate verification is not supported")
@@ -93,26 +96,43 @@ def _revoke_check(gh, policy, journal, save):
         return
     if not policy or ticket["repository"] != policy.repository or ticket["app"] != policy.app_id:
         raise ValueError("the original repository and App must revoke their previous check before a new release")
-    save(check=None, ci=None, review=None, attempt=None, revoking=ticket)
+    reset = reconcile_before_rewind(gh, policy, journal) or {}
+    save(**(reset | dict(check=None, ci=None, review=None, attempt=None, revoking=ticket)))
     gh.finish_bend_check(ticket["head"], ticket["run"], ticket["app"], None)
     save(revoking=None)
 
 
-def reconciled_rejection(gh, policy, journal):
-    """A closed unmerged PR or a definite synchronous rejection can be abandoned. A timeout alone cannot."""
-    intent, ctx = journal.get("intent"), journal["context"]
-    if not intent or journal.get("merged") or not policy or (policy.repository, policy.sha256) != (ctx["repository"], ctx["policy"]):
+def _unmerged_pr_state(gh, policy, journal):
+    ctx = journal["context"]
+    if journal.get("merged") or not policy or (policy.repository, policy.sha256) != (ctx["repository"], ctx["policy"]):
         return None
     view = gh.release_pr(journal["pr"])
     if (view["merged"] or view["number"] != journal["pr"] or view["base_repo"] != policy.repository
             or view["head_repo"] != policy.repository or view["base_ref"] != policy.base_branch
-            or view["head_ref"] != "factory/" + ctx["item"]):
+            or view["head_ref"] != "factory/" + ctx["item"] or view["head_sha"] != ctx["head"]):
         return None
-    if view["state"] == "closed":
+    return view["state"]
+
+
+def reconciled_rejection(gh, policy, journal):
+    """A closed unmerged PR or a definite synchronous rejection can be abandoned. A timeout alone cannot."""
+    intent = journal.get("intent")
+    if not intent:
+        return None
+    status = _unmerged_pr_state(gh, policy, journal)
+    if status == "closed":
         return {**journal, "intent": None, "review": None, "rejected": None, "pr": None, "pr_intent": False}
-    if view["state"] == "open" and journal.get("rejected") == intent:
+    if status == "open" and journal.get("rejected") == intent:
         return {**journal, "intent": None, "review": None, "rejected": None}
     return None
+
+
+def reconcile_before_rewind(gh, policy, journal):
+    """Only an authoritative nonmerge releases the CI and review reserved by a merge request."""
+    if journal.get("intent"):
+        if reset := reconciled_rejection(gh, policy, journal):
+            return reset
+        raise ValueError("cannot rewind across a merged or unresolved request; reconcile the pull request")
 
 
 class Delivery:
@@ -374,10 +394,17 @@ class Delivery:
             if not review:
                 self.save(intent=None)
                 return "waiting", f"current-head review is missing or dismissed on {self.i.pr_url}"
-            self.view(merged=False)
+            number = self.view(merged=False)["number"]
             self.save(intent={"review": review["id"], "check": self.journal["check"], "ci": self.journal["ci"]})
             try:
-                self.gh.merge_bend_pr(self.active(), self.head)
+                require_single_enrollment(self.repo, self.r.config, self.i.id)
+            except (ValueError, OSError):
+                # No request was sent. Persist the cancellation together with the revocation ticket.
+                self.journal["intent"] = None
+                self.revoke_check()
+                raise
+            try:
+                self.gh.merge_bend_pr(number, self.head)
             except GhMergeRejected:
                 self.save(rejected=self.journal["intent"])
                 if reset := reconciled_rejection(self.gh, self.p, self.journal):
@@ -469,27 +496,63 @@ def abort_pending(lease):
         bend_deploy.abort_if_pending(dest, rid, reason="Bend release prerequisites no longer hold")
 
 
+def revoke_ticket(runner, policy, lease, journal):
+    if policy:
+        require_binding(runner, policy)
+
+    def save(**fields):
+        journal.update(fields)
+        lease.save_delivery(journal)
+
+    _revoke_check(runner.github, policy, journal, save)
+
+
+def check_delivery_enrollment(runner, item_id, journal):
+    lease, policy = runner._bend_lease, runner._bend_transport_policy
+    if journal.get("revoking"):
+        revoke_ticket(runner, policy, lease, journal)
+    try:
+        require_single_enrollment(runner.repo, runner.config, item_id)
+    except (ValueError, OSError):
+        if journal.get("attempt") and not journal.get("merged"):
+            revoke_ticket(runner, policy, lease, journal)
+        raise
+
+
 def audit_progress(runner, item):
-    """A lifecycle file alone is not proof that the external actions took place."""
+    """Reconcile the candidate and outstanding App check before issue freshness can stop resume."""
+    was_verified = item.done("verify")
+    stale = gates.refresh_stage(runner, item, reset=True)
     journal = runner._bend_lease.delivery_checkpoint()
-    if any(item.done(s) for s in ("pr", "ci", "approve", "merge", "deploy", "smoke")):
-        try:
-            require_single_enrollment(runner.repo, runner.config, item.id)
-        except (ValueError, OSError):
-            policy = runner._bend_transport_policy
-            if policy:
-                require_binding(runner, policy)
-
-            def save(**fields):
-                journal.update(fields)
-                runner._bend_lease.save_delivery(journal)
-
-            _revoke_check(runner.github, policy, journal, save)
-            raise
+    completed = any(item.done(s) for s in ("pr", "ci", "approve", "merge", "deploy", "smoke"))
+    if completed or journal.get("attempt") or journal.get("revoking"):
+        check_delivery_enrollment(runner, item.id, journal)  # refresh may have checked out another branch
+    if journal.get("attempt") and not journal.get("merged") and not item.done("verify"):
+        revoke_ticket(runner, runner._bend_transport_policy, runner._bend_lease, journal)
+    if was_verified and stale != "decide":
+        assert_current_issue(runner, item)
+    if completed:
         context = journal.get("context", {})
         if (context.get("head") != item.metrics.get("bend_receipt_commit")
                 or context.get("gate") != item.metrics.get("bend_gate_sha256")):
             raise ValueError("delivery history belongs to a different candidate")
+        # _revoke_check writes revoking=None only after GitHub confirms the withdrawal.
+        if ("revoking" in journal and journal["revoking"] is None and not journal.get("check")
+                and not journal.get("intent") and not journal.get("merged") and not item.done("merge")):
+            if journal.get("pr"):
+                status = _unmerged_pr_state(runner.github, runner._bend_transport_policy, journal)
+                if status == "closed":
+                    journal.update(pr=None, pr_intent=False)
+                    runner._bend_lease.save_delivery(journal)
+                elif status != "open":
+                    raise ValueError("cannot restart CI after withdrawal; reconcile the pull request")
+            stage = "ci" if journal.get("pr") else "pr"
+            if item.done(stage):
+                runner._restart(item, stage)
+                item.metrics.pop("bend_delivery", None)
+                if stage == "pr":
+                    item.pr_url = None
+                runner._save(item)
     for stage, key in (("pr", "pr"), ("ci", "check"), ("merge", "merged"), ("deploy", "release"), ("smoke", "smoked")):
         if item.done(stage) and (not journal.get(key) or item.stage(stage).status != "passed"):
             raise ValueError(f"{stage} has no matching protected Bend release checkpoint")
@@ -510,6 +573,7 @@ def run_stage(runner, item, name):
             if name in {"deploy", "smoke"} and item.done("merge"):
                 abort_pending(runner._bend_lease)
             return "waiting", f"missing fresh Bend {stale} evidence"
+        assert_current_issue(runner, item)
         from ..config import bend_release_policy
         policy = bend_release_policy(runner.repo)
         if not policy:

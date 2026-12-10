@@ -557,9 +557,17 @@ def evidence_reader(repo, item, state_dir=None):
 
 
 @contextmanager
-def item_lease(repo, item, state_dir=None, timeout_s=0):
-    """Exclusively run one item across local processes. Finite timeout, zero for fail-fast."""
+def item_lease(repo, item, state_dir=None, timeout_s=0, *, existing_only=False):
+    """Lock one item. An existing-only lookup yields None rather than creating or upgrading a ledger."""
     validate_items([item])
+    if existing_only:
+        # A legacy checkout need not be eligible for Bend, or even have an operator state directory.
+        path = _state_root(state_dir) / (_item_key(Path(repo).resolve(), item) + ".sqlite3")
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            yield None
+            return
     repo = _directory(repo)
     if type(timeout_s) not in (float, int) or not math.isfinite(timeout_s) or timeout_s < 0:
         raise ValueError("lease timeout must be nonnegative and finite")
@@ -571,11 +579,16 @@ def item_lease(repo, item, state_dir=None, timeout_s=0):
             raise TimeoutError("another runner holds the Bend item lease")
         time.sleep(min(left, 0.05))
     try:
-        path = _database(repo, key, state_dir)
-        with closing(sqlite3.connect(path)) as db:
+        path = _database(repo, key, state_dir, create=not existing_only)
+        with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True)) as db:
             db.execute("PRAGMA synchronous=FULL")
             db.execute("PRAGMA foreign_keys=ON")
             version, = db.execute("PRAGMA user_version").fetchone()
+            if existing_only and version in (0, 1):  # predates protected delivery
+                if ItemLease(repo, item, db).delivery_checkpoint():
+                    raise ValueError("unexpected delivery in a legacy Bend ledger")
+                yield None
+                return
             if version == 0:
                 tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
                 if tables and tables != {"approval", "checkpoint"}:
