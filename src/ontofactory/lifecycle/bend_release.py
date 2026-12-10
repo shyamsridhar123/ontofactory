@@ -93,6 +93,10 @@ def _revoke_check(gh, policy, journal, save):
     save(revoking=None)
 
 
+def _withdrawn(journal):
+    return "revoking" in journal and journal["revoking"] is None and not journal.get("check")
+
+
 def _unmerged_pr_state(gh, policy, journal):
     ctx = journal["context"]
     if journal.get("merged") or not policy or (policy.repository, policy.sha256) != (ctx["repository"], ctx["policy"]):
@@ -198,7 +202,10 @@ class Delivery:
             if self.journal.get("intent") or self.journal.get("merged"):
                 raise ValueError("previous merge attempt needs reconciliation, not a replacement release")
             old = self.journal.get("pr") if self.journal.get("context", {}).get("repository") == self.p.repository else None
+            keep_withdrawal = old is not None and _withdrawn(self.journal)
             self.journal = {"context": self.context, "pr": old}
+            if keep_withdrawal:
+                self.journal["revoking"] = None  # same PR; a replacement receipt is not a new CI attempt
             self.save()
         bend_transport.push_head(self.repo, self.p, self.gh, self.branch, self.head)
         body = self.r._pr_body(self.i, receipts._encoded(self.receipt)["receipt.md"].decode())
@@ -493,8 +500,7 @@ def audit_progress(runner, item):
                 or context.get("gate") != item.metrics.get("bend_gate_sha256")):
             raise ValueError("delivery history belongs to a different candidate")
     # GitHub confirmed withdrawal. The PR may have closed even if verification already rewound.
-    if ("revoking" in journal and journal["revoking"] is None and not journal.get("check")
-            and not journal.get("intent") and not journal.get("merged") and not item.done("merge")):
+    if _withdrawn(journal) and not journal.get("intent") and not journal.get("merged") and not item.done("merge"):
         if journal.get("pr"):
             status = _unmerged_pr_state(runner.github, runner._bend_transport_policy, journal)
             if status == "closed":
