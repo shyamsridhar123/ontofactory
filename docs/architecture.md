@@ -1,6 +1,6 @@
 # Architecture in plain words
 
-The sketch shows the factory's twelve-step flow, including the Bend verification and release gates. The factory still runs in Python. Green Bend notes apply only to explicitly enrolled components; Larkspur remains the separate Python test bed. A wait or failure stops the run. This is not a promise that every issue merges or deploys. See [the Bend path](#the-bend-path) and the [stage-by-stage comparison](how-it-works.md#stages).
+The sketch shows the factory's twelve-step flow. Its green notes follow the enrolled Bend discount reference pilot through verification and release. The factory still runs in Python; Larkspur remains the separate Python test bed. A wait or failure stops the run. This is not a promise that every issue merges or deploys. See [the Bend path](#the-bend-path) and the [stage-by-stage comparison](how-it-works.md#stages).
 
 ![Notebook-style architecture guide with twelve numbered steps. For Bend-enrolled work, a human approves the exact laws and frozen checks before agents write the component and proof. An independent kernel checks laws about the actual Bend function, then application tests exercise the Python adapter and compiled executable. A protected receipt binds the checked work. CI rechecks the pushed head, an eligible human reviews it, and only the retained CI bundle can be deployed after a matching merge. Smoke failures trigger recovery. A close-up explains why a valid proof cannot catch a broken Python caller by itself. The evidence note distinguishes local scripted acceptance from a live pilot release.](assets/architecture-sketch.png)
 
@@ -13,9 +13,9 @@ The sketch shows the factory's twelve-step flow, including the Bend verification
 
 ## One issue, step by step
 
-Both paths use the same lifecycle. The Python column describes Larkspur's sandbox configuration; the Bend column describes an explicitly enrolled component. The sketch column gives the matching step.
+Both paths use the same lifecycle. The Python column describes Larkspur's sandbox configuration; the Bend column describes the discount reference pilot. The sketch column gives the matching step. The [Frappe qualification path in PR #30](https://github.com/shyamsridhar123/ontofactory/pull/30) is different: its connected CI checks an exact head that the operator has already published in a PR. It stops at CI; it does not merge, deploy or roll back a Frappe site.
 
-| Stage | Larkspur Python path | Bend-enrolled component | Sketch |
+| Stage | Larkspur Python path | Bend discount reference pilot | Sketch |
 | --- | --- | --- | --- |
 | intake | Requires `factory:go` and an allowed issue author and labeler. | Uses the same configured intake filter. | 1, 2 |
 | route | Uses issue text, Decision-1.1 and a keyword floor to pick a lane, not the code. | Uses the same router; routing cannot waive enrollment. | 3 |
@@ -97,7 +97,7 @@ These baseline guards apply to the scheduled Python sandbox. [DESIGN.md](DESIGN.
 | [Shift](commands.md#shift), STOP and day cap | A run that nobody can stop. Task Scheduler starts one pass every 30 minutes. The [STOP file](configuration.md#operator-files) stops a run before its next stage and refuses each agent call. The day cap refuses agent calls once the UTC day's calls cost [`[engine] day_cap_usd`](configuration.md). |
 | Release guard | A broken release that stays up. When smoke fails, the last good release goes back, and smoke runs on it. |
 
-For Bend, checker, compiler, application-test and smoke cells use pinned images without network access or credentials. The candidate cannot choose the checker or substitute host-side test, deploy or smoke commands. Operator-owned enrollment, approvals, evidence and release policy stay outside the authoring workspace. See the [manifest contract](bend-manifest.md) and [release runbook](bend-release.md) for the exact checks.
+The discount pilot's checker, compiler, application-test and smoke cells use pinned images without network access or credentials. Frappe's Bench tests instead use a private internal network to reach disposable MariaDB and Redis services; its Python adapter tests still run offline. The candidate cannot choose the checker or substitute host-side test, deploy or smoke commands. Operator-owned enrollment, approvals, evidence and release policy stay outside the authoring workspace. See the [manifest contract](bend-manifest.md) and [release runbook](bend-release.md) for the exact checks.
 
 ## larkspur-erp
 
