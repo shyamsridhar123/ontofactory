@@ -271,6 +271,29 @@ def load_authoring_config(repo, item_id):
         raise
 
 
+def _reconcile_routing_delivery(repo, pdd, item_id, lease, journal, get_runner):
+    from ..pdd.bend_manifest import enrolled_items
+    from .bend_release import EnrollmentMismatch, abort_pending, require_single_item, revoke_ticket
+
+    activation = journal.get("activation")
+    ticket = not (activation or journal.get("merged")) and (journal.get("revoking") or journal.get("attempt"))
+    if not (activation or ticket):
+        return None
+    refusal = None
+    try:
+        require_single_item(enrolled_items(repo, pdd), item_id)
+    except (ValueError, OSError) as exc:
+        refusal = exc
+        if activation:
+            abort_pending(lease)
+    # A recorded withdrawal survives restored enrollment. Unreadable inputs cannot select a new remote write.
+    if ticket and (journal.get("revoking") or isinstance(refusal, EnrollmentMismatch)):
+        runner = get_runner()
+        runner._factory_commit()
+        revoke_ticket(runner, runner._bound_release_policy(), lease, journal)
+    return refusal
+
+
 class Runner:
     def __init__(self, repo_path: str | Path, config: Config | None = None, engine=None, github=None,
                  router_fn=None, ontology_fn=None, prover=None, clock=None, *,
@@ -330,17 +353,11 @@ class Runner:
             # The ledger key folds case. A newly enrolled spelling does not inherit the original journal.
             if unfinished and journal.get("context", {}).get("item") != item_id:
                 raise refusal or ValueError(f"{item_id}: mismatched enrollment for unfinished protected delivery")
-            if unfinished and not enrolled:
-                if journal.get("activation"):
-                    # The check and review are merge evidence. Only the local activation can be undone.
-                    from .bend_release import abort_pending
-                    abort_pending(lease)
-                elif journal.get("revoking") or journal.get("attempt"):
-                    from .bend_release import revoke_ticket
-                    runner = get_runner()
-                    revoke_ticket(runner, runner._bound_release_policy(), lease, journal)
-                if refusal is None:
+            if unfinished:
+                delivery_error = _reconcile_routing_delivery(repo, live, item_id, lease, journal, get_runner)
+                if not enrolled and refusal is None:
                     refusal = ValueError(f"{item_id}: Bend verification is required; unfinished protected delivery")
+                refusal = refusal or delivery_error
         if refusal is not None:
             raise refusal
         # Cached declarations may block authoring, but never grant delivery or trigger withdrawal.

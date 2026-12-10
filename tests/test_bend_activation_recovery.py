@@ -119,7 +119,8 @@ def test_reenrolled_alias_cannot_reach_preflight_with_an_unfinished_journal(publ
         elif checkpoint == "revoking":
             journal.update(ci=None, check=None, attempt=None, revoking=ticket)
         lease.save_delivery(journal)
-    assert cli._authoring_enrollment(repo, config, "SALE")
+    # Routing SALE itself would consume an outstanding withdrawal before the alias is tested.
+    assert bend_manifest.requires_bend(repo, config.pdd, "SALE")
     registry.write_text(json.dumps({str(repo): ["sale"]}))
     runner = lifecycle.Runner(repo, config, engine=SimpleNamespace(cell=True))
     monkeypatch.setattr(runner, "_bound_release_policy", lambda: pytest.fail("alias reached delivery preflight"))
