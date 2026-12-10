@@ -250,6 +250,48 @@ class SystemClock:
         return datetime.now(timezone.utc)
 
 
+def load_authoring_config(repo, item_id):
+    """Caller holds the checkout lease. Without config, only the named item's pending activation can be undone."""
+    try:
+        return load_config(repo)
+    except (ValueError, OSError) as error:
+        from .bend_state import item_lease
+
+        try:
+            with item_lease(repo, item_id, existing_only=True) as lease:
+                journal = lease.delivery_checkpoint() if lease else {}
+                if (journal.get("context", {}).get("item") == item_id
+                        and journal.get("activation") and not journal.get("smoked")):
+                    from .bend_release import abort_pending
+                    abort_pending(lease)
+        except Exception as cleanup_error:
+            raise error from cleanup_error
+        raise
+
+
+def _reconcile_routing_delivery(repo, pdd, item_id, lease, journal, get_runner):
+    from ..pdd.bend_manifest import enrolled_items
+    from .bend_release import EnrollmentMismatch, abort_pending, require_single_item, revoke_ticket
+
+    activation = journal.get("activation")
+    ticket = not (activation or journal.get("merged")) and (journal.get("revoking") or journal.get("attempt"))
+    if not (activation or ticket):
+        return None
+    refusal = None
+    try:
+        require_single_item(enrolled_items(repo, pdd), item_id)
+    except (ValueError, OSError) as exc:
+        refusal = exc
+        if activation:
+            abort_pending(lease)
+    # A recorded withdrawal survives restored enrollment. Unreadable inputs cannot select a new remote write.
+    if ticket and (journal.get("revoking") or isinstance(refusal, EnrollmentMismatch)):
+        runner = get_runner()
+        runner._factory_commit()
+        revoke_ticket(runner, runner._bound_release_policy(), lease, journal)
+    return refusal
+
+
 class Runner:
     def __init__(self, repo_path: str | Path, config: Config | None = None, engine=None, github=None,
                  router_fn=None, ontology_fn=None, prover=None, clock=None, *,
@@ -290,6 +332,49 @@ class Runner:
         self._bend_transport_policy = None
 
     # ------------------------------------------------------------ public
+    @staticmethod
+    def _run_requires_bend(repo, config, item_id, get_runner):
+        """Route under the checkout lease. Losing enrollment allows cleanup, never a delivery stage."""
+        from ..pdd.bend_manifest import proof_inventory, requires_bend
+        from .bend_state import item_lease
+
+        live = load_authoring_config(repo, item_id).pdd
+        refusal = None
+        with item_lease(repo, item_id, existing_only=True) as lease:
+            try:
+                enrolled = requires_bend(repo, live, item_id)
+            except (ValueError, OSError) as exc:
+                enrolled = False
+                refusal = exc
+            journal = lease.delivery_checkpoint() if lease else {}
+            unfinished = journal and (journal.get("revoking") or not journal.get("smoked"))
+            # The ledger key folds case. A newly enrolled spelling does not inherit the original journal.
+            if unfinished and journal.get("context", {}).get("item") != item_id:
+                raise refusal or ValueError(f"{item_id}: mismatched enrollment for unfinished protected delivery")
+            if unfinished:
+                delivery_error = _reconcile_routing_delivery(repo, live, item_id, lease, journal, get_runner)
+                if not enrolled and refusal is None:
+                    refusal = ValueError(f"{item_id}: Bend verification is required; unfinished protected delivery")
+                refusal = refusal or delivery_error
+        if refusal is not None:
+            raise refusal
+        # Cached declarations may block authoring, but never grant delivery or trigger withdrawal.
+        stale = live.specs_dir != config.pdd.specs_dir or set(live.bend_items) != set(config.pdd.bend_items)
+        if enrolled and stale:
+            raise ValueError(f"{item_id}: Bend enrollment configuration changed; reload before running this item")
+        # The legacy suite executes the whole checkout, not just this item's files.
+        if not enrolled and (proof_inventory(repo, live)[1] or (stale and proof_inventory(repo, config.pdd)[1])):
+            raise ValueError("no isolated legacy runner for a Bend checkout")
+        return enrolled
+
+    def _bound_release_policy(self):
+        from ..config import bend_release_policy
+        from ..engine.github import GitHub
+
+        if isinstance(self.github, GitHub):
+            self.github.bind_checkout(self.repo)
+        return bend_release_policy(self.repo)
+
     def run(self, item_id: str, issue: int | str | None = None, restart_from: str | None = None,
             stop_after: str | None = None, *, approver_kind: str | None = None,
             active_minutes: float = 0.0) -> Item:
@@ -300,27 +385,19 @@ class Runner:
         active_minutes describe who acted in this run and for how long: who answered the decision
         cards it accepts, or who sent a human-lane item on by restarting it from intake or route;
         the runner does not time people, so a driver that does passes them (default: _person)."""
-        from ..pdd.bend_manifest import proof_inventory, requires_bend
         from .bend_state import item_lease
         from .checkout_lease import checkout_lease
 
         args = (item_id, issue, restart_from, stop_after, approver_kind, active_minutes)
         with checkout_lease(self.repo):
-            if not requires_bend(self.repo, self.config.pdd, item_id):
-                if proof_inventory(self.repo, self.config.pdd)[1]:
-                    # The legacy suite executes the whole checkout, not just this item's files.
-                    raise ValueError("no isolated legacy runner for a Bend checkout")
+            if not self._run_requires_bend(self.repo, self.config, item_id, lambda: self):
                 return self._run_item(*args)
             if not self.config.engine.cell or getattr(self.engine, "cell", False) is not True:
                 raise ValueError("Bend verification is required; native authoring needs the isolated agent cell")
             with item_lease(self.repo, item_id) as lease:
-                from ..config import bend_release_policy
-                from ..engine.github import GitHub
                 from .bend_release import abort_pending, require_binding
                 try:
-                    if isinstance(self.github, GitHub):
-                        self.github.bind_checkout(self.repo)
-                    policy = bend_release_policy(self.repo)
+                    policy = self._bound_release_policy()
                     if policy:
                         require_binding(self, policy)
                     saved = lease.delivery_checkpoint()
@@ -342,7 +419,7 @@ class Runner:
                     self._bend_transport_policy = None
 
     def _run_item(self, item_id, issue, restart_from, stop_after, approver_kind, active_minutes):
-        self._ready()
+        self._ready(item_id)
         self._stop = self._stopped = None  # a rerun after a systemic stop is the protocol's to decide
         self._paused = False
         self._git_seen = self._git_state()
@@ -363,19 +440,9 @@ class Runner:
             # a person sends a human-lane item on by having it routed again: check 8 wants their line before a plan
             self._log(item, "human", action="override", **person, restart_from=restart_from)
         if restart_from:
-            if self._bend_lease is not None and STAGES.index(restart_from) < STAGES.index("merge"):
-                from .bend_release import reconciled_rejection
-                saved = self._bend_lease.delivery_checkpoint()
-                if saved.get("intent"):
-                    reset = reconciled_rejection(self.github, self._bend_transport_policy, saved)
-                    if not reset:
-                        raise ValueError("cannot rewind across a merged or unresolved request; reconcile the pull request")
-                    self._bend_lease.save_delivery(reset)
             self._restart(item, restart_from)
-        if self._bend_lease is not None and item.done("decide"):
-            from .bend_gate import refresh_stage
+        if self._bend_lease is not None:
             from .bend_release import audit_progress
-            refresh_stage(self, item, reset=True)
             audit_progress(self, item)
         self._human = person
         day = self.clock.now().date().isoformat()
@@ -535,6 +602,11 @@ class Runner:
         return status in DONE
 
     def _restart(self, item: Item, name: str) -> None:
+        if self._bend_lease is not None and STAGES.index(name) < STAGES.index("merge"):
+            from .bend_release import reconcile_before_rewind
+            journal = self._bend_lease.delivery_checkpoint()
+            if reset := reconcile_before_rewind(self.github, self._bend_transport_policy, journal):
+                self._bend_lease.save_delivery(reset)
         keep = {OBSERVE, *STAGES[:STAGES.index(name)]}  # observe is recorded once, by observe_incident, and kept
         item.stages = [s for s in item.stages if s.name in keep]
         if self._bend_lease is not None and STAGES.index(name) <= STAGES.index("verify"):
@@ -1448,10 +1520,16 @@ class Runner:
         self._gh_logged = len(calls)
 
     # ------------------------------------------------------------ the factory log
-    def _ready(self) -> None:
+    def _ready(self, item_id=None) -> None:
         """Before anything happens: refuse an ontofactory tree with uncommitted changes or a moved HEAD, and
         post the statuses an earlier run could not, so no stage starts while a line lacks one."""
         self._factory_commit()
+        if item_id is not None and self._bend_lease is not None:
+            from .bend_release import check_delivery_enrollment
+            journal = self._bend_lease.delivery_checkpoint()
+            if journal.get("revoking") or (journal.get("attempt") and not journal.get("merged")):
+                # Neither a failed log anchor nor a failed candidate checkout can strand this ticket.
+                check_delivery_enrollment(self, item_id, journal)
         self._anchor()
 
     def _factory_commit(self) -> str:
@@ -1852,6 +1930,28 @@ class Runner:
         return proc.stdout.strip()
 
     def _git_proc(self, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
+        if self._bend_lease is not None:
+            from ..pdd.bend import _git as native_git
+            from ..pdd.bend_app_snapshot import _FILTER_KEYS, _git_command, _require_no_filters
+
+            try:
+                _require_no_filters(native_git(self.repo, *_FILTER_KEYS))
+                command, safe_env = _git_command(self.repo, "-c", "credential.helper=",
+                                                "-c", "commit.gpgsign=false", *args)
+            except (ValueError, OSError) as exc:
+                raise StageError(str(exc)) from exc
+            if args and args[0] == "add":
+                command.remove("--literal-pathspecs")  # _exclude_record supplies host-owned exclusion pathspecs.
+            if env is not None:
+                if (env.get("GIT_CONFIG_KEY_0") != "http.https://github.com/.extraheader"
+                        or not isinstance(env.get("GIT_CONFIG_VALUE_0"), str)):
+                    raise StageError("native Git transport requires the factory App's authentication header")
+                safe_env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0=env["GIT_CONFIG_KEY_0"],
+                                GIT_CONFIG_VALUE_0=env["GIT_CONFIG_VALUE_0"])
+            safe_env["GIT_ALLOW_PROTOCOL"] = "file:https" if args and args[0] == "push" else ""
+            return subprocess.run(command, cwd=self.repo, capture_output=True, encoding="utf-8", errors="replace",
+                                  env=safe_env, stdin=subprocess.DEVNULL,
+                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         # an agent can write .git/hooks; the runner's own git never runs them or an fsmonitor, and is git from PATH,
         # never a git.exe in the folder the factory runs from (resolve_program)
         hardened = ["-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false"]

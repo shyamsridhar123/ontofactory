@@ -28,6 +28,8 @@ import subprocess
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
+from ..pdd.bend_app_snapshot import _git_command
+
 if TYPE_CHECKING:
     from ..pdd.bend_manifest import BendManifest
 
@@ -44,7 +46,9 @@ _DEFS = (ast.FunctionDef, ast.AsyncFunctionDef)
 
 
 def _git(repo: Path, *args: str) -> str:
-    proc = subprocess.run(["git", *args], cwd=repo, capture_output=True, encoding="utf-8", errors="replace")
+    command, env = _git_command(repo, *args)
+    proc = subprocess.run(command, cwd=repo, capture_output=True, encoding="utf-8", errors="replace",
+                          env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if proc.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)} failed: {(proc.stderr or proc.stdout).strip()}")
     return proc.stdout
@@ -82,8 +86,10 @@ def _commit(sha: str) -> str:
 def diff(repo: str | Path, base: str, head: str) -> list[tuple[str, str]]:
     """(status letter, path) of each file that differs between two commits, from git objects; a rename is a delete
     and an add."""
-    proc = subprocess.run(["git", "-C", str(repo), "diff", "--no-color", "--no-renames", "--name-status", "-z",
-                           _commit(base), _commit(head), "--"], capture_output=True)
+    command, env = _git_command(repo, "diff", "--no-color", "--no-renames", "--name-status", "-z",
+                                _commit(base), _commit(head), "--")
+    proc = subprocess.run(command, capture_output=True, env=env,
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if proc.returncode:
         raise ValueError(f"git diff {base[:12]} {head[:12]} in {repo}: {proc.stderr.decode('utf-8', 'replace').strip()}")
     parts = proc.stdout.decode("utf-8", "replace").split("\0")
@@ -92,8 +98,9 @@ def diff(repo: str | Path, base: str, head: str) -> list[tuple[str, str]]:
 
 def show(repo: str | Path, commit: str, path: str) -> bytes | None:
     """The bytes of path at commit, from git objects; None when the commit has no such file."""
-    proc = subprocess.run(["git", "-C", str(repo), "cat-file", "blob", f"{_commit(commit)}:{path}"],
-                          capture_output=True)
+    command, env = _git_command(repo, "cat-file", "blob", f"{_commit(commit)}:{path}")
+    proc = subprocess.run(command, capture_output=True, env=env,
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return proc.stdout if proc.returncode == 0 else None
 
 

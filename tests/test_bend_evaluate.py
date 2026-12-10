@@ -82,6 +82,29 @@ def test_junit_refuses_missing_failed_skipped_and_duplicate_cases(driver, tmp_pa
             read_suite(report, required={"test_x.test_other"}, allowed_skips=set(), minimum=1)
 
 
+def test_windows_tier_preserves_parameterized_test_ids(driver, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import bend_eval_regressions as tier
+    cases = {"test_probe.test_batch[.cmd]", "test_probe.test_batch[.bat]"}
+    monkeypatch.setattr(tier, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(tier, "CORE_SKIPS", cases)
+    calls = []
+
+    def capture(argv, cwd, *_):
+        if argv[3] == "-c":
+            data = json.dumps([str(cwd), ['space and quote "', "two words"], False]).encode()
+            return tier.cell.CellResult(23, data, b"", None)
+        calls.append(argv)
+        return tier.cell.CellResult(0, b"", b"", None)
+
+    monkeypatch.setattr(tier.cell, "_capture", capture)
+    monkeypatch.setattr(tier, "read_suite", lambda *a, **k: {"passed": len(k["required"])})
+    result = tier._windows(ROOT, tmp_path, tmp_path, {})
+    assert result["passed"] == 2
+    assert calls[0][-2:] == [str(ROOT / "tests/test_probe.py") + "::" + case.split(".", 1)[1]
+                             for case in sorted(cases)]
+
+
 def test_failed_measurement_is_retained_and_never_reported_as_a_pass(driver, tmp_path, monkeypatch):
     dest = tmp_path / "run"
     monkeypatch.setattr(driver, "source_identity", lambda *_: {"factory_commit": "a"*40, "inputs_sha256": "b"*64})

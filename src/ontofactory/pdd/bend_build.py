@@ -10,6 +10,7 @@ import hashlib
 import io
 import json
 import os
+import posixpath
 import re
 import shutil
 import struct
@@ -29,6 +30,45 @@ from .bend_manifest import BendManifest, _validate_file_set, load_manifest
 CPU_IMAGE = "sha256:b7b61702f045c81e8b9bea8614fd737c7371e9eb95d20e939c1abbb7878bb738"
 _OUTPUT = "/var/tmp/bend-runtime"
 _MAX_BINARY = 16 * 1024 * 1024
+# The pilot IO adapter may parse inputs, but cannot replace the proved decision.
+_DISCOUNT_IO = """import Base
+import @SUBJECT@ as Policy
+
+def decision(basis_points: U32, approved: Bool, in_range: Bool) -> String:
+  match in_range:
+    case False{}: "invalid"
+    case True{}: Bool.pick(String, Policy.@ENTRYPOINT@(basis_points, approved), "allow", "deny")
+
+def with_amount(amount: Maybe<&2, U32>, approved: Bool) -> String:
+  match amount:
+    case None{}: "invalid"
+    case Some{+bp}: decision(bp, approved, U32.is_le(bp, 10000))
+
+def response(args: List<String>) -> String:
+  match args:
+    case [_, amount, "0"]: with_amount(U32.read(amount), False{})
+    case [_, amount, "1"]: with_amount(U32.read(amount), True{})
+    case _: "invalid"
+
+def main() -> IO(Unit):
+  do IO<Unit>:
+    args : List<String> <- IO.args()
+    IO.print(response(args))
+"""
+
+
+def render_discount_io(manifest: BendManifest, entry: str) -> str:
+    """Literal reference IO, with its import relative to the selected entry file."""
+    subject = posixpath.relpath(manifest.subject, posixpath.dirname(entry))
+    if not subject.startswith("."):
+        subject = "./" + subject
+    return _DISCOUNT_IO.replace("@SUBJECT@", subject).replace("@ENTRYPOINT@", manifest.entrypoint)
+
+
+def _require_delegating_entry(source: Path, manifest: BendManifest, entry: str) -> None:
+    expected = render_discount_io(manifest, entry).encode("utf-8")
+    if (source / entry).read_bytes().replace(b"\r\n", b"\n") != expected:
+        raise ValueError("Bend runtime requires the reviewed delegation-only discount IO entry")
 
 
 @dataclass(frozen=True, slots=True)
@@ -195,6 +235,7 @@ def build_bend(root: Path, manifest: BendManifest, *, revision: str, evidence: b
         sources = json.loads((work / m.spec / "bend.json").read_bytes())["sources"]
         if entry not in sources:
             raise ValueError("IO entry must be explicitly listed in manifest sources")
+        _require_delegating_entry(work, m, entry)
         production = {m.subject, *sources}
         for path in set(files) - production:
             (work / path).unlink()

@@ -47,7 +47,7 @@ def check_and_repair(runner, item, lease):
         approval = current_approval(runner, item, lease)
         if approval is None or approval.epoch != item.metrics.get("bend_epoch"):
             raise StageError("Bend law approval missing or stale; return to decide")
-        runner._check_frozen(item, approval.spec_sha256)
+        # The protected native pin includes boundary bytes; the legacy marker is not approval.
         m = load_manifest(runner.repo, runner.config.pdd.specs_dir, item.id)
         revision = runner._git("rev-parse", "HEAD")
         lease.begin_check(approval, revision=revision, snapshot_sha256=m.candidate_digest(runner.repo),

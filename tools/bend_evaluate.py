@@ -323,7 +323,8 @@ def execute(root, directory, extras_python):
                                  and extra["skipped"] == [], "regression tier is incomplete")
                         if os.name == "nt":
                             windows = report["windows"]
-                            _require(windows["status"] == "passed" and windows["passed"] == windows["tests"] == 3
+                            _require(windows["status"] == "passed"
+                                     and windows["passed"] == windows["tests"] == len(CORE_SKIPS)
                                      and windows["probe"] == {"visible_console_observed": False, "arguments_preserved": True,
                                                               "cwd_preserved": True, "child_exit": 23},
                                      "missing native Windows checks")

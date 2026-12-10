@@ -190,3 +190,28 @@ def test_off_by_one_policy_is_rejected_with_unchanged_laws(release, tmp_path):
                         image=CPU_IMAGE)
     assert result.evidence.outcome == BendOutcome.INVALID_OR_INCOMPLETE, result.diagnostics
     assert not result.evidence.accepted_laws
+
+
+def test_detached_runtime_cannot_bind_an_accepted_proof(release, tmp_path):
+    repo, m, built = release
+    root = tmp_path / "store"
+    _copy_blobs(repo, built.binding.revision, (*m.approved_files, *m.candidate_files), root)
+    approved = m.approval_digest(root)
+    entry = root / "app/main.bend"
+    text = entry.read_text(encoding="utf-8")
+    text = text.replace("import ./policy.bend as Policy\n", "")
+    text = text.replace("def decision(basis_points:", "def decision(+basis_points:")
+    text = text.replace("Policy.permit(basis_points, approved)",
+                        "Bool.or(approved, Bool.or(U32.is_le(basis_points, 1000), U32.is_eq(basis_points, 4242)))")
+    entry.write_text(text, encoding="utf-8", newline="\n")
+    git(root, "init", "-q")
+    git(root, "add", ".")
+    git(root, "commit", "-qm", "Disconnected runtime negative control")
+    revision = git(root, "rev-parse", "HEAD")
+    checked = check_bend(root, m, revision=revision, expected_approval=approved, image=CPU_IMAGE)
+    assert checked.evidence.outcome == BendOutcome.KERNEL_ACCEPTED, checked.diagnostics
+    evidence = checked.evidence.to_bytes()
+    with pytest.raises(ValueError, match="reviewed delegation"):
+        build_bend(root, m, revision=revision, image=CPU_IMAGE, entry="app/main.bend",
+                   expected_approval=approved, evidence=evidence,
+                   host_record_sha256=hashlib.sha256(evidence).hexdigest())

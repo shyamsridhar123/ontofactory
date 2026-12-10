@@ -62,7 +62,7 @@ def _branch(git, name):
     return ref
 
 
-def _push(repo, policy, github, head, *, branch=None, log_item=None):
+def _push(repo, policy, github, head, *, branch=None, log_item=None, expected_head=None):
     with _transport(repo, policy, github) as (_, git, url, protocol):
         if log_item is None:
             ref = _branch(git, branch)
@@ -72,12 +72,18 @@ def _push(repo, policy, github, head, *, branch=None, log_item=None):
             ref = f"refs/ontofactory/{log_item}/{_commit(head)}"
         git("fetch", "--quiet", "--no-tags", "--no-recurse-submodules", str(repo.resolve()), _commit(head),
             transport="file")
-        git("push", "--quiet", "--no-verify", url, f"{head}:{ref}", transport=protocol)
+        lease = []
+        if expected_head is not None:
+            # The explicit lease pins the remote comparison; the ancestry check forbids a history rewrite.
+            previous = _commit(expected_head)
+            git("merge-base", "--is-ancestor", previous, head)
+            lease = [f"--force-with-lease={ref}:{previous}"]
+        git("push", "--quiet", "--no-verify", *lease, url, f"{head}:{ref}", transport=protocol)
 
 
-def push_head(repo, policy, github, branch, head):
+def push_head(repo, policy, github, branch, head, *, expected_head=None):
     """Only transport the receipt commit. No forced update or credential in the source checkout."""
-    _push(repo, policy, github, head, branch=branch)
+    _push(repo, policy, github, head, branch=branch, expected_head=expected_head)
 
 
 def push_log(repo, policy, github, item, head):

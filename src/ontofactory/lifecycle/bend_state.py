@@ -299,7 +299,7 @@ def _directory(path, *, create=False, private=False):
 
 
 def contract_pins(repo, item, specs_dir="specs") -> tuple[str, str]:
-    """Native byte-exact digest plus the existing full freeze, including cards/checks.
+    """Native law digest plus the full freeze, including semantic boundary-test bytes.
 
     Verify exact check coverage and actual file digests before hashing. Refuse
     links even in extra spec files before letting the legacy directory hasher read.
@@ -313,6 +313,7 @@ def review_pins(repo, item, specs_dir="specs") -> tuple[str, str]:
     frozen spec paths to normalized content digests. Only the root cards' Answer
     and Approved by fields are cleared using the lifecycle parser; questions,
     options, context, requirements, order, and even fenced excerpts stay bound.
+    Boundary-test bytes are also bound, normalizing only CRLF to LF.
     """
     repo = _directory(repo)
     return _pins(repo, load_manifest(repo, specs_dir, item), review=True)
@@ -322,15 +323,19 @@ def _pins(repo, manifest, *, review=False):
     spec = repo / manifest.spec
     cards = _checked_path(repo, f"{manifest.spec}/decision-cards.md")
     freeze = _checked_path(repo, f"{manifest.spec}/checks.json", must_exist=bool(manifest.boundary_files))
+    boundaries = {}
     if freeze.exists():
         data = json.loads(freeze.read_text(encoding="utf-8-sig"), object_pairs_hook=_unique_pairs)
         if not (isinstance(data, dict) and set(data) == {"checks"} and isinstance(data["checks"], dict)
                 and set(data["checks"]) == set(manifest.boundary_files)):
             raise ValueError("checks.json must freeze exactly the manifest boundary files")
         for name, frozen in data["checks"].items():
-            actual = check_digest(_checked_path(repo, name).read_bytes())
+            raw = _checked_path(repo, name).read_bytes()
+            actual = check_digest(raw)
             if actual == check_digest(b"") or _digest(frozen) != actual:
                 raise ValueError("missing, empty or changed frozen Bend boundary check")
+            # CRLF is equivalent Python source; trailing spaces inside literals are not.
+            boundaries[name] = hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest()
 
     reviewed = {}
 
@@ -356,6 +361,9 @@ def _pins(repo, manifest, *, review=False):
     walk(spec)
     digest = (hashlib.sha256(json.dumps(reviewed, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
               if review else spec_dir_hash(spec))
+    if boundaries:
+        digest = hashlib.sha256(json.dumps(["bend-freeze/v2", digest, boundaries], sort_keys=True,
+                                          separators=(",", ":")).encode()).hexdigest()
     return manifest.approval_digest(repo), digest
 
 
@@ -437,8 +445,12 @@ COMMIT;
 """
 
 
+def _state_root(state_dir):
+    return Path(state_dir if state_dir is not None else Path.home() / ".ontofactory/bend-state").expanduser().absolute()
+
+
 def _database(repo, key, state_dir, *, create=True):
-    root = Path(state_dir if state_dir is not None else Path.home() / ".ontofactory/bend-state").expanduser().absolute()
+    root = _state_root(state_dir)
     if os.name == "nt" and root.drive.startswith("\\\\"):
         raise ValueError("Bend state requires a local filesystem")
     resolved = root.resolve()
@@ -497,9 +509,17 @@ def evidence_reader(repo, item, state_dir=None):
 
 
 @contextmanager
-def item_lease(repo, item, state_dir=None, timeout_s=0):
-    """Exclusively run one item across local processes. Finite timeout, zero for fail-fast."""
+def item_lease(repo, item, state_dir=None, timeout_s=0, *, existing_only=False):
+    """Lock one item. An existing-only lookup yields None rather than creating or upgrading a ledger."""
     validate_items([item])
+    if existing_only:
+        # A legacy checkout need not be eligible for Bend, or even have an operator state directory.
+        path = _state_root(state_dir) / (_item_key(Path(repo).resolve(), item) + ".sqlite3")
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            yield None
+            return
     repo = _directory(repo)
     if type(timeout_s) not in (float, int) or not math.isfinite(timeout_s) or timeout_s < 0:
         raise ValueError("lease timeout must be nonnegative and finite")
@@ -511,11 +531,16 @@ def item_lease(repo, item, state_dir=None, timeout_s=0):
             raise TimeoutError("another runner holds the Bend item lease")
         time.sleep(min(left, 0.05))
     try:
-        path = _database(repo, key, state_dir)
-        with closing(sqlite3.connect(path)) as db:
+        path = _database(repo, key, state_dir, create=not existing_only)
+        with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True)) as db:
             db.execute("PRAGMA synchronous=FULL")
             db.execute("PRAGMA foreign_keys=ON")
             version, = db.execute("PRAGMA user_version").fetchone()
+            if existing_only and version in (0, 1):  # predates protected delivery
+                if ItemLease(repo, item, db).delivery_checkpoint():
+                    raise ValueError("unexpected delivery in a legacy Bend ledger")
+                yield None
+                return
             if version == 0:
                 tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
                 if tables and tables != {"approval", "checkpoint"}:

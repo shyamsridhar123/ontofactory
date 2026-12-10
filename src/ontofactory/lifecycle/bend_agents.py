@@ -11,8 +11,10 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, replace
 
+from ..pdd.bend_build import render_discount_io
 from ..pdd.bend_manifest import _checked_path, load_manifest, validate_items
 from ..pdd.intent import clear_answers, parse_cards, unreadable_cards
+from .bend_gate import entrypoint
 from .integrity import FROZEN_FILE, TEST_FILE, check_digest, frozen_paths, test_side
 from .replay import upstream_digest
 
@@ -184,9 +186,18 @@ def plan(runner, item) -> AuthoringResult:
     return result
 
 
+def _reference_discount_io(manifest):
+    try:
+        entry = entrypoint(manifest)
+    except ValueError as exc:
+        return f"No reference IO source supplied: {exc}."
+    return f"Reference discount IO for `{entry}`:\n\n```bend\n{render_discount_io(manifest, entry)}```"
+
+
 def _candidate(runner, item):
     values = _context(runner, item)
     manifest = _manifest(runner, item)
+    values["reference_discount_io"] = _reference_discount_io(manifest)
     cards = f"{manifest.spec}/decision-cards.md"
     _checked_path(runner.repo, cards)
     proof = tuple(p for p in manifest.candidate_files if p.startswith(f"proofs/{item.id}/"))

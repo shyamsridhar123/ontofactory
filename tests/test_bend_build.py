@@ -22,6 +22,9 @@ from test_pdd_bend import git
 IMAGE = "sha256:b7b61702f045c81e8b9bea8614fd737c7371e9eb95d20e939c1abbb7878bb738"
 ENTRY = "policy/io.bend"
 CID = "42" * 32
+IO = ((Path(__file__).resolve().parents[1] / "examples/bend_discount/app/main.bend")
+      .read_bytes().replace(b"./policy.bend", b"./discount.bend").replace(b"Policy.permit", b"Policy.approval")
+      .replace(b"\n", b"\r\n"))
 
 
 def digest(data):
@@ -39,7 +42,7 @@ def elf():
 def case(snapshot):
     root, _ = snapshot
     (root / ".gitattributes").write_bytes(b"*.bend export-ignore\n")
-    (root / ENTRY).write_bytes(b"raw source\r\n")
+    (root / ENTRY).write_bytes(IO)
     (root / "unlisted.bend").write_bytes(b"not in the closure\n")
     git(root, "init", "-q")
     git(root, "add", ".")
@@ -121,7 +124,7 @@ def test_build_binds_raw_committed_bytes_and_validates_actual_binary(case, docke
         source = Path(next(f[7:] for f in host if f.startswith("source=")))
         assert not source.is_relative_to(root)
         assert {p.relative_to(source).as_posix() for p in source.rglob("*") if p.is_file()} == {ENTRY, SUBJECT}
-        assert (source / ENTRY).read_bytes() == b"raw source\r\n"
+        assert (source / ENTRY).read_bytes() == IO
         assert "--read-only" in argv and not {"--privileged", "--volume", "-v", "--volumes-from", "--rm"} & set(argv)
         for k, v in (("--network", "none"), ("--platform", "linux/amd64"), ("--user", "65534:65534"),
                      ("--cap-drop", "ALL"), ("--security-opt", "no-new-privileges"), ("--pull", "never")):
@@ -183,6 +186,28 @@ def test_independent_pin_is_for_presented_bytes_not_normalized_json(case, docker
     root, m, args = case
     with pytest.raises(ValueError):
         bend_build.build_bend(root, m, **{**args, "evidence": args["evidence"].strip()})
+    assert not docker.calls
+
+
+@pytest.mark.parametrize("detached", [
+    b"Policy.approval(basis_points, approved)",
+    b"Bool.or(approved, U32.is_le(basis_points, 1000))",
+])
+def test_reviewed_entry_cannot_hide_a_second_decision(case, docker, detached):
+    root, m, args = case
+    # Even keeping the policy call cannot authorize an additional decision afterward.
+    changed = IO.replace(b"Policy.approval(basis_points, approved)",
+                         b"Bool.or(" + detached + b", True{})")
+    (root / ENTRY).write_bytes(changed)
+    git(root, "add", ENTRY)
+    git(root, "commit", "-qm", "Alternate IO decision")
+    args["revision"] = git(root, "rev-parse", "HEAD").decode().strip()
+    obj = json.loads(args["evidence"])
+    obj["identity"]["snapshot_sha256"] = m.candidate_digest(root)
+    args["evidence"] = json.dumps(obj).encode()
+    args["host_record_sha256"] = digest(args["evidence"])
+    with pytest.raises(ValueError, match="reviewed delegation"):
+        bend_build.build_bend(root, m, **args)
     assert not docker.calls
 
 
