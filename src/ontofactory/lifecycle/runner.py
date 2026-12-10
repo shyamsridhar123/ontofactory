@@ -1654,6 +1654,7 @@ class Runner:
 
     def _push_log_to_confirmed_repo(self, item, sha):
         """Only for reference work sharing already-published ancestry. Do not send it to a different origin."""
+        from .bend_state import _read_git
         from .bend_transport import _origin, push_log
 
         repository = self.config.project.github
@@ -1664,9 +1665,16 @@ class Runner:
                 return False
         else:
             url, protocol = _origin(repository)
-            dest = self._git_proc("remote", "get-url", "--push", "--all", "origin")
-            allowed = (url, url.removesuffix(".git")) if protocol == "https" else (url,)
-            if dest.returncode or dest.stdout.strip() not in allowed:
+            # Even without a lease, only the private push may use the operator's sign-in.
+            try:
+                destinations = _read_git(self.repo, "-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false",
+                                         "-c", "credential.helper=", "remote", "get-url", "--push", "--all", "origin")
+            except (ValueError, OSError):
+                return False
+            canonical = url.encode()
+            allowed = (canonical, canonical.removesuffix(b".git")) if protocol == "https" else (canonical,)
+            rows = destinations.splitlines()
+            if len(rows) != 1 or rows[0] not in allowed:
                 return False
         legacy = self._bend_transport_policy is None and not self.config.project.github_app
         push_log(self.repo, repository, self.github, item, sha, legacy=legacy)

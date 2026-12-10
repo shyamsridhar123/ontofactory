@@ -1,7 +1,10 @@
 """Connected lifecycle audit on disposable Git objects. No application, provider or release is run."""
 import json
+import os
+import shutil
 import subprocess
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 from urllib.parse import unquote
@@ -283,7 +286,7 @@ def test_legacy_version_on_gate_capable_ledger_is_not_a_reference_grant(audit):
     assert not has(a.origin, a.gate["revision"])
 
 
-@pytest.mark.parametrize("uncertainty", ["shallow", "different-origin"])
+@pytest.mark.parametrize("uncertainty", ["shallow", "different-origin", "multiple-origins"])
 def test_unknown_history_or_unconfirmed_destination_leaves_legacy_child_pending(audit, monkeypatch, uncertainty):
     a = audit
     r = a.new()
@@ -296,7 +299,9 @@ def test_unknown_history_or_unconfirmed_destination_leaves_legacy_child_pending(
     if uncertainty == "shallow":
         (a.repo / ".git/shallow").write_bytes(child.encode() + b"\n")
     else:
-        git(a.repo, "remote", "set-url", "--push", "origin", str(other))
+        if uncertainty == "multiple-origins":
+            git(a.repo, "remote", "set-url", "--push", "origin", str(a.origin))
+        git(a.repo, "remote", "set-url", "--add", "--push", "origin", str(other))
     r._append(Item("EARLIER"), "stage", stage="verify", status="passed", head=child)
     r._append(Item(ITEM), "stage", stage="verify", status="passed", head=private)
     monkeypatch.setenv(qualification.profile_env, "fixture-profile")
@@ -365,8 +370,8 @@ def test_unlisted_private_merge_base_defers_the_earlier_sibling(audit, monkeypat
     assert not has(a.origin, shared) and not has(a.origin, outgoing)
 
 
-@pytest.mark.parametrize("item_branch", [True, False], ids=["item-branch", "direct-prove-only"])
-def test_public_base_allows_canonical_non_app_https_legacy_log(audit, monkeypatch, item_branch):
+@pytest.mark.parametrize(("item_branch", "suffix"), [(True, ".git"), (False, "")], ids=["item-branch", "direct-prove-only"])
+def test_public_base_allows_canonical_non_app_https_legacy_log(audit, monkeypatch, item_branch, suffix):
     a = audit
     if not item_branch:
         record_gate(a, profiled=True)
@@ -375,7 +380,7 @@ def test_public_base_allows_canonical_non_app_https_legacy_log(audit, monkeypatc
     a.gh.token = None
     a.gh.git_env.side_effect = lambda: pytest.fail("requested App credentials")
     canonical = f"https://github.com/{a.gh.repo}.git"
-    git(a.repo, "remote", "set-url", "--push", "origin", canonical)
+    git(a.repo, "remote", "set-url", "--push", "origin", f"https://github.com/{a.gh.repo}{suffix}")
     monkeypatch.setattr(bend_transport, "_origin", lambda _: (canonical, "https"))
     # Only an isolated synthetic credential helper may answer. A host URL rewrite and a candidate helper
     # must not enter the actual push; neither can redirect the dummy credential.
@@ -408,6 +413,8 @@ def test_public_base_allows_canonical_non_app_https_legacy_log(audit, monkeypatc
             command = [str(a.origin) if arg == canonical else arg for arg in command]
             env = dict(env, GIT_ALLOW_PROTOCOL="file")
             sent.append(True)
+        else:
+            assert {"GH_TOKEN", "GITHUB_TOKEN"}.isdisjoint(set(env))
         return capture(command, cwd, env, *args)
 
     monkeypatch.setattr(bend_transport.bend_cell, "_capture", local_transport)
@@ -418,8 +425,32 @@ def test_public_base_allows_canonical_non_app_https_legacy_log(audit, monkeypatc
     r._append(Item("REFERENCE"), "stage", stage="plan", status="passed", head=outgoing)
     r._append(Item(ITEM), "stage", stage="plan", status="passed", head=a.gate["base"])
     monkeypatch.setenv(qualification.profile_env, "fixture-profile")
+    monkeypatch.setenv("GITHUB_TOKEN", "fixture-only")
+    monkeypatch.setenv("ONTOFACTORY_TEST_SECRET", "fixture-only")
+    pinned_git = Path(shutil.which("git")).resolve()
+    popen = subprocess.Popen
+    lookups = []
+
+    def observe_lookup(argv, *args, **kwargs):
+        if argv[-5:] == ["remote", "get-url", "--push", "--all", "origin"]:
+            env = kwargs.get("env")
+            if env is None:
+                pytest.fail("origin lookup inherited the process environment")
+            names = set(env)
+            assert names <= {"SystemRoot", "PATH", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL", "GIT_ALLOW_PROTOCOL",
+                             "GIT_NO_LAZY_FETCH", "GIT_GRAFT_FILE", "GIT_TERMINAL_PROMPT"}
+            assert env["GIT_TERMINAL_PROMPT"] == "0" and env["GIT_ALLOW_PROTOCOL"] == ""
+            assert env["GIT_CONFIG_GLOBAL"] == os.devnull and env["GIT_CONFIG_NOSYSTEM"] == "1"
+            assert kwargs["stdin"] == subprocess.DEVNULL
+            assert Path(argv[0]) == pinned_git and not pinned_git.is_relative_to(a.repo)
+            assert not Path(kwargs["cwd"]).resolve().is_relative_to(a.repo)
+            assert env["PATH"] == str(pinned_git.parent)
+            lookups.append(True)
+        return popen(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", observe_lookup)
     r._ready()
-    assert sent == [True] and has(a.origin, outgoing)
+    assert lookups == [True] and sent == [True] and has(a.origin, outgoing)
 
 
 def test_case_variant_log_cannot_duplicate_checkout_index_owner(audit):
