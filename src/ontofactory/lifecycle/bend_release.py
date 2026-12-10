@@ -97,16 +97,19 @@ def _withdrawn(journal):
     return "revoking" in journal and journal["revoking"] is None and not journal.get("check")
 
 
-def _unmerged_pr_state(gh, policy, journal):
+def _unmerged_pr(gh, policy, journal, *, publication=False):
     ctx = journal["context"]
     if journal.get("merged") or not policy or (policy.repository, policy.sha256) != (ctx["repository"], ctx["policy"]):
         return None
     view = gh.release_pr(journal["pr"])
     if (view["merged"] or view["number"] != journal["pr"] or view["base_repo"] != policy.repository
             or view["head_repo"] != policy.repository or view["base_ref"] != policy.base_branch
-            or view["head_ref"] != "factory/" + ctx["item"] or view["head_sha"] != ctx["head"]):
+            or view["head_ref"] != "factory/" + ctx["item"]):
         return None
-    return view["state"]
+    previous = journal.get("publication_from") if publication else None
+    if view["head_sha"] == ctx["head"] or (previous is not None and view["head_sha"] == previous):
+        return view
+    return None
 
 
 def reconciled_rejection(gh, policy, journal):
@@ -114,10 +117,12 @@ def reconciled_rejection(gh, policy, journal):
     intent = journal.get("intent")
     if not intent:
         return None
-    status = _unmerged_pr_state(gh, policy, journal)
-    if status == "closed":
+    view = _unmerged_pr(gh, policy, journal)
+    if not view:
+        return None
+    if view["state"] == "closed":
         return {**journal, "intent": None, "review": None, "rejected": None, "pr": None, "pr_intent": False}
-    if status == "open" and journal.get("rejected") == intent:
+    if view["state"] == "open" and journal.get("rejected") == intent:
         return {**journal, "intent": None, "review": None, "rejected": None}
     return None
 
@@ -201,17 +206,26 @@ class Delivery:
         if self.journal.get("context") != self.context:
             if self.journal.get("intent") or self.journal.get("merged"):
                 raise ValueError("previous merge attempt needs reconciliation, not a replacement release")
-            old = self.journal.get("pr") if self.journal.get("context", {}).get("repository") == self.p.repository else None
+            if self.journal.get("publication_from"):
+                raise ValueError("restore the pending receipt or reconcile its publication before replacing it")
+            previous = self.journal.get("context", {})
+            old = self.journal.get("pr") if previous.get("repository") == self.p.repository else None
             keep_withdrawal = old is not None and _withdrawn(self.journal)
+            if keep_withdrawal and (previous["item"], previous["policy"]) != (self.i.id, self.p.sha256):
+                raise ValueError("reconcile the original PR before changing its release binding")
             self.journal = {"context": self.context, "pr": old}
             if keep_withdrawal:
                 self.journal["revoking"] = None  # same PR; a replacement receipt is not a new CI attempt
+                if previous["head"] != self.head:
+                    self.journal["publication_from"] = _commit(previous["head"])
             self.save()
-        bend_transport.push_head(self.repo, self.p, self.gh, self.branch, self.head)
+        self._push_receipt()
         body = self.r._pr_body(self.i, receipts._encoded(self.receipt)["receipt.md"].decode())
         if self.journal.get("pr"):
             self.view(merged=False)
             self.gh.pr_edit(self.active(), body)
+            if self.journal.get("publication_from"):
+                self.save(publication_from=None)
         else:
             number = self.gh.find_release_pr(self.branch, self.p.base_branch) if self.journal.get("pr_intent") else None
             if number is None:
@@ -227,6 +241,17 @@ class Delivery:
         self.i.pr_url = f"https://github.com/{self.p.repository}/pull/{self.active()}"
         self.r._log(self.i, "push", head=self.head, pr=self.active())
         return "passed", f"published verified receipt {self.head[:12]} to {self.i.pr_url}"
+
+    def _push_receipt(self):
+        previous = self.journal.get("publication_from")
+        if previous is None:
+            bend_transport.push_head(self.repo, self.p, self.gh, self.branch, self.head)
+            return
+        view = _unmerged_pr(self.gh, self.p, self.journal, publication=True)
+        if not view or view["state"] != "open" or view["base_sha"] != self.base:
+            raise ValueError("cannot replace the receipt head; reconcile the pull request")
+        if view["head_sha"] != self.head:
+            bend_transport.push_head(self.repo, self.p, self.gh, self.branch, self.head, expected_head=previous)
 
     def branch_protection(self):
         if not self.gh.bend_branch_protected(self.p.base_branch, self.p.app_id):
@@ -502,13 +527,13 @@ def audit_progress(runner, item):
     # GitHub confirmed withdrawal. The PR may have closed even if verification already rewound.
     if _withdrawn(journal) and not journal.get("intent") and not journal.get("merged") and not item.done("merge"):
         if journal.get("pr"):
-            status = _unmerged_pr_state(runner.github, runner._bend_transport_policy, journal)
-            if status == "closed":
-                journal.update(pr=None, pr_intent=False)
+            view = _unmerged_pr(runner.github, runner._bend_transport_policy, journal, publication=True)
+            if view and view["state"] == "closed":
+                journal.update(pr=None, pr_intent=False, publication_from=None)
                 runner._bend_lease.save_delivery(journal)
-            elif status != "open":
+            elif not view or view["state"] != "open":
                 raise ValueError("cannot restart CI after withdrawal; reconcile the pull request")
-        stage = "ci" if journal.get("pr") else "pr"
+        stage = "ci" if journal.get("pr") and not journal.get("publication_from") else "pr"
         if item.done(stage):
             runner._restart(item, stage)
             item.metrics.pop("bend_delivery", None)
