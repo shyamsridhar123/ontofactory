@@ -39,6 +39,32 @@ def test_independent_checkout_reads_exact_remote_ref_not_dirty_local_files(histo
             pytest.fail("accepted a different remote head")
 
 
+def test_replacement_push_is_an_exact_fast_forward(history, monkeypatch):
+    from ontofactory.lifecycle import bend_transport as t
+
+    repo, base, head, remote = history
+    branch = "factory/SALE"
+    ref = "refs/heads/" + branch
+    monkeypatch.setattr(t, "_origin", lambda _: (str(remote), "file"))
+    git(repo, "commit", "--allow-empty", "-qm", "replacement receipt")
+    target = git(repo, "rev-parse", "HEAD").decode().strip()
+
+    def push(previous, proposed):
+        t.push_head(repo, SimpleNamespace(repository="test/store"), object(), branch, proposed,
+                    expected_head=previous)
+
+    # The remote has moved from base to head. A normal fast-forward to target would succeed,
+    # but a replacement conditional on base must not modify it.
+    with pytest.raises(ValueError):
+        push(base, target)
+    assert git(remote, "rev-parse", ref).decode().strip() == head
+    with pytest.raises(ValueError):
+        push(head, base)  # matching expected head does not authorize rewriting history
+    assert git(remote, "rev-parse", ref).decode().strip() == head
+    push(head, target)
+    assert git(remote, "rev-parse", ref).decode().strip() == target
+
+
 def test_squash_requires_exact_tree_and_parent_not_equal_commit_names(history):
     from ontofactory.lifecycle.bend_release import check_squash
     repo, base, head, _ = history

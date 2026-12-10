@@ -48,6 +48,8 @@ If enrollment changes before a merge is requested, resume withdraws the old App 
 
 If GitHub might have accepted a merge, neither a manual restart nor an automatic verification rewind discards the reserved CI result or review. If the PR merged, resume with the original verified candidate and policy so the factory can confirm the review and exact squash tree without sending a second merge request. If the request is still unresolved, wait or close the PR unmerged. A definite rejection also permits a rewind once the host confirms the PR is unmerged.
 
+If a new receipt reuses the same PR after check withdrawal, the journal retains the old head and the proposed head until publication is confirmed. Resume retries a fast-forward only from the recorded old head. If GitHub already has the proposed head, resume confirms it without pushing again. A different head, a different PR, or an unknown outcome is not permission to push.
+
 The factory can also reconcile a lost PR creation response. A lost activation acknowledgment does not authorize a second bundle. Never reset a pending release by editing JSON or SQLite.
 
 If enrollment disappears after activation but before smoke, resume rolls back only this item's still-pending activation. It preserves the merge record and does not undo a confirmed or superseding release.

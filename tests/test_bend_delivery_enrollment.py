@@ -372,6 +372,62 @@ def test_republishing_new_receipt_on_same_pr_keeps_withdrawal_until_ci(delivery,
     assert events == [("finish", (old_head, 420, d.p.app_id, None))]
 
 
+@pytest.mark.parametrize("transferred", [False, True], ids=["before-transfer", "ack-lost"])
+def test_ordinary_resume_reconciles_both_heads_of_replacement_push(delivery, monkeypatch, transferred):
+    d, _, events = delivery
+    runner, item, _ = resume_runner(d, monkeypatch, through="verify")
+    old = d.gate["revision"]
+    d.save(context={**d.context, "head": old, "gate": "7"*64}, ci="8"*64, check=420,
+           attempt=dict(repository=d.p.repository, head=old, app=d.p.app_id, run=420))
+    d.revoke_check()
+    view = {**d.gh.release_pr(42), "head_sha": old}
+    pushes, edits = [], []
+
+    def push(repo, policy, github, branch, head, **kw):
+        assert branch == "factory/SALE" and head == d.head
+        assert kw == {"expected_head": old}
+        pushes.append(head)
+        if len(pushes) == 1:
+            if transferred:
+                view["head_sha"] = head
+            raise ConnectionError("publication interrupted")
+        view["head_sha"] = head
+
+    monkeypatch.setattr(bend_release.bend_transport, "push_head", push)
+    monkeypatch.setattr(factory_config, "bend_release_policy", lambda repo: d.p)
+    monkeypatch.setattr(d.gh, "release_pr", lambda n: view)
+    monkeypatch.setattr(d.gh, "pr_edit", lambda n, body: edits.append(n), raising=False)
+    monkeypatch.setattr(runner, "_pr_body", lambda *a: "replacement receipt")
+    monkeypatch.setattr(runner, "_anchor", lambda: None)
+
+    def resume():
+        return runner._run_item(item.id, None, None, "pr", None, 0)
+
+    assert "publication interrupted" in resume().stage("pr").evidence
+    pending = d.lease.delivery_checkpoint()
+    current = view["head_sha"]
+    for wrong in ({"head_sha": "a"*40}, {"number": 43}, {"head_repo": "other/store"},
+                  {"head_ref": "factory/OTHER"}, {"merged": True, "state": "closed"}):
+        with monkeypatch.context() as m:
+            m.setattr(d.gh, "release_pr", lambda n: {**view, **wrong})
+            with pytest.raises(ValueError, match="reconcile"):
+                resume()
+        assert d.lease.delivery_checkpoint() == pending and view["head_sha"] == current
+        assert pushes == [d.head] and not edits
+    with monkeypatch.context() as m:
+        def offline(_):
+            raise ConnectionError("status unavailable")
+        m.setattr(d.gh, "release_pr", offline)
+        with pytest.raises(ConnectionError, match="status unavailable"):
+            resume()
+    assert d.lease.delivery_checkpoint() == pending
+    assert resume().done("pr") and edits == [42]
+    assert len(pushes) == (1 if transferred else 2)
+    saved = d.lease.delivery_checkpoint()
+    assert saved["context"]["head"] == d.head and saved["pr"] == 42 and not saved.get("check")
+    assert events == [("finish", (old, 420, d.p.app_id, None))]
+
+
 @pytest.mark.parametrize("change", ["enrollment", "test-image"])
 def test_resume_reconciles_check_after_verify_rewind_and_retries_provider(delivery, monkeypatch, change):
     d, _, events = delivery

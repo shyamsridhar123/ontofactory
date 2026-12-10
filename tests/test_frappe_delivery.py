@@ -174,6 +174,7 @@ def test_ci_never_issues_check_for_unpinned_inputs_or_unobserved_witness(ci, mon
 @pytest.mark.parametrize("pr", ["absent", "wrong-head", "wrong-pr", "exact"])
 def test_frappe_pr_is_read_only_and_must_already_match(ci, monkeypatch, pr):
     d, _, _ = ci
+    d.journal.update(publication_from=d.base, revoking=None)
     before = dict(d.journal)
     monkeypatch.setattr(release.bend_transport, "push_head", lambda *_: pytest.fail("published a Frappe app"))
     d.gh.find_release_pr.return_value = None if pr == "absent" else 42
@@ -185,10 +186,12 @@ def test_frappe_pr_is_read_only_and_must_already_match(ci, monkeypatch, pr):
         with pytest.raises(ValueError, match="head|PR identity"):
             d.pr()
         assert d.lease.save_delivery.call_count == 0
+        assert d.journal["publication_from"] == d.base
     else:
         assert d.pr()[0] == ("waiting" if pr == "absent" else "passed")
         if pr == "exact":
             assert d.i.pr_url.endswith("/pull/42")
+            assert d.journal["publication_from"] is None
         else:
             assert d.journal == before
     d.gh.pr_create.assert_not_called()
