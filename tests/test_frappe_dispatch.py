@@ -1,5 +1,6 @@
 """Opt-in dispatch and gate freshness must stay fail closed without a reviewed host profile."""
 
+import json
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -122,7 +123,8 @@ def test_qualification_requires_both_hashes_before_native_execution(tmp_path, mo
         args.func(args, tmp_path, c)
 
 
-def test_qualification_builds_the_reviewed_entry_among_multiple_sources(tmp_path, monkeypatch, qualification_command):
+def test_qualification_builds_the_reviewed_entry_among_multiple_sources(tmp_path, monkeypatch, qualification_command,
+                                                                       capsys):
     from ontofactory.adapters.frappe import frappe_gate
     from ontofactory.pdd import bend, bend_build
     from ontofactory.pdd.bend_app_tests import AppResults
@@ -139,6 +141,12 @@ def test_qualification_builds_the_reviewed_entry_among_multiple_sources(tmp_path
     assert args.func(args, tmp_path, c) == 0
     assert build.call_args.kwargs["entry"] == profile.entry
     assert build.call_args.kwargs["reviewed_profile"] is profile
+    report = json.loads(capsys.readouterr().out)
+    assert report["base"] == profile.base_commit and report["fail_to_pass"] == profile.witness
+    assert report["binary_sha256"] == build.return_value.binding.binary_sha256
+    for fact in ("base app package", "frozen candidate witness file", "candidate executable",
+                 "candidate app package", "same executable", "No base executable was tested"):
+        assert fact in report["fail_to_pass_scope"]
 
 
 def test_original_gate_unchanged_and_frappe_gate_records_profile_provenance(tmp_path, monkeypatch):

@@ -1,5 +1,6 @@
 """Synthetic gate observations only. No Frappe site, live profile or checker is needed for replay."""
 from functools import partial
+from unittest.mock import Mock
 
 import pytest
 
@@ -52,6 +53,57 @@ def test_v1_markdown_bytes_remain_replayable(inputs):
     # Historical lookup compares exact committed Markdown, not just the gate JSON.
     expected = "732c53ccf9e4b64e2b469a0a7b09f2732d789ff4402fda6126b035928335bb5f"
     assert digest(render_receipt(receipt).encode()) == expected
+
+
+def test_original_profiled_receipt_identity_and_archived_markdown(inputs):
+    from ontofactory.pdd.bend_report import _render_receipt, matches_original_v2_markdown
+
+    manifest, gate, verdict = inputs
+    gate = gate | FRAPPE
+    receipt = make_receipt(manifest, gate, wire(verdict), digest(wire(gate)))
+    assert digest(wire(receipt)) == "27a968abbb02925b6d47e1042d92bbe4a1801f3268d13742cdd7e0a13a9e5103"
+    original = _render_receipt(receipt, original_wording=True).encode()
+    assert digest(original) == "b314341e3c76d4c9eb2816320cf4c294acffc102bbc2f9b6e77aa6f3207f811b"
+    assert matches_original_v2_markdown(receipt, original)
+    assert not matches_original_v2_markdown(receipt, original + b"\n")
+    assert original != render_receipt(receipt).encode()
+
+
+@pytest.mark.parametrize("profiled", [False, True], ids=["reference", "frappe"])
+def test_receipt_prove_and_verify_describe_the_observed_witness(inputs, monkeypatch, capsys, profiled):
+    from ontofactory import cli
+    from ontofactory.lifecycle import bend_gate
+    from ontofactory.lifecycle.model import Item
+    from ontofactory.lifecycle.runner import Runner
+
+    manifest, gate, verdict = inputs
+    if profiled:
+        gate = gate | FRAPPE
+    receipt = make_receipt(manifest, gate, wire(verdict), digest(wire(gate)))
+    md = render_receipt(receipt)
+    monkeypatch.setattr(bend_gate, "direct_gate", lambda *a, **k: gate)
+    assert cli._report_direct_gate(None, None, ITEM, "auto") == 0
+    prove = capsys.readouterr().out
+
+    runner = Mock(spec=Runner)
+    runner.repo = runner.config = None
+    runner._bend_lease = Mock()
+    runner._git.return_value = "c" * 40
+    monkeypatch.setattr(bend_gate, "runner_gate", lambda *_: gate)
+    monkeypatch.setattr(bend_receipt, "publish", lambda *_: receipt)
+    status, verify = Runner._verify(runner, Item(ITEM))
+    assert status == "passed"
+    if profiled:
+        for report in (md, prove, verify):
+            for fact in ("base app package", "frozen candidate witness file", "candidate executable",
+                         "candidate app package", "same executable", "No base executable was tested",
+                         gate["fail_to_pass"], gate["base"]):
+                assert fact in report
+            assert "failed at base" not in report and "fails before this change" not in report
+    else:
+        assert f"failed at base `{gate['base']}` and passed at the tested revision" in md
+        assert prove == f"{ITEM}: Bend kernel and application gates passed\n"
+        assert verify.endswith(f"fails before this change: {gate['fail_to_pass']}")
 
 
 def test_invalid_gates_rejected_by_receipt_and_replay_parser_even_when_repinned(inputs):

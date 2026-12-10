@@ -67,7 +67,8 @@ written wherever the runner changes lifecycle.json. Each line names the ontofact
 started from; the runner refuses to start from a checkout with uncommitted changes or one that moved after
 the process loaded its code, and stops appending once the checkout moves. Before the next stage starts,
 each line's sha256 is posted as an ontofactory/log/<item> commit status on the line's commit: the route base
-until the item pushes, then the pushed head; a fix line's commit reaches GitHub first too. Agent lines are
+until the item pushes, then the pushed head; a fix line's commit reaches GitHub first too. For a qualification
+item, a local-only commit holds its line and all later statuses pending until operator publication. Agent lines are
 written after the stage's path guard ran, so
 the guard restores and fails any change an agent makes to the log, and the runner refuses to append to a log
 whose chain is broken or whose last line is not the one it wrote. A route line is decided the way replay
@@ -113,6 +114,7 @@ import tempfile
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
+from functools import cache
 from pathlib import Path, PurePosixPath
 
 from ..adapters import words as adapter_words
@@ -839,6 +841,7 @@ class Runner:
     def _verify(self, item: Item) -> tuple[str, str]:
         self._checkout(item)
         if self._bend_lease is not None:
+            from ..pdd.bend_report import profiled_witness
             from .attempts import native_decision
             from .bend_gate import runner_gate
             from .bend_receipt import publish, record_publication
@@ -860,8 +863,8 @@ class Runner:
                                 bend_receipt_commit=commit, verified_sha=commit, bend_last_check_commit=gate["revision"],
                                 bend_last_check_gate_sha256=self._bend_lease.checkpoint(approval).application_sha256)
             self._log(item, "decision", **native_decision(receipt, commit))
-            return "passed", (f"Bend kernel and application gates passed; {gate['suite']}; "
-                              f"fails before this change: {gate['fail_to_pass']}")
+            witness = profiled_witness(gate) or f"fails before this change: {gate['fail_to_pass']}"
+            return "passed", f"Bend kernel and application gates passed; {gate['suite']}; {witness}"
         if self._lane(item) != "proof":
             return self._verify_tests(item)
         spec_dir = self._spec_dir(item)
@@ -1450,8 +1453,13 @@ class Runner:
     # ------------------------------------------------------------ the factory log
     def _ready(self) -> None:
         """Before anything happens: refuse an ontofactory tree with uncommitted changes or a moved HEAD, and
-        post the statuses an earlier run could not, so no stage starts while a line lacks one."""
+        retry pending statuses. Qualification can continue locally while an object awaits operator publication."""
+        from .bend_gate import selected_profile
+        from .bend_state import status_only_log
+
         self._factory_commit()
+        if profile := selected_profile(self.repo):
+            status_only_log(self.repo, profile.item, self._bend_lease, remember=True)
         self._anchor()
 
     def _factory_commit(self) -> str:
@@ -1508,18 +1516,60 @@ class Runner:
     def _anchor(self) -> None:
         """Post the ontofactory/log/<item> status of every line not yet anchored, oldest first: the
         line's sha256 on the line's commit. ANCHORED_FILE holds the last posted line's sha256. A fix line's
-        commit reaches GitHub first too, so check 4 can compare it with the head a block rule failed even when
-        verify stops before any later head is checked or pushed."""
+        commit must be present too. Qualification logs wait for publication instead of transferring Git objects."""
+        from .bend_state import status_only_log
+
         lines = attempts.read(self.log_path)
         mark = self.log_path.with_name(ANCHORED_FILE)
         done = mark.read_text(encoding="utf-8").strip() if mark.is_file() else ""
         digests = [digest for _, digest in lines]
-        for rec, digest in lines[digests.index(done) + 1 if done in digests else 0:]:
-            self._publish(rec["item"], rec["sha"])
+        pending = lines[digests.index(done) + 1 if done in digests else 0:]
+        if not pending:
+            return
+        # A previous item's line can name the very same object. Classify by object before draining any row.
+        owners, pins, confirmed = {}, {}, set()
+        for rec, _ in lines:
+            for key in ("sha", "commit", "tested_commit"):
+                if rec.get(key):
+                    owners.setdefault(rec[key], set()).add(rec["item"])
+            if rec.get("rule") == attempts.BEND_VERIFICATION:
+                pins.setdefault(rec["item"], set()).add(rec.get("gate_sha256"))
+
+        @cache
+        def restricted(owner):
+            return status_only_log(self.repo, owner, self._bend_lease, gate_pins=pins.get(owner, ()))
+
+        for rec, digest in pending:
+            item, status_only = rec["item"], False
+            objects = [rec["sha"]]
             if rec["kind"] == "agent" and rec.get("role") == "fix" and rec.get("commit"):
-                self._publish(rec["item"], rec["commit"])
-            self.github.status(rec["sha"], f"ontofactory/log/{rec['item']}", digest)
+                objects.append(rec["commit"])
+            for sha in objects:
+                guarded = sorted(owner for owner in owners[sha] if restricted(owner))
+                if guarded:
+                    status_only = True
+                    if sha not in confirmed and not any(self._remote_log_commit(owner, sha) for owner in guarded):
+                        return  # Keep the entire suffix pending, including this line. Never fall back to a push.
+                    confirmed.add(sha)
+                else:
+                    self._publish(item, sha)
+            self.github.status(rec["sha"], f"ontofactory/log/{item}", digest,
+                               **({"github_com": True} if status_only else {}))
             mark.write_text(digest + "\n", encoding="utf-8")
+
+    def _remote_log_commit(self, item: str, sha: str) -> bool:
+        from ..config import bend_release_policy
+        from ..engine.github import GitHub
+        from .bend_release import require_binding
+
+        if isinstance(self.github, GitHub):
+            self.github.bind_checkout(self.repo)
+        if policy := bend_release_policy(self.repo):
+            require_binding(self, policy)
+        if not self.config.project.github or self.config.project.github != getattr(self.github, "repo", None):
+            return False
+        return any(self.github.branch_contains(ref, sha) is True
+                   for ref in (self.config.project.default_branch, f"factory/{item}"))
 
     def _publish(self, item_id: str, sha: str) -> None:
         """GitHub takes a status only on a commit it has. A commit no remote branch holds (a head that

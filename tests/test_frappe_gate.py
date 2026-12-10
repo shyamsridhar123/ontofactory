@@ -3,6 +3,7 @@
 import hashlib
 import os
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -152,6 +153,58 @@ def test_exercise_sites_isolates_the_selected_class_before_the_full_suite(monkey
         with pytest.raises(ValueError, match="exit code"):
             gate._exercise_sites("base", "head", "bin", SELECTED, expected, {})
         assert logs == [("base", selected), ("head", selected)]
+
+
+def test_staged_witness_uses_base_then_candidate_package_with_one_candidate_executable(tmp_path, monkeypatch):
+    from ontofactory.adapters.frappe import frappe_bench_cell
+    from test_bend_app_tests import report as pytest_report
+    from test_frappe_dispatch import host_profile
+    from test_frappe_observations import METHOD, report, xml
+
+    witness_file, caller, adapter = "sample_app/setup/test_widgets.py", "sample_app/__init__.py", "tests/test_adapter.py"
+    witness = f"{witness_file}::TestWidgets::{METHOD}"
+    base = {caller: b"version = 1\n", witness_file: b"class TestWidgets:\n    def test_count(self): pass\n",
+            adapter: b"def test_policy(): pass\n", "pyproject.toml": b"[project]\nname = 'sample_app'\n"}
+    head = {**base, caller: b"version = 2\n",
+            witness_file: b"from sample_app import version\nclass TestWidgets:\n    def test_count(self): assert version == 2\n"}
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q")
+
+    def commit(files):
+        for path, data in files.items():
+            target = repo / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        git(repo, "add", ".")
+        git(repo, "commit", "-qm", "Synthetic app")
+        return git(repo, "rev-parse", "HEAD").decode().strip()
+
+    old, rev = commit(base), commit(head)
+    profile = replace(host_profile(repo, old), app="sample_app", witness=witness, runtime_tests=adapter,
+                      head_runtime_sha256=gate.runtime_digest(*contents(head)),
+                      base_runtime_sha256=gate.runtime_digest(*contents(base)))
+    goals = (witness, adapter + "::test_policy")
+    manifest = SimpleNamespace(item=profile.item, boundary_tests=[("R1", goals)])
+    binary = b"inert candidate executable"
+    pin = hashlib.sha256(binary).hexdigest()
+    artifact = SimpleNamespace(binary=binary, binding=SimpleNamespace(binary_sha256=pin))
+    monkeypatch.setattr(gate.checks, "_declared", lambda *_: {"glue": [caller]})
+    monkeypatch.setattr(gate, "copy_reporter", lambda *_: None)
+    sites = []
+
+    def observe(tree, elf, **opts):
+        red = not sites
+        sites.append({p.relative_to(tree).as_posix(): p.read_bytes() for p in tree.rglob("*") if p.is_file()})
+        assert elf.read_bytes() == binary and opts["executable_sha256"] == pin
+        return int(red), xml(report(red=red))
+
+    monkeypatch.setattr(frappe_bench_cell, "run_site", observe)
+    monkeypatch.setattr(gate.checks, "_run_pytest", lambda *a, **k: pytest_report([goals[1]]))
+    result = gate.run_frappe_tests(repo, manifest, revision=rev, base=old, artifact=artifact,
+                                   profile=profile, python_image=gate.checks.PYTHON_IMAGE)
+    assert result.fail_to_pass == witness
+    assert sites == [base | {witness_file: head[witness_file]}, head, head]
 
 
 def test_reporter_copy_not_dependent_on_operator_umask(tmp_path):

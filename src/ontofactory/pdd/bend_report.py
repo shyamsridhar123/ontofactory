@@ -132,8 +132,27 @@ def _literal(text):
     return "\n".join("    " + line for line in text.splitlines())
 
 
+def profiled_witness(gate):
+    """Describe the backend's comparison without changing the pinned gate or receipt JSON."""
+    if gate["version"] == 1:
+        return None
+    from ..adapters import backend_for_id
+
+    backend = backend_for_id(gate["application_backend"])
+    return f"`{gate['fail_to_pass']}` (base package `{gate['base']}`). {backend.witness_scope}"
+
+
 def render_receipt(receipt: dict) -> str:
     """Render make_receipt output, including after a JSON round trip. Never authorize from this text."""
+    return _render_receipt(receipt, original_wording=False)
+
+
+def matches_original_v2_markdown(receipt, data):
+    """Exact-byte compatibility for immutable publications only. Never publish this obsolete wording."""
+    return receipt["gate"]["version"] == 2 and _render_receipt(receipt, original_wording=True).encode() == data
+
+
+def _render_receipt(receipt, *, original_wording):
     if not isinstance(receipt, dict) or receipt.get("schema") != SCHEMA or set(receipt) != _RECEIPT_FIELDS:
         raise ValueError("unverified: unknown Bend receipt schema")
     gate = _checked_gate(receipt["gate"], receipt["gate_sha256"])
@@ -178,12 +197,20 @@ def render_receipt(receipt: dict) -> str:
             "operator profile or service images.", "",
         ]
         lines.extend(f"- {service} service image: `{ref}`." for service, ref in sorted(gate["service_images"].items()))
+    if backend and not original_wording:
+        witness = profiled_witness(gate)
+        suite = f"{backend.display_name} and adapter suite"
+        limit = "These are runtime test results."
+    else:
+        witness = f"`{gate['fail_to_pass']}` failed at base `{gate['base']}` and passed at the tested revision."
+        suite = "Repository suite"
+        limit = "The tests exercise the compiled artifact."
     lines += [
         f"- Checker/compiler image: `sha256:{gate['toolchain_sha256']}`; IO entry: `{gate['entry']}`.",
         f"- Linux x86-64 ELF SHA256: `{gate['binary_sha256']}`; {python_runtime}: `{gate['python_image']}`.",
-        f"- Frozen boundary tests passed: {len(gate['boundary'])}. Repository suite: {gate['suite']}.",
-        f"- Fail-to-pass: `{gate['fail_to_pass']}` failed at base `{gate['base']}` and passed at the tested revision.",
-        "", "The tests exercise the compiled artifact. This is not proof of Python, IO, compiler correctness or "
+        f"- Frozen boundary tests passed: {len(gate['boundary'])}. {suite}: {gate['suite']}.",
+        f"- Fail-to-pass: {witness}",
+        "", f"{limit} This is not proof of Python, IO, compiler correctness or "
         "deployment behavior. Rendering this receipt does not rerun the checker or authorize a release.",
     ]
     return "\n".join(lines) + "\n"

@@ -38,7 +38,7 @@ import stat
 import sys
 import time
 import uuid
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -465,8 +465,12 @@ COMMIT;
 """
 
 
+def _state_root(state_dir=None):
+    return Path(state_dir if state_dir is not None else Path.home() / ".ontofactory/bend-state").expanduser().absolute()
+
+
 def _database(repo, key, state_dir, *, create=True):
-    root = Path(state_dir if state_dir is not None else Path.home() / ".ontofactory/bend-state").expanduser().absolute()
+    root = _state_root(state_dir)
     if os.name == "nt" and root.drive.startswith("\\\\"):
         raise ValueError("Bend state requires a local filesystem")
     resolved = root.resolve()
@@ -497,6 +501,34 @@ def _database(repo, key, state_dir, *, create=True):
 
 def _item_key(repo, item):
     return hashlib.sha256(os.fsencode(os.path.normcase(repo)) + b"\0" + item.casefold().encode()).hexdigest()
+
+
+def status_only_log(repo, item, active, *, remember=False, gate_pins=()):
+    """Qualification can restrict an item's audit transport, never grant it. Keep the restriction across epochs."""
+    try:
+        if active is not None and active._item.casefold() == item.casefold():
+            holder = nullcontext(active)
+        elif remember:
+            holder = item_lease(repo, item)
+        else:
+            # A legacy item needs no Bend mutex or private directory. Recheck under lock if state exists.
+            (_state_root() / (_item_key(repo, item) + ".sqlite3")).lstat()
+            holder = evidence_reader(repo, item)
+        with holder as lease:
+            if remember:
+                with lease._db:
+                    lease._store("status-only-log", b"status-only-log/v1")
+                return True
+            # Older runners did not write the marker. Archived application gates outlive a profile change,
+            # even if the current checkpoint has been invalidated or replaced with a reference gate.
+            return lease._db.execute(
+                "SELECT 1 FROM evidence WHERE kind='status-only-log' OR "
+                "(kind='application' AND json_extract(CAST(payload AS TEXT),'$.version')=2) LIMIT 1"
+            ).fetchone() is not None or any(lease._blob("application", pin) is None for pin in gate_pins)
+    except FileNotFoundError:
+        if remember:
+            raise
+        return bool(gate_pins)  # a native log without its original ledger is not proof of a reference gate
 
 
 @contextmanager

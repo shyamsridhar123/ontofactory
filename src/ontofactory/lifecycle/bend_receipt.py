@@ -22,6 +22,13 @@ def _encoded(receipt):
             "receipt.json": (json.dumps(receipt, sort_keys=True, indent=2, allow_nan=False) + "\n").encode()}
 
 
+def _committed_file(repo, commit, path):
+    meta = bend_state._tree(repo, commit, path).get(path.encode())
+    if meta and meta[:2] == [b"100644", b"blob"]:
+        return bend_state._read_git(repo, "cat-file", "blob", meta[2].decode())
+    return None
+
+
 def _current(repo, config, item, lease):
     from ..pdd.bend_report import make_receipt
     from .runner import PddProver
@@ -50,20 +57,22 @@ def _current(repo, config, item, lease):
     if head == gate["revision"]:
         # CI may independently recheck the *receipt commit*. Keep the original tested revision on display
         # only if the new successful check confirms every result, including the exact executable bytes.
-        path = m.spec + "/receipt.json"
-        meta = bend_state._tree(repo, head, path).get(path.encode())
-        if meta and meta[:2] == [b"100644", b"blob"]:
-            raw = bend_state._read_git(repo, "cat-file", "blob", meta[2].decode())
+        raw = _committed_file(repo, head, m.spec + "/receipt.json")
+        if raw is not None:
             try:
                 saved = json.loads(raw)
-                previous = saved.get("gate_sha256") if isinstance(saved, dict) else None
-                issued = previous and lease.has_publication(previous, head)
+                previous = bend_state._digest(saved.get("gate_sha256")) if isinstance(saved, dict) else None
             except (ValueError, RecursionError):
-                issued = False
-            old = lease.archived_inputs(previous) if issued else None
-            if old and old[2] == m.spec.rsplit("/", 1)[0] and all(
-                    old[0][key] == value for key, value in gate.items() if key not in {"revision", "kernel_sha256"}):
-                return m, make_receipt(m, old[0], old[1], previous)
+                previous = None
+            old = lease.archived_inputs(previous) if previous and lease.has_publication(previous, head) else None
+            if (old and old[2] == inputs[2]
+                    and dict(old[0], revision=head, kernel_sha256=gate["kernel_sha256"]) == gate):
+                receipt = make_receipt(m, old[0], old[1], previous)
+                views = _encoded(receipt)
+                # An old v2 publication can replay, but must not keep obsolete prose on a fresh recheck.
+                if (raw == views["receipt.json"]
+                        and _committed_file(repo, head, m.spec + "/receipt.md") == views["receipt.md"]):
+                    return m, receipt
     return m, latest
 
 
@@ -120,9 +129,7 @@ def record_publication(repo, config, item, lease, receipt, commit):
         raise ValueError("Bend publication must be a receipt-only child of the tested commit")
     for name, data in _encoded(receipt).items():
         path = m.spec + "/" + name
-        meta = bend_state._tree(repo, commit, path).get(path.encode())
-        if not meta or meta[:2] != [b"100644", b"blob"] or bend_state._read_git(repo, "cat-file", "blob",
-                                                                               meta[2].decode()) != data:
+        if _committed_file(repo, commit, path) != data:
             raise ValueError("committed Bend receipt differs from the accepted result")
     approval = lease.approval(gate["approval_sha256"], gate["spec_sha256"])
     lease.remember_publication(approval, receipt["gate_sha256"], commit)
@@ -146,7 +153,7 @@ def authenticated_receipt(repo, config, item):
 
 def historical_receipt(repo, item, gate_sha256, receipt_commit):
     """Check protected records and Git blobs, not today's checkout. No checker, agents or remote calls."""
-    from ..pdd.bend_report import make_receipt
+    from ..pdd.bend_report import make_receipt, matches_original_v2_markdown
 
     try:
         _commit(receipt_commit)
@@ -181,7 +188,10 @@ def historical_receipt(repo, item, gate_sha256, receipt_commit):
                 output = git.tree(receipt_commit)
                 for name, data in _encoded(receipt).items():
                     path = spec + "/" + name
-                    if path not in output or output[path][0] != b"100644" or git.blob(output, path) != data:
+                    if path not in output or output[path][0] != b"100644":
+                        return None
+                    blob = git.blob(output, path)
+                    if blob != data and not (name == "receipt.md" and matches_original_v2_markdown(receipt, blob)):
                         return None
                 return receipt
     except (ValueError, OSError, sqlite3.Error, RuntimeError):

@@ -154,22 +154,26 @@ def test_current_ontology_view_does_not_reuse_a_previously_confirmed_native_cach
     assert current.nodes["Requirement:SALE.R1"]["status"] != "confirmed"
 
 
+def record_at(repo, a, g, head):
+    repeat = verdict(repo, revision=head)
+    repeat = replace(repeat, evidence=replace(repeat.evidence, identity=replace(repeat.evidence.identity,
+                                                toolchain_sha256=bend_gate.CPU_IMAGE[7:])))
+    gate = dict(g, revision=head, kernel_sha256=digest(repeat.evidence.to_bytes()))
+    with bend_state.item_lease(repo, ITEM) as lease:
+        lease.begin_check(a, revision=head, snapshot_sha256=g["snapshot_sha256"], toolchain_sha256=g["toolchain_sha256"])
+        lease.finish_check(a, repeat)
+        lease.record_application(a, revision=head, gate=gate)
+        return gate, lease.checkpoint(a).application_sha256
+
+
 @pytest.mark.parametrize("binary_changed", [False, True])
 def test_ci_recheck_of_a_receipt_commit_neither_creates_a_cycle_nor_accepts_a_different_binary(checked, binary_changed):
     from ontofactory.lifecycle import bend_receipt
 
     repo, config, a, g, original_pin, _ = checked
     expected, head = publish(checked)
-    repeat = verdict(repo, revision=head)
-    repeat = replace(repeat, evidence=replace(repeat.evidence, identity=replace(repeat.evidence.identity,
-                                                toolchain_sha256=bend_gate.CPU_IMAGE[7:])))
-    with bend_state.item_lease(repo, ITEM) as lease:
-        lease.begin_check(a, revision=head, snapshot_sha256=g["snapshot_sha256"], toolchain_sha256=g["toolchain_sha256"])
-        lease.finish_check(a, repeat)
-        lease.record_application(a, revision=head, gate={**g, "revision": head,
-                                 "kernel_sha256": digest(repeat.evidence.to_bytes()),
-                                 "binary_sha256": "4"*64 if binary_changed else g["binary_sha256"]})
-        assert lease.checkpoint(a).application_sha256 != original_pin
+    _, pin = record_at(repo, a, dict(g, binary_sha256="4"*64) if binary_changed else g, head)
+    assert pin != original_pin
     got = bend_receipt.authenticated_receipt(repo, config, ITEM)
     if binary_changed:
         assert got is None
@@ -180,3 +184,57 @@ def test_ci_recheck_of_a_receipt_commit_neither_creates_a_cycle_nor_accepts_a_di
         lease.invalidate_application(a)
     assert bend_receipt.authenticated_receipt(repo, config, ITEM) is None
     assert bend_receipt.historical_receipt(repo, ITEM, original_pin, head) == expected
+
+
+@pytest.mark.parametrize(("published", "rechecked"), [(1, 2), (2, 1), (2, 2), (2, "new-profile"), ("original-v2", 2)])
+def test_receipt_recheck_reuses_only_the_same_backend_and_profile(checked, monkeypatch, published, rechecked):
+    from ontofactory.adapters.frappe import qualification
+    from ontofactory.lifecycle import bend_receipt
+    from test_frappe_dispatch import host_profile
+
+    repo, config, a, v1, _, home = checked
+    profile = replace(host_profile(repo, v1["base"]), item=ITEM)
+
+    def select(version):
+        p = replace(profile, sha256="b"*64) if version == "new-profile" else profile
+        if version == 1:
+            p = None
+        monkeypatch.setattr(bend_gate, "application_profile", lambda *_: p)
+        if p is None:
+            return v1
+        return dict(v1, version=2, application_backend=qualification.backend_id,
+                    application_profile_sha256=p.sha256, service_images=qualification.service_images())
+
+    old_gate, old_pin = record_at(repo, a, select(published), v1["revision"])
+    with monkeypatch.context() as legacy:
+        if published == "original-v2":
+            # Issue the exact previous Markdown format, then restore the current reader and publisher.
+            from ontofactory.pdd import bend_report
+            legacy.setattr(bend_report, "render_receipt", lambda r: bend_report._render_receipt(r, original_wording=True))
+        old, head = publish((repo, config, a, old_gate, old_pin, home))
+    fresh, pin = record_at(repo, a, select(rechecked), head)
+    assert pin != old_pin
+    if published == rechecked:
+        assert bend_receipt.direct_receipt(repo, config, ITEM) == old
+        assert git(repo, "status", "--porcelain") == b""
+    else:
+        assert bend_receipt.authenticated_receipt(repo, config, ITEM) is None
+        receipt = bend_receipt.direct_receipt(repo, config, ITEM)
+        assert receipt["gate"] == fresh and receipt["gate_sha256"] == pin
+        assert bend_receipt.authenticated_receipt(repo, config, ITEM) == receipt
+    assert bend_receipt.historical_receipt(repo, ITEM, old_pin, head) == old
+
+
+def test_recheck_does_not_treat_a_publication_lookup_error_as_a_mismatch(checked, monkeypatch):
+    from ontofactory.lifecycle import bend_receipt
+
+    repo, config, a, gate, _, _ = checked
+    _, head = publish(checked)
+    record_at(repo, a, gate, head)
+
+    def broken_lookup(*_):
+        raise ValueError("publication store read error")
+
+    monkeypatch.setattr(bend_state.ItemLease, "has_publication", broken_lookup)
+    with pytest.raises(ValueError, match="publication store read error"):
+        bend_receipt.direct_receipt(repo, config, ITEM)

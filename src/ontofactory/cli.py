@@ -612,12 +612,16 @@ def _uses_direct_gate(repo: Path, config, item: str, bend_checkout: bool) -> boo
 def _report_direct_gate(repo: Path, config, item: str, method: str, *, no_trusted_run: bool = False) -> int:
     try:
         from .lifecycle.bend_gate import direct_gate
+        from .pdd.bend_report import profiled_witness
 
-        direct_gate(repo, config, item, method=method, no_trusted_run=no_trusted_run)
+        gate = direct_gate(repo, config, item, method=method, no_trusted_run=no_trusted_run)
+        witness = profiled_witness(gate)
     except Exception as exc:
         print(f"{item}: Bend verification is required; {exc}")
         return 1
     print(f"{item}: Bend kernel and application gates passed")
+    if witness:
+        print(f"  Fail-to-pass: {witness}")
     return 0
 
 

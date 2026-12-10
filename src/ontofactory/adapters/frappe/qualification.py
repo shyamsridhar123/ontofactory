@@ -14,6 +14,9 @@ profile_env = "ONTOFACTORY_FRAPPE_PROFILE"
 profile_type = frappe_profile.FrappeProfile
 package_record_key = "frappe_runtime"
 display_name = "Frappe"
+witness_scope = ("Red: the witness failed on the base app package with the frozen candidate witness file overlaid "
+                 "and the candidate executable mounted. Green: the same witness passed on the candidate app package "
+                 "with the same executable. No base executable was tested.")
 
 
 def load_profile(path, checkout):
@@ -148,6 +151,7 @@ def cmd_qualify_frappe(args, repo: Path, config) -> int:
                     binary_sha256=built.binding.binary_sha256,
                     suite=results.suite,
                     fail_to_pass=results.fail_to_pass,
+                    fail_to_pass_scope=witness_scope,
                     boundary=results.boundary,
                 ),
                 sort_keys=True,

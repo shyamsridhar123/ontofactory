@@ -103,18 +103,25 @@ def entrypoint(manifest):
     raise ValueError("Bend application needs one declared IO entry (main.bend)")
 
 
-def application_profile(repo, config, item):
-    """Only a host-set path may authorize the service network; target commands are never executed."""
+def selected_profile(repo):
+    """Read the operator's checkout-bound selection, independent of the item currently draining the log."""
     selected = [(backend, os.environ[backend.profile_env]) for backend in qualification_backends()
                 if backend.profile_env in os.environ]
     if not selected:
-        if config.tests.command or config.tests.trusted_command or config.tests.reset_command:
-            raise ValueError("Bend verification does not run checkout-configured host test commands")
         return None
     if len(selected) != 1:
         raise ValueError("multiple application verification profiles configured")
     backend, path = selected[0]
-    profile = backend.load_profile(Path(path), Path(repo))
+    return backend.load_profile(Path(path), Path(repo))
+
+
+def application_profile(repo, config, item):
+    """Only a host-set path may authorize the service network; target commands are never executed."""
+    profile = selected_profile(repo)
+    if profile is None:
+        if config.tests.command or config.tests.trusted_command or config.tests.reset_command:
+            raise ValueError("Bend verification does not run checkout-configured host test commands")
+        return None
     if profile.item != item or profile.app != config.project.app_package:
         raise ValueError("application profile does not match the selected item and application")
     return profile
