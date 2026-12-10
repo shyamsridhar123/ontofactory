@@ -242,19 +242,29 @@ def test_withdrawal_survives_local_failure_and_resumes_at_ci(delivery, monkeypat
     assert events == [withdrawal, ("ci", item.id)]
 
 
-def test_restored_enrollment_restarts_publication_if_pr_closed_unmerged(delivery, monkeypatch):
+@pytest.mark.parametrize("merge_requested", [False, True])
+def test_restored_enrollment_restarts_publication_if_pr_closed_unmerged(delivery, monkeypatch, merge_requested):
     d, registry, events = delivery
     issued_ci(d)
     review = d.current_review()
-    d.save(intent=dict(check=d.journal["check"], ci=d.journal["ci"], review=review["id"]))
+    if merge_requested:
+        d.save(intent=dict(check=d.journal["check"], ci=d.journal["ci"], review=review["id"]))
     runner, item, _ = resume_runner(d, monkeypatch, through="approve")
     old_pr = d.gh.release_pr(42)
-    monkeypatch.setattr(d.gh, "release_pr", lambda n: {**old_pr, "state": "closed"})
+    view = {**old_pr, "state": "closed" if merge_requested else "open"}
+    monkeypatch.setattr(d.gh, "release_pr", lambda n: view)
     original_registry = registry.read_bytes()
     registry.write_text(json.dumps({str(d.repo.resolve()): ["SALE", "LIMIT"]}))
     with pytest.raises(ValueError, match="exactly one enrolled Bend item"):
         runner._run_item(item.id, None, None, "verify", None, 0)
     registry.write_bytes(original_registry)
+    if not merge_requested:
+        saved = d.lease.delivery_checkpoint()
+        view.update(state="closed", merged=True)
+        with pytest.raises(ValueError, match="reconcile"):
+            runner._run_item(item.id, None, None, "verify", None, 0)
+        assert d.lease.delivery_checkpoint() == saved and load(runner.record_path).item(item.id).done("approve")
+        view.update(merged=False)
     resumed = runner._run_item(item.id, None, None, "verify", None, 0)
     assert resumed.done("verify") and not resumed.stage("pr") and not resumed.stage("ci")
     assert not d.lease.delivery_checkpoint()["pr"]

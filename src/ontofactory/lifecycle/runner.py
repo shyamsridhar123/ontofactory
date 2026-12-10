@@ -250,6 +250,25 @@ class SystemClock:
         return datetime.now(timezone.utc)
 
 
+def load_authoring_config(repo, item_id):
+    """Caller holds the checkout lease. Without config, only the named item's pending activation can be undone."""
+    try:
+        return load_config(repo)
+    except (ValueError, OSError) as error:
+        from .bend_state import item_lease
+
+        try:
+            with item_lease(repo, item_id, existing_only=True) as lease:
+                journal = lease.delivery_checkpoint() if lease else {}
+                if (journal.get("context", {}).get("item") == item_id
+                        and journal.get("activation") and not journal.get("smoked")):
+                    from .bend_release import abort_pending
+                    abort_pending(lease)
+        except Exception as cleanup_error:
+            raise error from cleanup_error
+        raise
+
+
 class Runner:
     def __init__(self, repo_path: str | Path, config: Config | None = None, engine=None, github=None,
                  router_fn=None, ontology_fn=None, prover=None, clock=None, *,
@@ -293,16 +312,17 @@ class Runner:
     @staticmethod
     def _run_requires_bend(repo, config, item_id, get_runner):
         """Route under the checkout lease. Losing enrollment allows cleanup, never a delivery stage."""
-        from ..pdd.bend_manifest import requires_bend
+        from ..pdd.bend_manifest import proof_inventory, requires_bend
         from .bend_state import item_lease
 
+        live = load_authoring_config(repo, item_id).pdd
         refusal = None
-        try:
-            enrolled = requires_bend(repo, config.pdd, item_id)
-        except (ValueError, OSError) as exc:
-            enrolled = False
-            refusal = exc
         with item_lease(repo, item_id, existing_only=True) as lease:
+            try:
+                enrolled = requires_bend(repo, live, item_id)
+            except (ValueError, OSError) as exc:
+                enrolled = False
+                refusal = exc
             journal = lease.delivery_checkpoint() if lease else {}
             unfinished = journal and (journal.get("revoking") or not journal.get("smoked"))
             # The ledger key folds case. A newly enrolled spelling does not inherit the original journal.
@@ -321,6 +341,13 @@ class Runner:
                     refusal = ValueError(f"{item_id}: Bend verification is required; unfinished protected delivery")
         if refusal is not None:
             raise refusal
+        # Cached declarations may block authoring, but never grant delivery or trigger withdrawal.
+        stale = live.specs_dir != config.pdd.specs_dir or set(live.bend_items) != set(config.pdd.bend_items)
+        if enrolled and stale:
+            raise ValueError(f"{item_id}: Bend enrollment configuration changed; reload before running this item")
+        # The legacy suite executes the whole checkout, not just this item's files.
+        if not enrolled and (proof_inventory(repo, live)[1] or (stale and proof_inventory(repo, config.pdd)[1])):
+            raise ValueError("no isolated legacy runner for a Bend checkout")
         return enrolled
 
     def _bound_release_policy(self):
@@ -341,16 +368,12 @@ class Runner:
         active_minutes describe who acted in this run and for how long: who answered the decision
         cards it accepts, or who sent a human-lane item on by restarting it from intake or route;
         the runner does not time people, so a driver that does passes them (default: _person)."""
-        from ..pdd.bend_manifest import proof_inventory
         from .bend_state import item_lease
         from .checkout_lease import checkout_lease
 
         args = (item_id, issue, restart_from, stop_after, approver_kind, active_minutes)
         with checkout_lease(self.repo):
             if not self._run_requires_bend(self.repo, self.config, item_id, lambda: self):
-                if proof_inventory(self.repo, self.config.pdd)[1]:
-                    # The legacy suite executes the whole checkout, not just this item's files.
-                    raise ValueError("no isolated legacy runner for a Bend checkout")
                 return self._run_item(*args)
             if not self.config.engine.cell or getattr(self.engine, "cell", False) is not True:
                 raise ValueError("Bend verification is required; native authoring needs the isolated agent cell")

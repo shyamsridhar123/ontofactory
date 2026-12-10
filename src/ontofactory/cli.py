@@ -40,8 +40,16 @@ def main(argv: list[str] | None = None) -> int:
     load_operator_env()
     repo = Path(args.repo).resolve()
     try:
-        # replay and check read the config of a commit, never the working tree's
-        return args.func(args, repo, None if args.command in ("replay", "check") else load_config(repo)) or 0
+        if args.command == "plan" or (args.command == "run" and args.item and not args.incident):
+            from .lifecycle.checkout_lease import checkout_lease
+            from .lifecycle.runner import load_authoring_config
+
+            with checkout_lease(repo):
+                config = load_authoring_config(repo, args.item)
+        else:
+            # replay and check read the config of a commit, never the working tree's
+            config = None if args.command in ("replay", "check") else load_config(repo)
+        return args.func(args, repo, config) or 0
     except (CliError, ConfigError, ValueError, FileNotFoundError, TimeoutError) as exc:
         print(f"ontofactory {args.command}: {exc}", file=sys.stderr)
         return 2

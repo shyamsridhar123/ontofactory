@@ -85,19 +85,27 @@ def _revoke_check(gh, policy, journal, save):
     save(revoking=None)
 
 
-def reconciled_rejection(gh, policy, journal):
-    """A closed unmerged PR or a definite synchronous rejection can be abandoned. A timeout alone cannot."""
-    intent, ctx = journal.get("intent"), journal["context"]
-    if not intent or journal.get("merged") or not policy or (policy.repository, policy.sha256) != (ctx["repository"], ctx["policy"]):
+def _unmerged_pr_state(gh, policy, journal):
+    ctx = journal["context"]
+    if journal.get("merged") or not policy or (policy.repository, policy.sha256) != (ctx["repository"], ctx["policy"]):
         return None
     view = gh.release_pr(journal["pr"])
     if (view["merged"] or view["number"] != journal["pr"] or view["base_repo"] != policy.repository
             or view["head_repo"] != policy.repository or view["base_ref"] != policy.base_branch
-            or view["head_ref"] != "factory/" + ctx["item"]):
+            or view["head_ref"] != "factory/" + ctx["item"] or view["head_sha"] != ctx["head"]):
         return None
-    if view["state"] == "closed":
+    return view["state"]
+
+
+def reconciled_rejection(gh, policy, journal):
+    """A closed unmerged PR or a definite synchronous rejection can be abandoned. A timeout alone cannot."""
+    intent = journal.get("intent")
+    if not intent:
+        return None
+    status = _unmerged_pr_state(gh, policy, journal)
+    if status == "closed":
         return {**journal, "intent": None, "review": None, "rejected": None, "pr": None, "pr_intent": False}
-    if view["state"] == "open" and journal.get("rejected") == intent:
+    if status == "open" and journal.get("rejected") == intent:
         return {**journal, "intent": None, "review": None, "rejected": None}
     return None
 
@@ -474,6 +482,13 @@ def audit_progress(runner, item):
         # _revoke_check writes revoking=None only after GitHub confirms the withdrawal.
         if ("revoking" in journal and journal["revoking"] is None and not journal.get("check")
                 and not journal.get("intent") and not journal.get("merged") and not item.done("merge")):
+            if journal.get("pr"):
+                status = _unmerged_pr_state(runner.github, runner._bend_transport_policy, journal)
+                if status == "closed":
+                    journal.update(pr=None, pr_intent=False)
+                    runner._bend_lease.save_delivery(journal)
+                elif status != "open":
+                    raise ValueError("cannot restart CI after withdrawal; reconcile the pull request")
             stage = "ci" if journal.get("pr") else "pr"
             if item.done(stage):
                 runner._restart(item, stage)
