@@ -5,7 +5,6 @@ import hashlib
 import json
 import re
 
-from ..config import CHECK_RULES, RULE_MODES
 from .bend_evidence import BendEvidence, BendOutcome
 from .bend_manifest import BendManifest, _parts
 
@@ -30,23 +29,17 @@ def _unique_ids(values):
 
 
 def _checked_gate(gate, pin):
-    from ..lifecycle.bend_state import _GATE_FIELDS
+    from ..lifecycle.bend_state import _validate_gate_schema
 
-    if (type(gate) is not dict or set(gate) != _GATE_FIELDS or type(gate["version"]) is not int
-            or gate["version"] != 1 or not isinstance(gate["boundary"], list)):
+    if (type(gate) is not dict or type(gate.get("version")) is not int
+            or not isinstance(gate.get("boundary"), list)):
         raise ValueError("unverified: incomplete or unknown Bend application gate")
     data = _wire(gate)
     if hashlib.sha256(data).hexdigest() != pin:
         raise ValueError("unverified: application gate SHA256 mismatch")
     gate = json.loads(data)  # Keep the presentation independent of mutable caller inputs.
-    if (not all(_matches("[0-9a-f]{64}", v) for k, v in gate.items() if k.endswith("_sha256"))
-            or not _matches("sha256:[0-9a-f]{64}", gate["python_image"])
-            or not all(_matches("[0-9a-f]{40}", gate[k]) for k in ("base", "revision"))
-            or gate["base"] == gate["revision"] or not isinstance(gate["epoch"], str) or not gate["epoch"].strip()
-            or not _matches("[1-9][0-9]* passed", gate["suite"])):
-        raise ValueError("unverified: missing or invalid application identity or passing suite")
-    witness = gate["fail_to_pass"]
-    parts = witness.split("::") if isinstance(witness, str) else []
+    _validate_gate_schema(gate)
+    parts = gate["fail_to_pass"].split("::")
     if (len(parts) not in (2, 3) or not parts[-1].startswith("test")
             or not all(name.isidentifier() for name in parts[1:])):
         raise ValueError("unverified: missing fail-to-pass test ID")
@@ -54,14 +47,6 @@ def _checked_gate(gate, pin):
         _parts(parts[0])
     except ValueError:
         raise ValueError("unverified: invalid fail-to-pass test path") from None
-    rules = gate["rules"]
-    if not isinstance(rules, dict) or set(rules) != set(CHECK_RULES):
-        raise ValueError("unverified: incomplete application rule results")
-    for rule in rules.values():
-        if (not isinstance(rule, dict) or set(rule) != {"mode", "findings"} or rule["mode"] not in RULE_MODES
-                or not isinstance(rule["findings"], list) or not all(isinstance(s, str) for s in rule["findings"])
-                or (rule["mode"] == "block" and rule["findings"])):
-            raise ValueError("unverified: unknown or blocking application rule result")
     return gate
 
 
@@ -147,14 +132,37 @@ def _literal(text):
     return "\n".join("    " + line for line in text.splitlines())
 
 
+def profiled_witness(gate):
+    """Describe the backend's comparison without changing the pinned gate or receipt JSON."""
+    if gate["version"] == 1:
+        return None
+    from ..adapters import backend_for_id
+
+    backend = backend_for_id(gate["application_backend"])
+    return f"`{gate['fail_to_pass']}` (base package `{gate['base']}`). {backend.witness_scope}"
+
+
 def render_receipt(receipt: dict) -> str:
     """Render make_receipt output, including after a JSON round trip. Never authorize from this text."""
+    return _render_receipt(receipt, original_wording=False)
+
+
+def matches_original_v2_markdown(receipt, data):
+    """Exact-byte compatibility for immutable publications only. Never publish this obsolete wording."""
+    return receipt["gate"]["version"] == 2 and _render_receipt(receipt, original_wording=True).encode() == data
+
+
+def _render_receipt(receipt, *, original_wording):
     if not isinstance(receipt, dict) or receipt.get("schema") != SCHEMA or set(receipt) != _RECEIPT_FIELDS:
         raise ValueError("unverified: unknown Bend receipt schema")
     gate = _checked_gate(receipt["gate"], receipt["gate_sha256"])
     evidence = _kernel(_wire(receipt["kernel"]), gate["kernel_sha256"])
     _check_scope(receipt, gate, evidence)
 
+    from ..adapters import backend_for_id
+    backend = backend_for_id(gate["application_backend"]) if gate["version"] == 2 else None
+    boundary_label = f"Passed {backend.display_name} or adapter boundary IDs" if backend else "Passed pytest boundary IDs"
+    python_runtime = "Python adapter runtime image" if backend else "Python runtime image"
     lines = [
         f"## Receipt: Bend verification for {receipt['item']}", "",
         f"Kernel outcome: `{evidence.outcome.value}` for `{receipt['subject']}` using `{receipt['proof']}`.", "",
@@ -166,7 +174,7 @@ def render_receipt(receipt: dict) -> str:
         "### Requirement coverage", "",
         "Each requirement takes its weakest evidence. A requirement with any boundary test is "
         "`runtime-tested`, even if the kernel accepted all of its mapped laws.", "",
-        "| Requirement | Status | Kernel-accepted Bend laws | Passed pytest boundary IDs |",
+        f"| Requirement | Status | Kernel-accepted Bend laws | {boundary_label} |",
         "| --- | --- | --- | --- |",
     ]
     for rid, row in sorted(receipt["requirements"].items()):
@@ -180,11 +188,29 @@ def render_receipt(receipt: dict) -> str:
         f"- Application gate SHA256: `{receipt['gate_sha256']}`; kernel record SHA256: `{gate['kernel_sha256']}`.",
         f"- Protected kernel diagnostics SHA256: `{evidence.diagnostics_sha256}`.",
         "", "### Compiled artifact and runtime tests", "",
+    ]
+    if backend:
+        lines += [
+            f"{backend.display_name} application backend: `{gate['application_backend']}`.",
+            f"Operator profile SHA256: `{gate['application_profile_sha256']}`.",
+            "These are historical observations for the tested revision. Replay does not check the current "
+            "operator profile or service images.", "",
+        ]
+        lines.extend(f"- {service} service image: `{ref}`." for service, ref in sorted(gate["service_images"].items()))
+    if backend and not original_wording:
+        witness = profiled_witness(gate)
+        suite = f"{backend.display_name} and adapter suite"
+        limit = "These are runtime test results."
+    else:
+        witness = f"`{gate['fail_to_pass']}` failed at base `{gate['base']}` and passed at the tested revision."
+        suite = "Repository suite"
+        limit = "The tests exercise the compiled artifact."
+    lines += [
         f"- Checker/compiler image: `sha256:{gate['toolchain_sha256']}`; IO entry: `{gate['entry']}`.",
-        f"- Linux x86-64 ELF SHA256: `{gate['binary_sha256']}`; Python runtime image: `{gate['python_image']}`.",
-        f"- Frozen boundary tests passed: {len(gate['boundary'])}. Repository suite: {gate['suite']}.",
-        f"- Fail-to-pass: `{gate['fail_to_pass']}` failed at base `{gate['base']}` and passed at the tested revision.",
-        "", "The tests exercise the compiled artifact. This is not proof of Python, IO, compiler correctness or "
+        f"- Linux x86-64 ELF SHA256: `{gate['binary_sha256']}`; {python_runtime}: `{gate['python_image']}`.",
+        f"- Frozen boundary tests passed: {len(gate['boundary'])}. {suite}: {gate['suite']}.",
+        f"- Fail-to-pass: {witness}",
+        "", f"{limit} This is not proof of Python, IO, compiler correctness or "
         "deployment behavior. Rendering this receipt does not rerun the checker or authorize a release.",
     ]
     return "\n".join(lines) + "\n"

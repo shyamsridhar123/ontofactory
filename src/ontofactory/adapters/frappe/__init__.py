@@ -55,6 +55,11 @@ def declared_pii(fieldtype: str, options: str) -> str:
 
 
 class Frappe(Adapter):
+    def qualification_backend(self):
+        from . import qualification
+
+        return qualification
+
     name = "frappe"
     VERSION = 1
     owns = {"doctype_sources": [], "modules": []}  # dirs with */doctype/<name>/<name>.json; Frappe modules to keep

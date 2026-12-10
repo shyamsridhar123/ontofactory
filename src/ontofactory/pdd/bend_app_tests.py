@@ -108,7 +108,11 @@ def _mount(path, target):
     return record.getvalue().removesuffix("\r\n")
 
 
-def _run_pytest(repo, work, binary, image, goals, deadline):
+def _run_pytest(repo, work, binary, image, goals, deadline, *, executable_path="/policy", pin_env="DISCOUNT_POLICY_SHA256"):
+    if executable_path != "/policy" or pin_env != "DISCOUNT_POLICY_SHA256":
+        match = re.fullmatch(r"/opt/([a-z][a-z0-9_]{0,127})/discount", executable_path)
+        if not match or pin_env != match[1].upper() + "_BEND_SHA256" or binary is None:
+            raise ValueError("unsupported adapter protocol")
     private = work.parent
     dirs = (Path(s).resolve() for s in os.get_exec_path() if Path(s).is_absolute())
     folders = [p for p in dirs if cell._outside_inputs(p, repo) and not p.is_relative_to(private)]
@@ -118,6 +122,10 @@ def _run_pytest(repo, work, binary, image, goals, deadline):
     env = cell.host_env()
     env.update((k, os.environ[k]) for k in cell._CLIENT_SETTINGS if k in os.environ)
     env["PATH"] = os.pathsep.join(map(str, folders))
+    if executable_path != "/policy":
+        env.update(DOCKER_CONFIG=str(private), DOCKER_HOST="npipe:////./pipe/docker_engine" if os.name == "nt" else "unix:///var/run/docker.sock")
+        for key in ("DOCKER_CONTEXT", "DOCKER_TLS", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH"):
+            env.pop(key, None)
     until = min(deadline, time.monotonic() + 180)
     if time.monotonic() >= until:
         raise RuntimeError("application test timeout")
@@ -134,7 +142,7 @@ def _run_pytest(repo, work, binary, image, goals, deadline):
     mounts = ["--mount", _mount(work, "/app"), "--mount", _mount(request, "/goals.json")]
     digest = "0" * 64  # Absent base: valid bridge arguments, genuinely no executable at /policy.
     if binary is not None:
-        mounts += ["--mount", _mount(binary, "/policy")]
+        mounts += ["--mount", _mount(binary, executable_path)]
         digest = hashlib.sha256(binary.read_bytes()).hexdigest()
     proxies = [v for k in cell._PROXIES for key in (k, k.lower()) for v in ("--env", key + "=")]
     cmd = [str(docker), "run", "--rm", "--label", label, "--cidfile", str(cidfile),
@@ -145,7 +153,8 @@ def _run_pytest(repo, work, binary, image, goals, deadline):
            "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777", *proxies, *mounts,
            "--entrypoint=/usr/bin/env", image, "-i", "PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp",
            "HYPOTHESIS_STORAGE_DIRECTORY=/tmp/hypothesis", "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1",
-           "DISCOUNT_POLICY_BIN=/policy", "DISCOUNT_POLICY_SHA256=" + digest, "python", "-I", "-B", "-c", _DRIVER]
+           "DISCOUNT_POLICY_BIN=" + executable_path, "DISCOUNT_POLICY_SHA256=" + digest,
+           *([pin_env + "=" + digest] if pin_env != "DISCOUNT_POLICY_SHA256" else []), "python", "-I", "-B", "-c", _DRIVER]
     try:
         result = cell._capture(cmd, private, env, until, 1024 * 1024)
         if result.error or not cell._owned_id(cidfile) or result.returncode not in (0, 1, 2):

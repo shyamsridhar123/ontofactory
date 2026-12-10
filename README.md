@@ -140,6 +140,7 @@ Command | What it does
 `run` | Starts or resumes an item, and stops when a stage waits or fails
 `shift` | Runs one scheduled pass of the factory
 `prove` | Checks an item's spec against the code
+`qualify-frappe` | Runs [isolated Frappe application checks](docs/bend-frappe.md) against a pinned Bend build; does not enroll or release the application
 `bend-approval` | Shows an enrolled item's law/spec digests; only an explicit operator approval of both records an approval epoch
 `receipt` | Proves a Python item and writes its receipt; for Bend, renders the current protected result without rerunning the verifier
 `check` | Runs the seven check rules on the change between two commits

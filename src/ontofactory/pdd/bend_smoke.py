@@ -1,4 +1,4 @@
-"""Fixed discount smoke protocol. Only two release files cross into the local Linux cell."""
+"""Fixed discount release smoke."""
 from __future__ import annotations
 
 import os
