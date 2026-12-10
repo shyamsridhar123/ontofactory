@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+	<testsuite name="sample_app.test_prices.RetailPrices-20261209175653" tests="1" file="sample_app/test_prices.py" time="0.002" timestamp="2026-12-09T17:56:53" failures="0" errors="0" skipped="0">
+		<testcase classname="sample_app.test_prices.RetailPrices" name="test_total" time="0.002" timestamp="2026-12-09T17:56:53" file="sample_app/test_prices.py" line="9">
+			<!--Retail prices include sales tax.-->
+		</testcase>
+	</testsuite>
+</testsuites>
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+	<testsuite name="sample_app.test_prices.WholesalePrices-20261209175653" tests="1" file="sample_app/test_prices.py" time="0.001" timestamp="2026-12-09T17:56:53" failures="0" errors="0" skipped="0">
+		<testcase classname="sample_app.test_prices.WholesalePrices" name="test_total" time="0.001" timestamp="2026-12-09T17:56:53" file="sample_app/test_prices.py" line="14">
+			<!--Wholesale prices exclude sales tax.-->
+		</testcase>
+	</testsuite>
+</testsuites>

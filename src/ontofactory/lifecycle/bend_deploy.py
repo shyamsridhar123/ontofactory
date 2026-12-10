@@ -36,6 +36,13 @@ _PINS = ("repository", "item", "merge_sha", "receipt_head", "gate_sha256", "ci_s
 _MAX_BRIDGE = 4 * 1024**2
 
 
+def require_reference_gate(gate):
+    """The discount-v1 catalog cannot activate, recover or re-smoke a framework site/package."""
+    if (type(gate.get("version")) is not int or gate["version"] != 1
+            or "application_profile_sha256" in gate or "application_backend" in gate):
+        raise ValueError("Profile-based qualification is CI only: no package release, site activation or rollback protocol")
+
+
 def _sha(data):
     return hashlib.sha256(data).hexdigest()
 

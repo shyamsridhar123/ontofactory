@@ -281,7 +281,8 @@ class GitHub:
         return json.loads(self._gh("api", "--hostname", "github.com", f"repos/{_release_repo(self.repo)}/{endpoint}",
                                    *args))
 
-    def _bend_api(self, endpoint: str, *args: str, paginate: bool = False, merge: bool = False):
+    def _bend_api(self, endpoint: str, *args: str, paginate: bool = False, merge: bool = False,
+                  missing_ok: bool = False):
         """Only gh's --include status line is HTTP metadata. Never expose stderr, headers or response text."""
         op = "merge" if merge else "lookup"
         path = f"repos/{_release_repo(self.repo)}/{endpoint}"
@@ -301,6 +302,8 @@ class GitHub:
             headers = _HEADERS.match(text, line.end())
             if not headers:
                 raise GhError(f"GitHub Bend {op} protocol failure (HTTP {status}): invalid response headers")
+            if missing_ok and status == 404:
+                return None
             if merge and status in (405, 409, 422):
                 raise GhMergeRejected(f"GitHub Bend merge rejected (HTTP {status})")
             if status != 200:
@@ -379,14 +382,36 @@ class GitHub:
             raise GhError("release PR changed during recovery")
         return found["number"]
 
-    def branch_head(self, branch: str) -> str:
-        data = _obj(self._release_api(f"branches/{quote(_release_branch(branch), safe='')}"))
+    def branch_head(self, branch: str, *, missing_ok=False) -> str | None:
+        endpoint = f"branches/{quote(_release_branch(branch), safe='')}"
+        data = self._bend_api(endpoint, missing_ok=True) if missing_ok else self._release_api(endpoint)
+        if missing_ok and data is None:
+            return None
+        data = _obj(data)
         commit = _obj(data.get("commit"))
         sha = _oid(commit.get("sha"))
         if data.get("name") != branch or not _same_name(
                 commit.get("url"), f"https://api.github.com/repos/{self.repo}/commits/{sha}"):
             raise GhError("branch lookup did not return the selected repository and branch")
         return sha
+
+    def branch_contains(self, branch: str, sha: str) -> bool:
+        """Only an already-published ancestor of this repository's branch can anchor a qualification log."""
+        sha = _oid(sha)
+        tip = self.branch_head(branch, missing_ok=True)
+        if tip is None or tip == sha:
+            return tip == sha
+        endpoint = f"compare/{sha}...{tip}"
+        comparison = self._bend_api(endpoint + "?per_page=1", missing_ok=True)
+        if comparison is None:
+            return False
+        base = _obj(_obj(comparison).get("merge_base_commit"))
+        common = _oid(base.get("sha"))
+        root = f"https://api.github.com/repos/{self.repo}/"
+        if (not _same_name(comparison.get("url"), root + endpoint)
+                or not _same_name(base.get("url"), root + f"commits/{common}")):
+            raise _protocol("log comparison did not return the selected repository and heads")
+        return common == sha
 
     def release_review(self, ref: str | int, head: str, *, reviewers: Collection[int], merged_review: int | None = None) -> dict | None:
         """Reduce chronological REST review pages to each account's last decisive review, not its last comment."""
@@ -552,9 +577,10 @@ class GitHub:
                 return None, checks
             sleep(poll_s)
 
-    def status(self, sha: str, context: str, description: str, state: str = "success") -> None:
+    def status(self, sha: str, context: str, description: str, state: str = "success", *, github_com=False) -> None:
         """Post a commit status on sha. GitHub keeps every status and has no endpoint to delete one."""
-        self._gh("api", "--method", "POST", f"repos/{self.repo}/statuses/{sha}", "-f", f"state={state}",
+        self._gh("api", *(("--hostname", "github.com") if github_com else ()), "--method", "POST",
+                 f"repos/{self.repo}/statuses/{sha}", "-f", f"state={state}",
                  "-f", f"context={context}", "-f", f"description={description}")
 
     def check_run(self, sha: str, conclusion: str, title: str, summary: str, name: str = CHECK_RUN) -> None:
