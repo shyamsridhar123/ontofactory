@@ -198,6 +198,69 @@ def resume_runner(d, monkeypatch, *, through="ci"):
     return runner, item, issue
 
 
+@pytest.mark.parametrize("failure_point", ["_checkout", "_anchor"])
+def test_withdrawal_survives_local_failure_and_resumes_at_ci(delivery, monkeypatch, failure_point):
+    d, registry, events = delivery
+    issued_ci(d)
+    runner, item, _ = resume_runner(d, monkeypatch)
+    original_registry = registry.read_bytes()
+    registry.write_text(json.dumps({str(d.repo.resolve()): ["SALE", "LIMIT"]}))
+    withdrawal = ("finish", (d.head, 421, 57, None))
+
+    def resume():
+        return runner._run_item(item.id, None, None, "ci", None, 0)
+
+    def local_failure(*_):
+        raise ValueError("local preflight unavailable")
+
+    def offline(*args):
+        assert ("finish", args) == withdrawal
+        raise ConnectionError("provider offline")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(runner, failure_point, local_failure)
+        with monkeypatch.context() as disconnected:
+            disconnected.setattr(d.gh, "finish_bend_check", offline)
+            with pytest.raises(ConnectionError, match="provider offline"):
+                resume()
+        assert d.lease.delivery_checkpoint()["revoking"]["run"] == 421
+        registry.write_bytes(original_registry)
+        with pytest.raises(ValueError, match="local preflight unavailable"):
+            resume()
+        assert events == [withdrawal] and not d.lease.delivery_checkpoint()["revoking"]
+
+    # The protected withdrawal was confirmed before the local failure. A later ordinary
+    # resume of this unchanged candidate must enter CI, not accept or get stuck on history.
+    def start_ci(_runner, work, name):
+        assert work.done("pr") and work.stage("ci").status == "running"
+        events.append((name, work.id))
+        return "waiting", "fresh CI started"
+
+    monkeypatch.setattr(bend_release, "run_stage", start_ci)
+    monkeypatch.setattr(runner, "_anchor", lambda: None)
+    assert resume().stage("ci").status == "waiting"
+    assert events == [withdrawal, ("ci", item.id)]
+
+
+def test_restored_enrollment_restarts_publication_if_pr_closed_unmerged(delivery, monkeypatch):
+    d, registry, events = delivery
+    issued_ci(d)
+    review = d.current_review()
+    d.save(intent=dict(check=d.journal["check"], ci=d.journal["ci"], review=review["id"]))
+    runner, item, _ = resume_runner(d, monkeypatch, through="approve")
+    old_pr = d.gh.release_pr(42)
+    monkeypatch.setattr(d.gh, "release_pr", lambda n: {**old_pr, "state": "closed"})
+    original_registry = registry.read_bytes()
+    registry.write_text(json.dumps({str(d.repo.resolve()): ["SALE", "LIMIT"]}))
+    with pytest.raises(ValueError, match="exactly one enrolled Bend item"):
+        runner._run_item(item.id, None, None, "verify", None, 0)
+    registry.write_bytes(original_registry)
+    resumed = runner._run_item(item.id, None, None, "verify", None, 0)
+    assert resumed.done("verify") and not resumed.stage("pr") and not resumed.stage("ci")
+    assert not d.lease.delivery_checkpoint()["pr"]
+    assert events == [("finish", (d.head, 421, 57, None))]
+
+
 @pytest.mark.parametrize("outage", [False, True], ids=["online", "provider-outage"])
 def test_edited_issue_resume_withdraws_original_check_before_delivery(delivery, monkeypatch, outage):
     d, registry, events = delivery
@@ -260,8 +323,11 @@ def test_resume_reconciles_check_after_verify_rewind_and_retries_provider(delive
     monkeypatch.setattr(d.gh, "finish_bend_check", offline)
     with pytest.raises(ConnectionError, match="provider offline"):
         runner._run_item(item.id, None, None, "implement", None, 0)
-    rewound = load(runner.record_path).item(item.id)
-    assert rewound.done("implement") and not any(rewound.done(s) for s in ("verify", "pr", "ci"))
+    history = load(runner.record_path).item(item.id)
+    if change == "enrollment":
+        assert history.done("ci")  # Withdrawal precedes all candidate work, including a local rewind.
+    else:
+        assert history.done("implement") and not any(history.done(s) for s in ("verify", "pr", "ci"))
     pending = d.lease.delivery_checkpoint()
     assert not pending["check"] and pending["revoking"] == ticket
 

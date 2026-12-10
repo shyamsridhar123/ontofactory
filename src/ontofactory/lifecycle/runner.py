@@ -292,22 +292,28 @@ class Runner:
     # ------------------------------------------------------------ public
     @staticmethod
     def _run_requires_bend(repo, config, item_id, get_runner):
-        """Route under the checkout lease. Losing enrollment can withdraw a check, never authorize a stage."""
+        """Route under the checkout lease. Losing enrollment allows cleanup, never a delivery stage."""
         from ..pdd.bend_manifest import requires_bend
         from .bend_state import item_lease
 
         refusal = None
         try:
-            if requires_bend(repo, config.pdd, item_id):
-                return True
+            enrolled = requires_bend(repo, config.pdd, item_id)
         except (ValueError, OSError) as exc:
+            enrolled = False
             refusal = exc
         with item_lease(repo, item_id, existing_only=True) as lease:
             journal = lease.delivery_checkpoint() if lease else {}
-            if journal and (journal.get("revoking") or not journal.get("smoked")):
-                # The ledger key folds case. A different spelling must not withdraw the real item's check.
-                if (journal.get("context", {}).get("item") == item_id
-                        and (journal.get("revoking") or journal.get("attempt"))):
+            unfinished = journal and (journal.get("revoking") or not journal.get("smoked"))
+            # The ledger key folds case. A newly enrolled spelling does not inherit the original journal.
+            if unfinished and journal.get("context", {}).get("item") != item_id:
+                raise refusal or ValueError(f"{item_id}: mismatched enrollment for unfinished protected delivery")
+            if unfinished and not enrolled:
+                if journal.get("activation"):
+                    # The check and review are merge evidence. Only the local activation can be undone.
+                    from .bend_release import abort_pending
+                    abort_pending(lease)
+                elif journal.get("revoking") or journal.get("attempt"):
                     from .bend_release import revoke_ticket
                     runner = get_runner()
                     revoke_ticket(runner, runner._bound_release_policy(), lease, journal)
@@ -315,7 +321,7 @@ class Runner:
                     refusal = ValueError(f"{item_id}: Bend verification is required; unfinished protected delivery")
         if refusal is not None:
             raise refusal
-        return False
+        return enrolled
 
     def _bound_release_policy(self):
         from ..config import bend_release_policy
@@ -373,7 +379,7 @@ class Runner:
                     self._bend_transport_policy = None
 
     def _run_item(self, item_id, issue, restart_from, stop_after, approver_kind, active_minutes):
-        self._ready()
+        self._ready(item_id)
         self._stop = self._stopped = None  # a rerun after a systemic stop is the protocol's to decide
         self._paused = False
         self._git_seen = self._git_state()
@@ -1474,10 +1480,16 @@ class Runner:
         self._gh_logged = len(calls)
 
     # ------------------------------------------------------------ the factory log
-    def _ready(self) -> None:
+    def _ready(self, item_id=None) -> None:
         """Before anything happens: refuse an ontofactory tree with uncommitted changes or a moved HEAD, and
         post the statuses an earlier run could not, so no stage starts while a line lacks one."""
         self._factory_commit()
+        if item_id is not None and self._bend_lease is not None:
+            from .bend_release import check_delivery_enrollment
+            journal = self._bend_lease.delivery_checkpoint()
+            if journal.get("revoking") or (journal.get("attempt") and not journal.get("merged")):
+                # Neither a failed log anchor nor a failed candidate checkout can strand this ticket.
+                check_delivery_enrollment(self, item_id, journal)
         self._anchor()
 
     def _factory_commit(self) -> str:

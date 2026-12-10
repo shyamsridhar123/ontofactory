@@ -86,6 +86,8 @@ def test_retry_revokes_the_prior_remote_check_even_if_the_base_preflight_fails(h
     from ontofactory.config import from_dict
     from ontofactory.lifecycle import bend_release, bend_state
     repo, base, head, _ = history
+    (repo / ".ontofactory").mkdir()
+    (repo / ".ontofactory/config.toml").write_text('[pdd]\nbend_items = ["SALE"]\n')
     with bend_state.item_lease(repo, "SALE", state_dir=repo.parent / "operator") as lease:
         d = bend_release.Delivery.__new__(bend_release.Delivery)
         d.lease, d.head, d.pin, d.gate = lease, head, "1"*64, {"binary_sha256": "2"*64}

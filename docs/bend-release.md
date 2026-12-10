@@ -42,11 +42,13 @@ Delivery is limited to one enrolled item per checkout. Additional operator or ca
 
 `ontofactory metrics --repo TARGET` shows the item's release evidence under `bend_delivery`. The protected operator ledger and deployment journal are authoritative, not the metrics file. Retain them and the checked Git commits. Each CI attempt starts its own pending App check. Only the current, successfully completed run can authorize merge; a rejection is reported as a failing check. The original review ID is checked again after merge before the artifact is activated.
 
-If enrollment changes before a merge is requested, resume withdraws the old App check even if the issue was also edited. If GitHub is unreachable, the ledger retains the original check ID for retry. Restoring enrollment does not cancel that withdrawal or make the edited issue current. A CI retry also withdraws the previous check before starting a new one.
+If enrollment changes before a merge is requested, resume withdraws the old App check before checking out the candidate or reading the issue. If GitHub is unreachable, the ledger retains the original check ID for retry. Restoring enrollment does not cancel that withdrawal or make an edited issue current. Once withdrawal is confirmed and the candidate is eligible again, ordinary resume returns to CI, or to PR publication if the original PR was closed unmerged. A CI retry also withdraws the previous check before starting a new one.
 
 If GitHub might have accepted a merge, neither a manual restart nor an automatic verification rewind discards the reserved CI result or review. If the PR merged, resume with the original verified candidate and policy so the factory can confirm the review and exact squash tree without sending a second merge request. If the request is still unresolved, wait or close the PR unmerged. A definite rejection also permits a rewind once the host confirms the PR is unmerged.
 
 The factory can also reconcile a lost PR creation response. A lost activation acknowledgment does not authorize a second bundle. Never reset a pending release by editing JSON or SQLite.
+
+If enrollment disappears after activation but before smoke, resume rolls back only this item's still-pending activation. It preserves the merge record and does not undo a confirmed or superseding release.
 
 Removing the local policy does not retract evidence that already exists on GitHub. When withdrawing a sandbox authorization, close its open delivery PRs or revoke their App checks before removing the credentials needed to do so.
 

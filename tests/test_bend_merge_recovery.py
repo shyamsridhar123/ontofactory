@@ -9,13 +9,18 @@ from test_bend_delivery_enrollment import checked, delivery, issued_ci, paths, r
 from test_pdd_bend import git
 
 
-@pytest.mark.parametrize("change_at", ["final-pr-read", "intent-write"])
+@pytest.mark.parametrize("change_at", ["final-pr-read", "intent-write", "remove-toml-after-intent"])
 def test_changed_enrollment_does_not_dispatch_or_leave_an_unsent_merge(delivery, monkeypatch, change_at):
     d, registry, events = delivery
+    if change_at == "remove-toml-after-intent":
+        registry.write_text("{}")  # SALE is enrolled only by the checkout, also present in the runner's cache.
     issued_ci(d)
 
     def change():
-        registry.write_text(json.dumps({str(d.repo.resolve()): ["SALE", "LIMIT"]}))
+        if change_at == "remove-toml-after-intent":
+            (d.repo / ".ontofactory/config.toml").write_text("[pdd]\nbend_items = []\n")
+        else:
+            registry.write_text(json.dumps({str(d.repo.resolve()): ["SALE", "LIMIT"]}))
 
     if change_at == "final-pr-read":
         original = d.gh.release_pr

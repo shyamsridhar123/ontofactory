@@ -63,9 +63,11 @@ def require_binding(runner, policy):
 
 def require_single_enrollment(repo, config, item, candidate=None):
     # shortcut: delivery stays single-item until CI and release attest every enrolled obligation.
-    items = enrolled_items(repo, config.pdd) | set(load_config(repo).pdd.bend_items)
+    items = enrolled_items(repo, load_config(repo).pdd)
+    # Cached or remote declarations may add a reason to refuse, not grant current enrollment.
+    items.update(set(config.pdd.bend_items) - {item})
     if candidate is not None:
-        items.update(load_config(candidate).pdd.bend_items)
+        items.update(set(load_config(candidate).pdd.bend_items) - {item})
     if items != {item}:
         raise ValueError(f"delivery requires exactly one enrolled Bend item ({item}); "
                          f"found {', '.join(sorted(items)) or 'none'}; aggregate verification is not supported")
@@ -440,22 +442,28 @@ def revoke_ticket(runner, policy, lease, journal):
     _revoke_check(runner.github, policy, journal, save)
 
 
+def check_delivery_enrollment(runner, item_id, journal):
+    lease, policy = runner._bend_lease, runner._bend_transport_policy
+    if journal.get("revoking"):
+        revoke_ticket(runner, policy, lease, journal)
+    try:
+        require_single_enrollment(runner.repo, runner.config, item_id)
+    except (ValueError, OSError):
+        if journal.get("attempt") and not journal.get("merged"):
+            revoke_ticket(runner, policy, lease, journal)
+        raise
+
+
 def audit_progress(runner, item):
     """Reconcile the candidate and outstanding App check before issue freshness can stop resume."""
     was_verified = item.done("verify")
     stale = gates.refresh_stage(runner, item, reset=True)
     journal = runner._bend_lease.delivery_checkpoint()
     completed = any(item.done(s) for s in ("pr", "ci", "approve", "merge", "deploy", "smoke"))
-    ticket = journal.get("revoking") or journal.get("attempt")
-    if completed or ticket:
-        try:
-            require_single_enrollment(runner.repo, runner.config, item.id)
-        except (ValueError, OSError):
-            if ticket:
-                revoke_ticket(runner, runner._bend_transport_policy, runner._bend_lease, journal)
-            raise
-        if journal.get("revoking") or (ticket and not journal.get("merged") and not item.done("verify")):
-            revoke_ticket(runner, runner._bend_transport_policy, runner._bend_lease, journal)
+    if completed or journal.get("attempt") or journal.get("revoking"):
+        check_delivery_enrollment(runner, item.id, journal)  # refresh may have checked out another branch
+    if journal.get("attempt") and not journal.get("merged") and not item.done("verify"):
+        revoke_ticket(runner, runner._bend_transport_policy, runner._bend_lease, journal)
     if was_verified and stale != "decide":
         assert_current_issue(runner, item)
     if completed:
@@ -463,6 +471,16 @@ def audit_progress(runner, item):
         if (context.get("head") != item.metrics.get("bend_receipt_commit")
                 or context.get("gate") != item.metrics.get("bend_gate_sha256")):
             raise ValueError("delivery history belongs to a different candidate")
+        # _revoke_check writes revoking=None only after GitHub confirms the withdrawal.
+        if ("revoking" in journal and journal["revoking"] is None and not journal.get("check")
+                and not journal.get("intent") and not journal.get("merged") and not item.done("merge")):
+            stage = "ci" if journal.get("pr") else "pr"
+            if item.done(stage):
+                runner._restart(item, stage)
+                item.metrics.pop("bend_delivery", None)
+                if stage == "pr":
+                    item.pr_url = None
+                runner._save(item)
     for stage, key in (("pr", "pr"), ("ci", "check"), ("merge", "merged"), ("deploy", "release"), ("smoke", "smoked")):
         if item.done(stage) and (not journal.get(key) or item.stage(stage).status != "passed"):
             raise ValueError(f"{stage} has no matching protected Bend release checkpoint")
