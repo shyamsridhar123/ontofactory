@@ -601,7 +601,8 @@ def audit_progress(runner, item):
     if _withdrawn(journal) and not journal.get("intent") and not journal.get("merged") and not item.done("merge"):
         if journal.get("pr"):
             view = _unmerged_pr(runner.github, runner._bend_transport_policy, journal, publication=True)
-            if view and view["state"] == "closed":
+            # Closing the PR during an uncertain push cannot authorize recreating its branch.
+            if view and view["state"] == "closed" and not journal.get("publication_from"):
                 journal.update(pr=None, pr_intent=False, publication_from=None)
                 runner._bend_lease.save_delivery(journal)
             elif not view or view["state"] != "open":

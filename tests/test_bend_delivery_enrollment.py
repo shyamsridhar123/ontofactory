@@ -407,7 +407,7 @@ def test_ordinary_resume_reconciles_both_heads_of_replacement_push(delivery, mon
     pending = d.lease.delivery_checkpoint()
     current = view["head_sha"]
     for wrong in ({"head_sha": "a"*40}, {"number": 43}, {"head_repo": "other/store"},
-                  {"head_ref": "factory/OTHER"}, {"merged": True, "state": "closed"}):
+                  {"head_ref": "factory/OTHER"}, {"state": "closed"}, {"merged": True, "state": "closed"}):
         with monkeypatch.context() as m:
             m.setattr(d.gh, "release_pr", lambda n: {**view, **wrong})
             with pytest.raises(ValueError, match="reconcile"):
