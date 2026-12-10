@@ -1,7 +1,7 @@
 [project]
 name = "ontofactory"
 version = "0.2.0"
-description = "Software factory: AST graph + lifecycle ontology + decision-model routing, with Proof-Driven Development gates"
+description = "Experimental Python software factory: AST graph, lifecycle ontology, decision-model routing and Bend-backed Proof-Driven Development for enrolled components."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }

@@ -10,7 +10,7 @@
 <h3 align="center">Lights out. Keep the receipts.</h3>
 
 <p align="center">
-  A software factory for enterprise apps, built for the night shift. The router picks a lane from the issue text: tests for an ordinary change, an executable spec for finance and policy logic, or a human decision first. In a configured Python sandbox, a scheduled shift can take an eligible <code>factory:go</code> issue through merge, deployment and smoke tests. Bend-enrolled work requires separate human approvals.
+  An experimental Python software factory for enterprise apps, built for the night shift. The router picks a lane from the issue text: tests for an ordinary change, an executable spec for finance and policy logic, or a human decision first. Explicitly enrolled components use Bend source proofs plus application tests. In a configured Python sandbox, a scheduled shift can take an eligible <code>factory:go</code> issue through merge, deployment and smoke tests. Bend-enrolled work requires separate human approvals and release authorization.
 </p>
 
 <p align="center">
@@ -26,13 +26,15 @@
   <a href="docs/configuration.md#adapters"><img src="https://img.shields.io/badge/SQL-2E5DAA" alt="SQL"></a>
   <a href="#routing-reads-the-issue-text"><img src="https://img.shields.io/badge/Microsoft--Decision--1.1-2E5DAA" alt="Microsoft-Decision-1.1"></a>
   <a href="docs/how-it-works.md#the-engine"><img src="https://img.shields.io/badge/Microsoft_Foundry-2E5DAA" alt="Microsoft Foundry"></a>
+  <a href="#proof-driven-development-for-risky-changes"><img src="https://img.shields.io/badge/Bend_PDD-2E5DAA" alt="Bend Proof-Driven Development"></a>
 </p>
 
 <p align="center">
   <b>New:</b>
+  <a href="docs/getting-started.md#try-bend-in-a-dedicated-sandbox">Bend proof pilot</a> &middot;
+  <a href="docs/evaluations/2026-12-08-bend-pdd-local-acceptance.md">Local acceptance results</a> &middot;
   <a href="#lights-out">Scheduled shifts</a> &middot;
-  <a href="docs/DESIGN.md#where-agent-written-code-runs">The agent cell</a> &middot;
-  <a href="docs/architecture.md#guards-for-runs-with-no-person">Guards for runs with no person</a>
+  <a href="docs/DESIGN.md#where-agent-written-code-runs">The agent cell</a>
 </p>
 
 <p align="center">
@@ -59,7 +61,7 @@
 | Release guard | `[smoke] command`, `[deploy] good_command` and `rollback_command` | Brings back the last good release when smoke fails |
 | [STOP](docs/configuration.md#operator-files) and day cap | `~/.ontofactory/STOP`, `[engine] day_cap_usd` | STOP stops a shift, a stage or an agent call before it starts. The day cap refuses agent calls once the UTC day's calls cost that much |
 
-Three gaps are open: the larkspur-erp test and smoke containers can reach services on the host's loopback, agent code in the prove cell can still change the clause verdicts that the cell reports, and a rollback does not undo a migration that the failed release ran. [Architecture](docs/architecture.md#guards-for-runs-with-no-person) explains each guard.
+Three gaps are open on that Python sandbox path: the larkspur-erp test and smoke containers can reach services on the host's loopback, agent code in the Python prove cell can still change the clause verdicts that the cell reports, and a rollback does not undo a migration that the failed release ran. Bend uses a separate, pinned kernel check and protected host evidence; it does not repair those Python-path limitations. [Architecture](docs/architecture.md#guards-for-runs-with-no-person) explains each guard.
 
 ## How it works
 
@@ -80,7 +82,16 @@ Microsoft Decision-1.1 reads each issue's title, body and labels, and no code. I
 
 ### Proof-Driven Development for risky changes
 
-Python is the default for Proof-Driven Development (PDD): the spec comes before the code, and its receipt distinguishes proved, checked, trusted, uncovered and refuted requirements. For an explicitly enrolled item, Bend is mandatory. A person approves the laws; agents write the component and proof; an independent kernel checks those laws against the actual Bend source. Separate tests exercise the Python caller against the compiled CPU executable. See [setting up a Bend pilot](docs/getting-started.md#try-bend-in-a-dedicated-sandbox) and the [discount example](examples/bend_discount/).
+Python is the default for Proof-Driven Development (PDD): the spec comes before the code, and its receipt distinguishes proved, checked, trusted, uncovered and refuted requirements. Bend is a separate path for explicitly enrolled components, not a rewrite of the factory or a proof of arbitrary Python. Enrollment makes Bend mandatory regardless of the router's lane; a missing checker or deleted manifest cannot select a passing Python fallback.
+
+For an enrolled component:
+
+1. A person reviews the laws about the actual Bend function, the decision cards and frozen checks, then approves both digests outside the application checkout.
+2. Isolated agents write the component, Python glue and proof. The pinned BendTT kernel, built from Bend's Lean source, checks the committed proof independently of the authors.
+3. The factory compiles the accepted source to a Linux/amd64 CPU executable. Frozen boundary tests and repository tests exercise the application, including a new or changed test that fails on the previous product and passes on the candidate.
+4. Protected host evidence backs a receipt. A separately authorized release requires a fresh check of the pushed PR head, an eligible human review and a matching merge before deploying the exact CI-retained bundle to a disposable destination.
+
+The receipt distinguishes `bend-proved` laws from `runtime-tested` requirements. Compilation is trusted; the source proof does not prove the adapter, executable or deployment correct. No GPU is required. Start with [the Bend pilot](docs/getting-started.md#try-bend-in-a-dedicated-sandbox), [the discount example](examples/bend_discount/) and [the release contract](docs/bend-release.md).
 
 ### A log you can replay
 
@@ -92,7 +103,7 @@ ontofactory builds two maps of an app: an AST code graph, and an ontology of its
 
 ## Quickstart
 
-You need Python 3.11 or later and [uv](https://docs.astral.sh/uv/).
+You need Python 3.11 or later and [uv](https://docs.astral.sh/uv/). This routing quickstart does not need Bend or Docker. `uv sync` installs the Python factory, not the separately provisioned Bend toolchain.
 
 ```bash
 git clone https://github.com/shyamsridhar123/ontofactory.git
@@ -143,13 +154,17 @@ ontofactory is experimental. In [two local acceptance runs](docs/evaluations/202
 
 | Page | Read it to |
 | --- | --- |
-| [Getting started](docs/getting-started.md) | Install ontofactory, try it with no service, and run it on the Larkspur sandbox |
-| [Architecture in plain words](docs/architecture.md) | See the whole system on one page: a sketch, the stages, the parts, the guards for runs with no person, and where each part runs |
+| [Getting started](docs/getting-started.md) | Install ontofactory, try routing with no service, and choose a Bend pilot or the Larkspur Python sandbox |
+| [Architecture in plain words](docs/architecture.md) | Compare the Python and Bend paths, their approval and evidence boundaries, and where each part runs |
 | [How it works](docs/how-it-works.md) | Follow an issue through the stages, the routing policy, the lanes, verify, the factory log and the engine |
+| [Bend work-item contract](docs/bend-manifest.md) | Define the subject, laws and boundary tests; approve an item; read its protected receipt |
+| [Bend release runbook](docs/bend-release.md) | Authorize a disposable destination and follow CI, human review, merge, smoke and recovery |
+| [Bend acceptance results](docs/evaluations/2026-12-08-bend-pdd-local-acceptance.md) | Read the measured Python comparison, negative controls and limits of local scripted acceptance |
 | [Configuration](docs/configuration.md) | Set up `.ontofactory/config.toml`, the adapters, the rule modes, the environment variables and the operator files, such as STOP |
 | [Commands](docs/commands.md) | Look up each command's options, with an example, including the scheduled `shift` |
 | [Auto Ontology harvest](tools/autoontology/README.md) | Run NVIDIA Auto Ontology on a database, then review what it found |
 | [Design](docs/DESIGN.md) | Change ontofactory itself: package layout, ontology schema, router, PDD engine, agent cell, guards, factory log and replay |
+| [Attribution](ATTRIBUTION.md) | Find the upstream sources, pinned Bend toolchain and third-party notices |
 
 The [docs index](docs/README.md) lists the same pages.
 
@@ -159,8 +174,10 @@ The [docs index](docs/README.md) lists the same pages.
 
 ## License
 
-ontofactory is under the [MIT License](LICENSE). The two vendored Auto Ontology files stay under the Apache License 2.0, as the notice below says.
+ontofactory's own code is under the [MIT License](LICENSE). Vendored Auto Ontology code and the external Bend toolchain retain their upstream licenses. [Attribution](ATTRIBUTION.md) records the sources and notices.
 
 ## Notice
 
 `src/ontofactory/ontology/autoontology/` holds `models.py` and `rules.py` from [NVIDIA Auto Ontology](https://github.com/NVIDIA/auto-ontology) at commit d5217e0, under the Apache License 2.0 in that folder's `LICENSE`. They are unchanged except for one import line in `rules.py`.
+
+The Bend pilot uses [Bend](https://github.com/bendlang/bend) and its BendTT kernel, with Lean and Bun as pinned build tools. These are upstream projects, not ontofactory's own proof system. See [Attribution](ATTRIBUTION.md#bend) for the exact revision, licenses and adapted proof example.
