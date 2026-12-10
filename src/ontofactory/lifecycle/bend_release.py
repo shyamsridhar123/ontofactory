@@ -61,6 +61,16 @@ def require_binding(runner, policy):
         raise ValueError("Bend release requires the operator-selected repository, branch and factory GitHub App")
 
 
+class EnrollmentMismatch(ValueError):
+    """The enrollment inventory was read successfully and disqualifies this delivery."""
+
+
+def require_single_item(items, item):
+    if items != {item}:
+        raise EnrollmentMismatch(f"delivery requires exactly one enrolled Bend item ({item}); "
+                                 f"found {', '.join(sorted(items)) or 'none'}; aggregate verification is not supported")
+
+
 def require_single_enrollment(repo, config, item, candidate=None):
     # shortcut: delivery stays single-item until CI and release attest every enrolled obligation.
     items = enrolled_items(repo, load_config(repo).pdd)
@@ -68,9 +78,7 @@ def require_single_enrollment(repo, config, item, candidate=None):
     items.update(set(config.pdd.bend_items) - {item})
     if candidate is not None:
         items.update(set(load_config(candidate).pdd.bend_items) - {item})
-    if items != {item}:
-        raise ValueError(f"delivery requires exactly one enrolled Bend item ({item}); "
-                         f"found {', '.join(sorted(items)) or 'none'}; aggregate verification is not supported")
+    require_single_item(items, item)
 
 
 def _revoke_check(gh, policy, journal, save):
@@ -228,10 +236,10 @@ class Delivery:
         run = None
         try:
             self.revoke_check()
-            self.journal = {"context": self.context, "pr": number}
-            self.save()
             self.view(merged=False)
             run = self.gh.start_bend_check(self.head, self.p.app_id)
+            # Keep the confirmed withdrawal recoverable until replacement CI actually starts.
+            self.journal = {"context": self.context, "pr": number}
             self.save(attempt={"repository": self.p.repository, "head": self.head, "run": run, "app": self.p.app_id})
             with bend_transport.remote_checkout(self.repo, self.p, self.gh, self.branch, self.head, self.base) as clean:
                 self.enrollment(clean)
@@ -452,11 +460,12 @@ def revoke_ticket(runner, policy, lease, journal):
 
 def check_delivery_enrollment(runner, item_id, journal):
     lease, policy = runner._bend_lease, runner._bend_transport_policy
-    if journal.get("revoking"):
+    if journal.get("revoking") and not journal.get("merged"):
+        runner._factory_commit()
         revoke_ticket(runner, policy, lease, journal)
     try:
         require_single_enrollment(runner.repo, runner.config, item_id)
-    except (ValueError, OSError):
+    except EnrollmentMismatch:
         if journal.get("attempt") and not journal.get("merged"):
             revoke_ticket(runner, policy, lease, journal)
         raise
@@ -465,8 +474,12 @@ def check_delivery_enrollment(runner, item_id, journal):
 def audit_progress(runner, item):
     """Reconcile the candidate and outstanding App check before issue freshness can stop resume."""
     was_verified = item.done("verify")
+    checks_out_candidate = item.done("decide")
     stale = gates.refresh_stage(runner, item, reset=True)
     journal = runner._bend_lease.delivery_checkpoint()
+    if checks_out_candidate and journal.get("attempt") and not journal.get("merged"):
+        # The candidate checkout happened after _ready's trust check and can lead to withdrawal below.
+        runner._factory_commit()
     completed = any(item.done(s) for s in ("pr", "ci", "approve", "merge", "deploy", "smoke"))
     if completed or journal.get("attempt") or journal.get("revoking"):
         check_delivery_enrollment(runner, item.id, journal)  # refresh may have checked out another branch
@@ -479,23 +492,23 @@ def audit_progress(runner, item):
         if (context.get("head") != item.metrics.get("bend_receipt_commit")
                 or context.get("gate") != item.metrics.get("bend_gate_sha256")):
             raise ValueError("delivery history belongs to a different candidate")
-        # _revoke_check writes revoking=None only after GitHub confirms the withdrawal.
-        if ("revoking" in journal and journal["revoking"] is None and not journal.get("check")
-                and not journal.get("intent") and not journal.get("merged") and not item.done("merge")):
-            if journal.get("pr"):
-                status = _unmerged_pr_state(runner.github, runner._bend_transport_policy, journal)
-                if status == "closed":
-                    journal.update(pr=None, pr_intent=False)
-                    runner._bend_lease.save_delivery(journal)
-                elif status != "open":
-                    raise ValueError("cannot restart CI after withdrawal; reconcile the pull request")
-            stage = "ci" if journal.get("pr") else "pr"
-            if item.done(stage):
-                runner._restart(item, stage)
-                item.metrics.pop("bend_delivery", None)
-                if stage == "pr":
-                    item.pr_url = None
-                runner._save(item)
+    # GitHub confirmed withdrawal. The PR may have closed even if verification already rewound.
+    if ("revoking" in journal and journal["revoking"] is None and not journal.get("check")
+            and not journal.get("intent") and not journal.get("merged") and not item.done("merge")):
+        if journal.get("pr"):
+            status = _unmerged_pr_state(runner.github, runner._bend_transport_policy, journal)
+            if status == "closed":
+                journal.update(pr=None, pr_intent=False)
+                runner._bend_lease.save_delivery(journal)
+            elif status != "open":
+                raise ValueError("cannot restart CI after withdrawal; reconcile the pull request")
+        stage = "ci" if journal.get("pr") else "pr"
+        if item.done(stage):
+            runner._restart(item, stage)
+            item.metrics.pop("bend_delivery", None)
+            if stage == "pr":
+                item.pr_url = None
+            runner._save(item)
     for stage, key in (("pr", "pr"), ("ci", "check"), ("merge", "merged"), ("deploy", "release"), ("smoke", "smoked")):
         if item.done(stage) and (not journal.get(key) or item.stage(stage).status != "passed"):
             raise ValueError(f"{stage} has no matching protected Bend release checkpoint")

@@ -271,6 +271,37 @@ def test_restored_enrollment_restarts_publication_if_pr_closed_unmerged(delivery
     assert events == [("finish", (d.head, 421, 57, None))]
 
 
+@pytest.mark.parametrize("during", ["verification-rewind", "ci-preflight"])
+def test_closed_pr_recovers_if_local_stages_are_missing_or_replacement_ci_did_not_start(delivery, monkeypatch, during):
+    d, registry, events = delivery
+    issued_ci(d)
+    runner, item, _ = resume_runner(d, monkeypatch)
+    monkeypatch.setattr(factory_config, "bend_release_policy", lambda repo: d.p)
+    monkeypatch.setattr(runner, "_anchor", lambda: None)
+    view = d.gh.release_pr(42)
+
+    def resume(through):
+        return runner._run_item(item.id, None, None, through, None, 0)
+
+    if during == "verification-rewind":
+        with monkeypatch.context() as drift:
+            drift.setenv("ONTOFACTORY_BEND_PYTHON_IMAGE", "sha256:" + "5" * 64)
+            assert resume("implement").stage("pr") is None
+    else:
+        original = registry.read_bytes()
+        registry.write_text(json.dumps({str(d.repo.resolve()): ["SALE", "LIMIT"]}))
+        with pytest.raises(ValueError, match="exactly one enrolled Bend item"):
+            resume("ci")
+        registry.write_bytes(original)
+        lookups = iter([view, {**view, "state": "closed"}])
+        monkeypatch.setattr(d.gh, "release_pr", lambda n: next(lookups))
+        assert "closed" in resume("ci").stage("ci").evidence
+    monkeypatch.setattr(d.gh, "release_pr", lambda n: {**view, "state": "closed"})
+    assert resume("implement").stage("pr") is None
+    assert d.lease.delivery_checkpoint()["pr"] is None
+    assert events == [("finish", (d.head, 421, 57, None))]
+
+
 @pytest.mark.parametrize("outage", [False, True], ids=["online", "provider-outage"])
 def test_edited_issue_resume_withdraws_original_check_before_delivery(delivery, monkeypatch, outage):
     d, registry, events = delivery
