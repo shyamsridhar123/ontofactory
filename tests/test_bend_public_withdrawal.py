@@ -10,6 +10,7 @@ from ontofactory.lifecycle import bend_deploy, bend_release, bend_state, runner 
 from ontofactory.lifecycle.checkout_lease import checkout_lease
 from test_bend_activation_recovery import destination_paths, retained, write_config
 from test_bend_delivery_enrollment import paths, public_delivery
+from test_bend_report import inputs, wire
 from test_pdd_bend import git
 
 
@@ -104,8 +105,15 @@ def test_only_live_multi_item_inventory_aborts_pending_activation(retained, monk
 
 
 @pytest.mark.parametrize("invalid", ["malformed", "unreadable", "factory-moved"])
-def test_audit_requires_trusted_factory_and_readable_candidate_before_new_withdrawal(public_delivery, invalid, monkeypatch):
+def test_audit_requires_trusted_factory_and_readable_candidate_before_new_withdrawal(public_delivery, inputs, invalid, monkeypatch):
     repo, config, _, _, _, events = public_delivery
+    # This case reaches the profile preflight. Supply the v1 evidence behind the fixture's issued check.
+    _, gate, kernel = inputs
+    with bend_state.item_lease(repo, "SALE") as lease:
+        saved = lease.delivery_checkpoint()
+        assert lease._store("kernel", wire(kernel)) == gate["kernel_sha256"]
+        saved["context"]["gate"] = lease._store("application", wire(gate))
+        lease.save_delivery(saved)
     path = repo / CONFIG_FILE
     git(repo, "add", CONFIG_FILE.as_posix())
     git(repo, "commit", "-qm", "Valid authoring configuration")

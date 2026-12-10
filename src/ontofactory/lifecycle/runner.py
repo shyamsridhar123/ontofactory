@@ -1595,7 +1595,9 @@ class Runner:
         """Post the ontofactory/log/<item> status of every line not yet anchored, oldest first: the
         line's sha256 on the line's commit. ANCHORED_FILE holds the last posted line's sha256. A fix line's
         commit must be present too. Qualification logs wait for publication instead of transferring Git objects."""
-        from .bend_state import status_only_log
+        from .bend_state import log_owners, log_policy
+        from .bend_transport import log_boundary
+        from ..pdd.bend_manifest import enrolled_items
 
         lines = attempts.read(self.log_path)
         mark = self.log_path.with_name(ANCHORED_FILE)
@@ -1604,26 +1606,31 @@ class Runner:
         pending = lines[digests.index(done) + 1 if done in digests else 0:]
         if not pending:
             return
-        # A previous item's line can name the very same object. Classify by object before draining any row.
-        owners, pins = {}, {}
+        named, pins = {}, {}
         for rec, _ in lines:
             for key in ("sha", "commit", "tested_commit"):
                 if rec.get(key):
-                    owners.setdefault(rec[key], set()).add(rec["item"])
+                    named.setdefault(rec["item"], set()).add(rec[key])
             if rec.get("rule") == attempts.BEND_VERIFICATION:
                 pins.setdefault(rec["item"], set()).add(rec.get("gate_sha256"))
 
-        @cache
-        def restricted(owner):
-            return status_only_log(self.repo, owner, self._bend_lease, gate_pins=pins.get(owner, ()))
-
-        guarded = {sha: scope for sha, items in owners.items() if (scope := sorted(i for i in items if restricted(i)))}
+        known = named.keys() | enrolled_items(self.repo, self.config.pdd)
+        if self._bend_lease is not None:
+            known.add(self._bend_lease._item)
+        guarded, owners = set(), set()
+        for owner, indexed in log_owners(self.repo, known, self._bend_lease).items():
+            restricted, archived = log_policy(self.repo, owner, self._bend_lease, pins.get(owner, ()), indexed=indexed)
+            if restricted or indexed:
+                guarded.update(indexed | archived | named.get(owner, set()))
+                owners.add(owner)
         on_remote = cache(self._remote_log_commit)
 
         @cache
-        def ancestry(sha):
-            from .bend_transport import log_ancestors
-            return log_ancestors(self.repo, sha, guarded.keys()) if guarded else set()
+        def boundary(sha):
+            return log_boundary(self.repo, sha, guarded)
+
+        def published(item, sha):
+            return any(on_remote(i, sha) for i in dict.fromkeys((item, *sorted(owners))))
 
         for rec, digest in pending:
             item, status_only = rec["item"], False
@@ -1631,19 +1638,16 @@ class Runner:
             if rec["kind"] == "agent" and rec.get("role") == "fix" and rec.get("commit"):
                 objects.append(rec["commit"])
             for sha in objects:
-                if sha in guarded:
-                    status_only = True
-                    if not any(on_remote(owner, sha) for owner in guarded[sha]):
-                        return  # Keep the entire suffix pending, including this line. Never fall back to a push.
-                elif (parents := ancestry(sha)) == set():
+                if not guarded:
                     self._publish(item, sha)
-                elif on_remote(item, sha):
-                    status_only = True
-                elif (parents is None or any(not any(on_remote(owner, p) for owner in guarded[p]) for p in parents)
-                      or not self._push_log_to_confirmed_repo(item, sha)):
-                    return
                 else:
                     status_only = True
+                    if published(item, sha):
+                        continue
+                    shared = None if sha in guarded else boundary(sha)
+                    if (shared is None or sha in shared or not all(published(item, p) for p in shared)
+                            or not self._push_log_to_confirmed_repo(item, sha)):
+                        return  # Preserve the ordered suffix. Uncertain history never falls back to a push.
             self.github.status(rec["sha"], f"ontofactory/log/{item}", digest,
                                **({"github_com": True} if status_only else {}))
             mark.write_text(digest + "\n", encoding="utf-8")
@@ -1652,7 +1656,9 @@ class Runner:
         """Only for reference work sharing already-published ancestry. Do not send it to a different origin."""
         from .bend_transport import _origin, push_log
 
-        repository = self.github.repo
+        repository = self.config.project.github
+        if not repository or repository != getattr(self.github, "repo", None):
+            return False
         if self._bend_transport_policy is not None:
             if self._bend_transport_policy.repository != repository:
                 return False
@@ -1662,7 +1668,8 @@ class Runner:
             allowed = (url, url.removesuffix(".git")) if protocol == "https" else (url,)
             if dest.returncode or dest.stdout.strip() not in allowed:
                 return False
-        push_log(self.repo, repository, self.github, item, sha)
+        legacy = self._bend_transport_policy is None and not self.config.project.github_app
+        push_log(self.repo, repository, self.github, item, sha, legacy=legacy)
         return True
 
     def _remote_log_commit(self, item: str, sha: str) -> bool:

@@ -522,7 +522,7 @@ def profile_on_resume(runner, journal):
     lease = runner._bend_lease
     try:
         profile = gates.selected_profile(runner.repo)
-        provenance = lease.provenance(journal["context"]["gate"])
+        provenance = lease.provenance(journal["context"].get("gate"))
         if not provenance or not gates.matches_profile(provenance[0], profile):
             raise ValueError("application profile no longer matches the outstanding Bend check")
         return profile

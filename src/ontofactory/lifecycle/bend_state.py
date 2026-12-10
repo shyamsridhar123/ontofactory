@@ -469,7 +469,7 @@ def _state_root(state_dir=None):
     return Path(state_dir if state_dir is not None else Path.home() / ".ontofactory/bend-state").expanduser().absolute()
 
 
-def _database(repo, key, state_dir, *, create=True):
+def _state_directory(repo, state_dir, *, create):
     root = _state_root(state_dir)
     if os.name == "nt" and root.drive.startswith("\\\\"):
         raise ValueError("Bend state requires a local filesystem")
@@ -477,7 +477,11 @@ def _database(repo, key, state_dir, *, create=True):
     if (resolved.is_relative_to(repo) or repo.is_relative_to(resolved)
             or any(os.path.lexists(p / ".git") for p in (root, *root.parents))):
         raise ValueError("Bend state must be outside the candidate checkout and other Git worktrees")
-    root = _directory(root, create=create, private=True)
+    return _directory(root, create=create, private=True)
+
+
+def _database(repo, key, state_dir, *, create=True):
+    root = _state_directory(repo, state_dir, create=create)
     db = root / (key + ".sqlite3")
     # SQLite can recover a hot journal after a crash. Its auxiliary files must
     # satisfy the same host-only, regular-file rules as the database.
@@ -503,23 +507,90 @@ def _item_key(repo, item):
     return hashlib.sha256(os.fsencode(os.path.normcase(repo)) + b"\0" + item.casefold().encode()).hexdigest()
 
 
+def _register_log_owner(repo, item, root, revision=None):
+    entry = root / "log-scopes" / _item_key(repo, "") / item
+    _directory(entry / _commit(revision) if revision else entry, create=True, private=True)
+
+
+def register_existing_log_owner(repo, item, state_dir=None):
+    """Opt one explicitly named pre-index qualification ledger into discovery; never scan neighboring ledgers."""
+    validate_items([item])
+    repo = _directory(repo)
+    with item_lease(repo, item, state_dir, existing_only=True) as lease:
+        if lease is None or not log_policy(repo, item, lease, (), indexed=set())[0]:
+            raise ValueError("no protected qualification evidence for the named checkout and item")
+        _register_log_owner(repo, item, lease._state_dir)
+
+
+def log_owners(repo, items, active):
+    """Only this checkout's registered owners and known IDs. Never enumerate the host's opaque item DBs."""
+    root = active._state_dir if active is not None else None
+    owners = {item: set() for item in items}
+    try:
+        root = _state_directory(repo, root, create=False)
+        scope = _directory(root / "log-scopes" / _item_key(repo, ""), private=True)
+    except FileNotFoundError:
+        return owners
+    for item in validate_items([p.name for p in scope.iterdir()]):
+        entry = _directory(scope / item, private=True)
+        _database(repo, _item_key(repo, item), root, create=False)
+        tips = owners.setdefault(item, set())
+        for marker in entry.iterdir():
+            _inspect(marker, directory=True)
+            tips.add(_commit(marker.name))
+    return owners
+
+
 def status_only_log(repo, item, active, *, remember=False, gate_pins=()):
     """Qualification can restrict an item's audit transport, never grant it. Keep the restriction across epochs."""
-    holder = (nullcontext(active) if active is not None and active._item.casefold() == item.casefold()
-              else item_lease(repo, item, existing_only=not remember))
+    if not remember:
+        return log_policy(repo, item, active, gate_pins)[0]
+    with _log_lease(repo, item, active, remember=True) as lease, lease._db:
+        branch = "refs/heads/factory/" + item
+        refs = _read_git(repo, "for-each-ref", "--format=%(refname) %(objectname)", branch)
+        heads = dict(line.split(" ", 1) for line in refs.decode().splitlines())
+        _register_log_owner(repo, item, lease._state_dir, heads.get(branch) or _head(repo))
+        lease._store("status-only-log", b"status-only-log/v1")
+    return True
+
+
+def _log_lease(repo, item, active, *, remember=False):
+    if active is not None and active._item.casefold() == item.casefold():
+        return nullcontext(active)
+    return item_lease(repo, item, state_dir=active._state_dir if active is not None else None,
+                      existing_only=not remember)
+
+
+def log_policy(repo, item, active, gate_pins, *, indexed=None):
+    holder = _log_lease(repo, item, active)
     with holder as lease:
         if lease is None:
-            return bool(gate_pins)  # absent/pre-gate state cannot establish the provenance of a native gate
-        if remember:
-            with lease._db:
-                lease._store("status-only-log", b"status-only-log/v1")
-            return True
-        # Older runners did not write the marker. Archived application gates outlive a profile change,
-        # even if the current checkpoint has been invalidated or replaced with a reference gate.
-        return lease._db.execute(
-            "SELECT 1 FROM evidence WHERE kind='status-only-log' OR "
-            "(kind='application' AND json_extract(CAST(payload AS TEXT),'$.version')=2) LIMIT 1"
-        ).fetchone() is not None or any(lease._blob("application", pin) is None for pin in gate_pins)
+            return bool(gate_pins), set()
+        profiles, tips = set(), set()
+        known = set()
+        for pin, raw in lease._db.execute("SELECT digest,payload FROM evidence WHERE kind='application'"):
+            if hashlib.sha256(raw).hexdigest() != pin:
+                raise ValueError("invalid archived application gate digest")
+            gate = json.loads(raw, object_pairs_hook=_unique_pairs)
+            _validate_gate_schema(gate)
+            if gate["item"].casefold() != item.casefold():
+                raise ValueError("archived application gate belongs to another item")
+            known.add(pin)
+            if gate["version"] == 2:
+                profiles.add(pin)
+                tips.add(_commit(gate["revision"]))
+        for pin, raw in lease._db.execute("SELECT digest,payload FROM evidence WHERE kind='receipt-publication'"):
+            kind, owner, gate, sha = json.loads(raw)
+            if (hashlib.sha256(raw).hexdigest() != pin or kind != "bend-receipt/v1"
+                    or owner.casefold() != item.casefold() or gate not in known):
+                raise ValueError("invalid archived receipt publication")
+            if gate in profiles:
+                tips.add(_commit(sha))
+        if indexed is not None:
+            for tip in tips - indexed:  # backfill only v2 evidence read from this checkout's known item
+                _register_log_owner(repo, item, lease._state_dir, tip)
+        marked = lease._db.execute("SELECT 1 FROM evidence WHERE kind='status-only-log' LIMIT 1").fetchone()
+        return bool(marked or profiles or set(gate_pins) - known), tips
 
 
 @contextmanager
@@ -594,6 +665,7 @@ def item_lease(repo, item, state_dir=None, timeout_s=0, *, existing_only=False):
             elif version != 2:
                 raise ValueError("unsupported Bend state version")
             lease = ItemLease(repo, item, db)
+            lease._state_dir = path.parent
             try:
                 yield lease
             finally:
@@ -822,6 +894,9 @@ class ItemLease:
         _test_evidence(self._repo, manifest, tree, gate)
         if _head(self._repo) != revision:
             raise ValueError("tested candidate is no longer HEAD")
+        # A crash can conservatively register an owner, never publish a v2 gate without discovery on resume.
+        if gate["version"] == 2:
+            _register_log_owner(self._repo, self._item, self._state_dir, revision)
         with self._db:
             if self._store("diagnostics", diagnostics) != cp.diagnostics_sha256:
                 raise ValueError("application diagnostics differ from the accepted kernel result")

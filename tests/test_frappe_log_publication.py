@@ -74,14 +74,17 @@ def audit(checked, tmp_path, monkeypatch):
                            new=new, profile=profile, config=config)
 
 
-def record_gate(a, *, profiled):
+def record_gate(a, *, profiled, revision=None):
     gate = a.gate.copy()
+    if revision:
+        gate["revision"] = revision
     if profiled:
         gate.update(version=2, application_backend=qualification.backend_id,
                     application_profile_sha256=a.profile.sha256, service_images=qualification.service_images())
     check = verdict(a.repo, revision=gate["revision"])
     check = replace(check, evidence=replace(check.evidence, identity=replace(
         check.evidence.identity, toolchain_sha256=gate["toolchain_sha256"])))
+    gate["kernel_sha256"] = attempts.sha256(check.evidence.to_bytes())
     with bend_state.item_lease(a.repo, ITEM) as lease:
         lease.begin_check(a.approval, revision=gate["revision"], snapshot_sha256=gate["snapshot_sha256"],
                           toolchain_sha256=gate["toolchain_sha256"])
@@ -300,3 +303,114 @@ def test_unknown_history_or_unconfirmed_destination_leaves_legacy_child_pending(
     r._ready()
     assert not has(a.origin, child) and not has(other, private)
     a.gh.status.assert_not_called()
+
+
+@pytest.mark.parametrize("topology", ["exact", "descendant", "sibling"])
+def test_direct_profile_gate_no_owner_row_or_env_protects_its_history(audit, topology, monkeypatch):
+    a = audit
+    shared = a.gate["revision"]
+    if topology == "sibling":
+        git(a.repo, "commit", "--allow-empty", "-qm", "qualified tip")
+    record_gate(a, profiled=True, revision=oid(a.repo, "HEAD"))  # direct prove, no lifecycle row
+    a.config.pdd.bend_items.clear()  # no remaining enrollment, selected profile, or qualified lifecycle record
+    git(a.repo, "checkout", "-qb", "reference", shared)
+    if topology != "exact":
+        git(a.repo, "commit", "--allow-empty", "-qm", "ordinary log")
+    outgoing = oid(a.repo, "HEAD")
+    r = a.new()
+    r._append(Item("REFERENCE"), "stage", stage="plan", status="passed", head=outgoing)
+    monkeypatch.delenv(qualification.profile_env, raising=False)
+    r._ready()
+    assert not has(a.origin, shared) and not has(a.origin, outgoing)
+    assert not r.log_path.with_name(runner.ANCHORED_FILE).exists()
+
+
+@pytest.mark.parametrize("discovery", ["current-enrollment", "named-migration"])
+def test_pre_index_v2_only_reads_ledger_for_current_checkout_and_known_owner(audit, monkeypatch, discovery):
+    a = audit
+    with monkeypatch.context() as old:
+        old.setattr(bend_state, "_register_log_owner", lambda *_: None)
+        record_gate(a, profiled=True)
+    if discovery == "named-migration":
+        a.config.pdd.bend_items.clear()
+        bend_state.register_existing_log_owner(a.repo, ITEM)
+    r = a.new()
+    r._log(Item("REFERENCE"), "stage", stage="plan", status="passed", head=a.gate["revision"])
+    assert not has(a.origin, a.gate["revision"])
+
+
+def test_unrelated_pre_index_ledger_is_not_opened_and_cannot_stop_legacy_log(audit):
+    a = audit
+    other_repo = a.repo.with_name("another-checkout")
+    other_repo.mkdir()
+    unrelated = bend_state._database(other_repo, bend_state._item_key(other_repo, "UNRELATED"), None)
+    unrelated.write_bytes(b"not even a readable SQLite file")
+    a.new()._log(Item("REFERENCE"), "stage", stage="plan", status="passed", head=a.gate["revision"])
+    assert has(a.origin, a.gate["revision"]) and unrelated.read_bytes() == b"not even a readable SQLite file"
+
+
+def test_unlisted_private_merge_base_defers_the_earlier_sibling(audit, monkeypatch):
+    a = audit
+    shared = a.gate["revision"]
+    git(a.repo, "commit", "--allow-empty", "-qm", "protected tip")
+    private = oid(a.repo, "HEAD")
+    git(a.repo, "checkout", "-qb", "sibling", shared)
+    git(a.repo, "commit", "--allow-empty", "-qm", "ordinary sibling")
+    outgoing = oid(a.repo, "HEAD")
+    r = a.new()
+    r._append(Item("REFERENCE"), "stage", stage="plan", status="passed", head=outgoing)
+    r._append(Item(ITEM), "stage", stage="verify", status="passed", head=private)
+    monkeypatch.setenv(qualification.profile_env, "fixture-profile")
+    r._ready()
+    assert not has(a.origin, shared) and not has(a.origin, outgoing)
+
+
+def test_public_base_allows_canonical_non_app_https_legacy_log(audit, monkeypatch):
+    a = audit
+    a.config.project.github_app = False
+    a.gh.token = None
+    a.gh.git_env.side_effect = lambda: pytest.fail("requested App credentials")
+    canonical = f"https://github.com/{a.gh.repo}.git"
+    git(a.repo, "remote", "set-url", "--push", "origin", canonical)
+    monkeypatch.setattr(bend_transport, "_origin", lambda _: (canonical, "https"))
+    # Only an isolated synthetic credential helper may answer. A host URL rewrite and a candidate helper
+    # must not enter the actual push; neither can redirect the dummy credential.
+    host = a.origin.with_name("operator.gitconfig")
+    git(a.repo, "config", "--file", str(host), "credential.helper",
+        '!f() { test "$1" != get || printf "username=fixture\\npassword=fixture-only\\n"; }; f')
+    rewrite = host.with_suffix(".rewrite")
+    git(a.repo, "config", "--file", str(rewrite), "url.https://elsewhere.invalid/.insteadOf", "https://github.com/")
+    git(a.repo, "config", "--file", str(host), "includeIf.gitdir:**/ontofactory-release-git-*/candidate/.path",
+        rewrite.as_posix())
+    git(a.repo, "config", "credential.helper", '!f() { printf "username=wrong\\npassword=wrong\\n"; }; f')
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(host))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    capture = bend_transport.bend_cell._capture
+    sent = []
+
+    def local_transport(command, cwd, env, *args):
+        # The production transport must reach its HTTPS push with no App credentials.
+        # Route only the last, canonical hop to the bare fixture; never contact GitHub.
+        if "push" in command:
+            assert canonical in command and "GIT_CONFIG_VALUE_0" not in env and a.repo != cwd
+            prefix = command[:command.index("push")]
+            auth = subprocess.run([*prefix, "credential", "fill"], cwd=cwd, env=env, capture_output=True,
+                                  input=b"protocol=https\nhost=github.com\n\n", timeout=10,
+                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            assert auth.returncode == 0 and b"password=fixture-only" in auth.stdout
+            assert capture([*prefix, "ls-remote", "--get-url", canonical], cwd, env, *args).stdout.decode().strip() == canonical
+            command = [str(a.origin) if arg == canonical else arg for arg in command]
+            env = dict(env, GIT_ALLOW_PROTOCOL="file")
+            sent.append(True)
+        return capture(command, cwd, env, *args)
+
+    monkeypatch.setattr(bend_transport.bend_cell, "_capture", local_transport)
+    git(a.repo, "checkout", "-qb", "ordinary", a.gate["base"])
+    git(a.repo, "commit", "--allow-empty", "-qm", "unrelated legacy history")
+    outgoing = oid(a.repo, "HEAD")
+    r = a.new()
+    r._append(Item("REFERENCE"), "stage", stage="plan", status="passed", head=outgoing)
+    r._append(Item(ITEM), "stage", stage="plan", status="passed", head=a.gate["base"])
+    monkeypatch.setenv(qualification.profile_env, "fixture-profile")
+    r._ready()
+    assert sent == [True] and has(a.origin, outgoing)
