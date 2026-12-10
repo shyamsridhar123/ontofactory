@@ -345,6 +345,33 @@ def test_edited_issue_resume_withdraws_original_check_before_delivery(delivery, 
     assert not any(journal.get(key) for key in ("check", "attempt", "revoking"))
 
 
+def test_republishing_new_receipt_on_same_pr_keeps_withdrawal_until_ci(delivery, monkeypatch):
+    d, _, events = delivery
+    runner, item, _ = resume_runner(d, monkeypatch, through="verify")
+    old_head = d.gate["revision"]
+    # A previous receipt used the same PR. The replacement receipt differs from the old journal.
+    d.save(context={**d.context, "head": old_head, "gate": "7"*64}, ci="8"*64, check=420,
+           attempt=dict(repository=d.p.repository, head=old_head, app=d.p.app_id, run=420))
+    d.revoke_check()
+    view = d.gh.release_pr(42)
+    monkeypatch.setattr(d.gh, "release_pr", lambda n: view)
+    monkeypatch.setattr(d.gh, "pr_edit", lambda *a: None, raising=False)
+    monkeypatch.setattr(d.r, "_pr_body", lambda *a: "replacement receipt", raising=False)
+    monkeypatch.setattr(bend_release.bend_transport, "push_head", lambda *a: None)
+    d.i = item
+    assert d.pr()[0] == "passed"
+    item.stages.append(Stage("pr", "passed"))
+    runner._save(item)
+    monkeypatch.setattr(runner, "_unlogged_pushes", lambda _: None)  # fixture publication has no remote log
+    view["state"] = "closed"
+    with pytest.raises(ValueError, match="closed"):
+        d.ci()  # closed after republication, before a replacement check was started
+    resumed = runner._run_item(item.id, None, None, "verify", None, 0)
+    assert resumed.done("verify") and not resumed.stage("pr")
+    assert d.lease.delivery_checkpoint()["pr"] is None
+    assert events == [("finish", (old_head, 420, d.p.app_id, None))]
+
+
 @pytest.mark.parametrize("change", ["enrollment", "test-image"])
 def test_resume_reconciles_check_after_verify_rewind_and_retries_provider(delivery, monkeypatch, change):
     d, _, events = delivery
