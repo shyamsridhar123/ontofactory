@@ -64,6 +64,10 @@ def _transport(repo, repository, github, *, legacy=False):
                            OF_GIT_GLOBAL=os.environ.get("GIT_CONFIG_GLOBAL", ""),
                            OF_GIT_NOSYSTEM=os.environ.get("GIT_CONFIG_NOSYSTEM", ""),
                            GIT_CEILING_DIRECTORIES=str(temp.parent), GH_HOST="github.com", GH_PROMPT_DISABLED="1")
+                # Only this canonical, host-configured HTTPS push may inherit the legacy GitHub sign-in.
+                for key in ("GH_TOKEN", "GITHUB_TOKEN"):
+                    if key in os.environ:
+                        env[key] = os.environ[key]
                 if "GIT_CONFIG_SYSTEM" in os.environ:
                     env["GIT_CONFIG_SYSTEM"] = os.environ["GIT_CONFIG_SYSTEM"]  # ignored by the isolated push
             elif transport == "https":

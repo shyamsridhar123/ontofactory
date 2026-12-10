@@ -365,8 +365,12 @@ def test_unlisted_private_merge_base_defers_the_earlier_sibling(audit, monkeypat
     assert not has(a.origin, shared) and not has(a.origin, outgoing)
 
 
-def test_public_base_allows_canonical_non_app_https_legacy_log(audit, monkeypatch):
+@pytest.mark.parametrize("item_branch", [True, False], ids=["item-branch", "direct-prove-only"])
+def test_public_base_allows_canonical_non_app_https_legacy_log(audit, monkeypatch, item_branch):
     a = audit
+    if not item_branch:
+        record_gate(a, profiled=True)
+        git(a.repo, "branch", "-m", "direct-qualification")
     a.config.project.github_app = False
     a.gh.token = None
     a.gh.git_env.side_effect = lambda: pytest.fail("requested App credentials")
@@ -376,8 +380,10 @@ def test_public_base_allows_canonical_non_app_https_legacy_log(audit, monkeypatc
     # Only an isolated synthetic credential helper may answer. A host URL rewrite and a candidate helper
     # must not enter the actual push; neither can redirect the dummy credential.
     host = a.origin.with_name("operator.gitconfig")
+    monkeypatch.setenv("GH_TOKEN", "synthetic-legacy-only")
     git(a.repo, "config", "--file", str(host), "credential.helper",
-        '!f() { test "$1" != get || printf "username=fixture\\npassword=fixture-only\\n"; }; f')
+        '!f() { test "$GH_TOKEN" = synthetic-legacy-only || exit 1; '
+        'test "$1" != get || printf "username=fixture\\npassword=fixture-only\\n"; }; f')
     rewrite = host.with_suffix(".rewrite")
     git(a.repo, "config", "--file", str(rewrite), "url.https://elsewhere.invalid/.insteadOf", "https://github.com/")
     git(a.repo, "config", "--file", str(host), "includeIf.gitdir:**/ontofactory-release-git-*/candidate/.path",
@@ -414,3 +420,16 @@ def test_public_base_allows_canonical_non_app_https_legacy_log(audit, monkeypatc
     monkeypatch.setenv(qualification.profile_env, "fixture-profile")
     r._ready()
     assert sent == [True] and has(a.origin, outgoing)
+
+
+def test_case_variant_log_cannot_duplicate_checkout_index_owner(audit):
+    a = audit
+    gate = record_gate(a, profiled=True)
+    r = a.new()
+    # Older log rows can spell the owner differently from the case-folded ledger key.
+    r._append(Item(ITEM.lower()), "stage", stage="plan", status="passed", head=gate["base"])
+    r._ready()
+    r._append(Item("REFERENCE"), "stage", stage="plan", status="passed", head=gate["base"])
+    r._ready()
+    assert set(bend_state.log_owners(a.repo, (), None)) == {ITEM}
+    assert len(a.gh.status.call_args_list) == 2

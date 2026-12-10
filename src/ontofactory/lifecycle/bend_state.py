@@ -508,7 +508,12 @@ def _item_key(repo, item):
 
 
 def _register_log_owner(repo, item, root, revision=None):
-    entry = root / "log-scopes" / _item_key(repo, "") / item
+    scope = _directory(root / "log-scopes" / _item_key(repo, ""), create=True, private=True)
+    # The per-item lease is case-insensitive on every platform. Use one directory for that same identity.
+    matches = [p for p in scope.iterdir() if p.name.casefold() == item.casefold()]
+    if len(matches) > 1:
+        raise ValueError("ambiguous qualification index owner")
+    entry = matches[0] if matches else scope / item
     _directory(entry / _commit(revision) if revision else entry, create=True, private=True)
 
 
@@ -549,7 +554,8 @@ def status_only_log(repo, item, active, *, remember=False, gate_pins=()):
         branch = "refs/heads/factory/" + item
         refs = _read_git(repo, "for-each-ref", "--format=%(refname) %(objectname)", branch)
         heads = dict(line.split(" ", 1) for line in refs.decode().splitlines())
-        _register_log_owner(repo, item, lease._state_dir, heads.get(branch) or _head(repo))
+        # A direct prove registers its own checked revision. An arbitrary current branch is not this item's.
+        _register_log_owner(repo, item, lease._state_dir, heads.get(branch))
         lease._store("status-only-log", b"status-only-log/v1")
     return True
 
