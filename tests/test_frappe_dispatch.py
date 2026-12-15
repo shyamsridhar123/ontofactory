@@ -123,13 +123,18 @@ def test_qualification_requires_both_hashes_before_native_execution(tmp_path, mo
         args.func(args, tmp_path, c)
 
 
+@pytest.mark.parametrize("recovery", [False, True])
 def test_qualification_builds_the_reviewed_entry_among_multiple_sources(tmp_path, monkeypatch, qualification_command,
-                                                                       capsys):
-    from ontofactory.adapters.frappe import frappe_gate
+                                                                       capsys, recovery):
+    from ontofactory.adapters.frappe import frappe_gate, frappe_recovery
     from ontofactory.pdd import bend, bend_build
     from ontofactory.pdd.bend_app_tests import AppResults
 
     args, c, profile = qualification_command
+    assert args.rehearse_recovery is False
+    args.rehearse_recovery = recovery
+    drill = Mock(return_value={"scope": "local recovery only"})
+    monkeypatch.setattr(frappe_recovery, "rehearse", drill)
     monkeypatch.setattr(gates, "head_commit", lambda *_: "b" * 40)
     monkeypatch.setattr(gates, "base_commit", lambda *_: profile.base_commit)
     evidence = SimpleNamespace(outcome=gates.BendOutcome.KERNEL_ACCEPTED, accepted_laws=(), to_bytes=lambda: b"kernel")
@@ -142,6 +147,12 @@ def test_qualification_builds_the_reviewed_entry_among_multiple_sources(tmp_path
     assert build.call_args.kwargs["entry"] == profile.entry
     assert build.call_args.kwargs["reviewed_profile"] is profile
     report = json.loads(capsys.readouterr().out)
+    if recovery:
+        drill.assert_called_once_with(tmp_path, "b" * 40, profile, build.return_value)
+        assert report["recovery"] == drill.return_value
+    else:
+        drill.assert_not_called()
+        assert "recovery" not in report
     assert report["base"] == profile.base_commit and report["fail_to_pass"] == profile.witness
     assert report["binary_sha256"] == build.return_value.binding.binary_sha256
     for fact in ("base app package", "frozen candidate witness file", "candidate executable",

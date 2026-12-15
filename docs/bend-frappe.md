@@ -29,6 +29,21 @@ The host builds the **candidate executable once** and mounts it read-only at `/o
 
 The frozen Python adapter tests then run with the same executable in a separate offline cell. This comparison tests the app packages with a fixed executable. It does **not** show whether the original base product would fail with its own executable. JUnit reports test outcomes; it cannot attest that arbitrary test code is honest. Check the source, approve the exact pinned runtime, and do not enroll a secret-bearing application.
 
+## Rehearse a cold restore with a synthetic Sales Order
+
+Add `--rehearse-recovery` to the `qualify-frappe` command above for the ERPNext discount pilot only. Allow time for four more disposable sites. The flag cannot be set in project TOML. It takes no site name, destination, backup path or script from the application. The normal qualification must pass first.
+
+The rehearsal keeps the same reviewed candidate package and executable throughout. It tests the following recovery procedure, not a switch between product versions:
+
+1. Create a synthetic draft Sales Order with one item and a 5% discount. Commit it and write distinct public and private file markers. In another process submit the order through the app hook, check the database status, then roll back the submission. Hash the stored order, item and both files.
+2. Keep the site offline. There are no published ports, workers, scheduler or web process. Refuse the checkpoint if another application process remains. Run Bench backup with files, check the witnesses again and remove the whole stack before starting its replacement.
+3. Restore the database and both file archives into a new isolated stack. Migrate, check the witnesses and repeat submission. Present a wrong executable fingerprint for one submission and require a pin rejection with no persisted change.
+4. Discard that stack and restore again. Interrupt a writer after it commits a database change and modifies both files. Confirm all three witnesses changed. Discard the interrupted stack, cold restore once more and require the original witnesses and successful smoke.
+
+The `recovery` section records hashes, service images and the observed outcomes only after all restores and cleanup succeed. Each observation lists SHA256 values in order: the order with its line item, the public file, the private file. The factory reads at most 32 MiB per archive, never unpacks them on the host, and mounts only those three backup files read-only for restore. No site configuration is transferred. Temporary backups are for this run alone. A failure or cancellation is not a recovery result.
+
+**Do not use this procedure on a writable site.** Only the fault injector writes after the checkpoint, and its changes are deliberately discarded. This does not test durable recovery after loss of the host, encryption-key restoration, incompatible schema changes or concurrent user writes. A live release still needs a reviewed write barrier or replay mechanism, a durable last-good package and site checkpoint, a restartable activation journal, and separately authorized smoke and rollback. The normal Frappe release path remains stopped at CI.
+
 ## Connecting the approved factory commands
 
 The lifecycle does not push an unpublished qualification commit just to post a log status. The log stays local, in order, until GitHub confirms the commit is already on the selected repository's default or item branch. Removing the profile does not turn a pending log entry into permission to push. For connected CI, the operator publishes the exact receipt head and opens its PR.

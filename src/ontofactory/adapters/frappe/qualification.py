@@ -70,6 +70,8 @@ def register_commands(command):
     p.add_argument("--profile", type=Path, required=True, help="private operator-reviewed profile outside Git")
     p.add_argument("--native-sha256", required=True, help="independently reviewed native contract SHA256")
     p.add_argument("--spec-sha256", required=True, help="independently reviewed full specification SHA256")
+    p.add_argument("--rehearse-recovery", action="store_true",
+                   help="after qualification, rehearse cold restore of a synthetic ERPNext Sales Order site")
 
 
 def cmd_qualify_frappe(args, repo: Path, config) -> int:
@@ -129,6 +131,10 @@ def cmd_qualify_frappe(args, repo: Path, config) -> int:
                 python_image=gates.test_image(),
                 profile=profile,
             )
+            extra = {}
+            if args.rehearse_recovery:
+                from .frappe_recovery import rehearse
+                extra["recovery"] = rehearse(repo, revision, profile, built)
         except RuntimeError as exc:
             raise ValueError(str(exc)) from exc
         if (
@@ -153,6 +159,7 @@ def cmd_qualify_frappe(args, repo: Path, config) -> int:
                     fail_to_pass=results.fail_to_pass,
                     fail_to_pass_scope=witness_scope,
                     boundary=results.boundary,
+                    **extra,
                 ),
                 sort_keys=True,
             )

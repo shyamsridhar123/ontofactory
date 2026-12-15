@@ -11,7 +11,7 @@ import stat
 import tempfile
 import time
 import uuid
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from ...pdd import bend_cell as cell
@@ -58,7 +58,7 @@ config = dict(db_host='db', db_port=3306, redis_cache='redis://redis:6379/0',
 (sites / 'common_site_config.json').write_text(json.dumps(config), encoding='utf-8')
 """
 
-_READ_JUNIT = """
+_READ_FILE = """
 import os, stat, sys
 path, limit = sys.argv[1], int(sys.argv[2])
 with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as f:
@@ -247,7 +247,7 @@ def _junit(xml):
     return xml
 
 
-def _run(d, tree, binary, reporter, app, executable_path, pin_env, digest, goals):
+def _start(d, tree, binary, reporter, app, executable_path, pin_env, digest, *, restore=None):
     for image in (ERP_IMAGE, MARIADB_IMAGE, REDIS_IMAGE):
         r = d.call("image inspection", "image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", image)
         if r.stderr or r.stdout.splitlines() != [b"linux/amd64"]:
@@ -272,11 +272,14 @@ def _run(d, tree, binary, reporter, app, executable_path, pin_env, digest, goals
                       ["/data:rw,noexec,nosuid,nodev,size=96m,uid=999,gid=1000"], [], [],
                       ["redis-server", "--save", "", "--appendonly", "no"])
     app_root = _BENCH + "/apps/" + app
+    mounts = [(tree, app_root), (reporter, "/test-support"), (binary, executable_path)]
+    if restore is not None:
+        mounts.append((restore, "/checkpoint"))
     bench = d.service("app", ERP_IMAGE, "1000:1000", "4g", [
         "/tmp:rw,noexec,nosuid,nodev,size=512m,mode=1777",
         _BENCH + "/sites:rw,nosuid,nodev,size=1g,uid=1000,gid=1000",
         _BENCH + "/logs:rw,noexec,nosuid,nodev,size=192m,uid=1000,gid=1000",
-    ], [(tree, app_root), (reporter, "/test-support"), (binary, executable_path)], [
+    ], mounts, [
         "--workdir", _BENCH, "--env", "HOME=/tmp", "--env", "PYTHONDONTWRITEBYTECODE=1",
         "--env", "PYTHONPATH=/test-support:" + app_root, "--env", pin_env + "=" + digest,
         "--entrypoint=/bin/sleep",
@@ -295,16 +298,26 @@ def _run(d, tree, binary, reporter, app, executable_path, pin_env, digest, goals
 
     d.call("site configuration", "exec", bench, _PYTHON, "-I", "-S", "-c", _CONFIGURE,
            app, executable_path, pin_env)
+    auth = ("--admin-password", secrets.token_hex(24), "--db-root-username=root", "--db-root-password", db_password)
+    install = ("--install-app", "erpnext", "--install-app", app) if restore is None else ()
     bench_cli("site installation", "new-site", _SITE, "--mariadb-user-host-login-scope=%",
-              "--admin-password", secrets.token_hex(24), "--db-root-username=root", "--db-root-password", db_password,
-              "--install-app", "erpnext", "--install-app", app, seconds=1000)
+              *auth, *install, seconds=1000)
     site = ("--site", _SITE)
+    if restore is not None:
+        bench_cli("restore", *site, "restore", "/checkpoint/database.sql.gz", *auth,
+                  "--with-public-files", "/checkpoint/public.tar", "--with-private-files", "/checkpoint/private.tar")
     bench_cli("migration", *site, "migrate")
+    return bench, bench_cli
+
+
+def _run(d, tree, binary, reporter, app, executable_path, pin_env, digest, goals):
+    bench, bench_cli = _start(d, tree, binary, reporter, app, executable_path, pin_env, digest)
+    site = ("--site", _SITE)
     bench_cli("enable tests", *site, "set-config", "allow_tests", "true")
     report = "/tmp/junit-" + uuid.uuid4().hex + ".xml"
     run = bench_cli("run-tests", *site, "run-tests", *goals, "--junit-xml-output", report,
                     seconds=1200, codes=(0, 1))
-    result = d.call("JUnit readback", "exec", bench, _PYTHON, "-I", "-S", "-c", _READ_JUNIT,
+    result = d.call("JUnit readback", "exec", bench, _PYTHON, "-I", "-S", "-c", _READ_FILE,
                     report, str(_MAX_XML), limit=_MAX_XML)
     if result.stderr:
         raise RuntimeError("unexpected Frappe JUnit readback diagnostics")
@@ -329,6 +342,12 @@ def run_site(app_tree: Path, binary: Path, *, app: str, executable_sha256: str, 
     """
     goals = _protocol(app, executable_path, pin_env, executable_sha256, selection)
     tree, binary, reporter = _inputs(app_tree, binary, reporter, executable_sha256)
+    with _client(tree, binary, reporter, checkout_roots) as d:
+        return _run(d, tree, binary, reporter, app, executable_path, pin_env, executable_sha256, goals)
+
+
+@contextmanager
+def _client(tree, binary, reporter, checkout_roots):
     tmp = Path(tempfile.gettempdir()).resolve(strict=True)
     if not cell._outside_inputs(tmp, tree) or tmp.is_relative_to(reporter) or str(tmp).startswith(("\\\\", "//")):
         raise ValueError("Docker client staging overlaps Frappe mounts")
@@ -347,5 +366,4 @@ def run_site(app_tree: Path, binary: Path, *, app: str, executable_sha256: str, 
         env = cell.host_env()
         env.update(PATH=os.pathsep.join(map(str, folders)), DOCKER_CONFIG=private,
                    DOCKER_HOST="npipe:////./pipe/docker_engine" if os.name == "nt" else "unix:///var/run/docker.sock")
-        return _run(_Docker(docker, Path(private), env, stack), tree, binary, reporter, app,
-                    executable_path, pin_env, executable_sha256, goals)
+        yield _Docker(docker, Path(private), env, stack)
