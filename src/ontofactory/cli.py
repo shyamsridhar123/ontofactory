@@ -132,6 +132,11 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--replan", action="store_true", help="run the plan stage again, e.g. after cards were answered")
     person(p)
 
+    from .adapters import qualification_backends
+
+    for backend in qualification_backends():
+        backend.register_commands(command)
+
     p = command("bend-approval", cmd_bend_approval, "inspect the Bend law pins, or approve them as the local operator")
     p.add_argument("item")
     p.add_argument("--native-sha256", help="exact reviewed native approval digest")
@@ -620,12 +625,16 @@ def _uses_direct_gate(repo: Path, config, item: str, bend_checkout: bool) -> boo
 def _report_direct_gate(repo: Path, config, item: str, method: str, *, no_trusted_run: bool = False) -> int:
     try:
         from .lifecycle.bend_gate import direct_gate
+        from .pdd.bend_report import profiled_witness
 
-        direct_gate(repo, config, item, method=method, no_trusted_run=no_trusted_run)
+        gate = direct_gate(repo, config, item, method=method, no_trusted_run=no_trusted_run)
+        witness = profiled_witness(gate)
     except Exception as exc:
         print(f"{item}: Bend verification is required; {exc}")
         return 1
     print(f"{item}: Bend kernel and application gates passed")
+    if witness:
+        print(f"  Fail-to-pass: {witness}")
     return 0
 
 

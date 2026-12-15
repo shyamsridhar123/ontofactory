@@ -5,8 +5,9 @@ ontofactory.adapters that holds ADAPTER, an Adapter. It owns [ontology] config k
 ontology.build.Emit, and gives the check rules and the text agents read what only its framework knows. Discovery reads
 the modules in this package, so no core file names an adapter.
 
-An adapter reads files only. It never imports or runs target code, opens no socket, database or subprocess, iterates
-in sorted order, and gives the same bytes under any hash seed.
+Ontology readers only read files. They never import or run target code, open a socket, database or subprocess;
+they iterate in sorted order and give the same bytes under any hash seed. Optional qualification backends are
+separate host operations. Discovering adapters or registering commands must not start those operations.
 """
 
 from __future__ import annotations
@@ -36,6 +37,10 @@ class Adapter:
     ignored_calls: frozenset[str] = frozenset()  # framework calls B1 leaves out
     access_calls: frozenset[str] = frozenset()  # last names of framework callees that check access
     access_methods: frozenset[str] = frozenset()  # method names that check access on any receiver
+
+    def qualification_backend(self):
+        """Optional trusted application verifier. Discovery alone must not execute a test or read a profile."""
+        return None
 
     def read(self, emit, settings: dict[str, list[str]], root: Path) -> None:
         """Write this framework's facts through emit. settings: the owned keys, defaults filled; paths are relative
@@ -76,6 +81,25 @@ def available() -> dict[str, Adapter]:
         if isinstance(adapter, Adapter):
             found[adapter.name] = adapter
     return found
+
+
+def qualification_backends():
+    """Only installed adapters can provide host code, never a backend name or module from a receipt."""
+    return tuple(b for a in available().values() if (b := a.qualification_backend()) is not None)
+
+
+def backend_for_profile(profile):
+    matches = [b for b in qualification_backends() if type(profile) is b.profile_type]
+    if len(matches) != 1:
+        raise ValueError("expected one installed backend for the operator-reviewed application profile")
+    return matches[0]
+
+
+def backend_for_id(identifier):
+    matches = [b for b in qualification_backends() if b.backend_id == identifier]
+    if len(matches) != 1:
+        raise ValueError("unverified: unknown or ambiguous application backend")
+    return matches[0]
 
 
 def owned_keys() -> dict[str, tuple[str, list[str]]]:

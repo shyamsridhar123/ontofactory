@@ -12,7 +12,7 @@ Call ``invalidate_application`` before even checking gate options. Only a fresh
 ``finish_check`` on this lease permits one ``record_application`` with direct
 successful host observations, never a payload read from a receipt. ``application``
 checks Git and approval freshness; the caller must independently compare its
-current base, images, entry and rule policy. ``provenance`` is historical only.
+current base, images, entry, rule policy and (for profiled checks) operator profile. ``provenance`` is historical only.
 
 Only the separate local operator entry point may call ``operator_approve`` after
 a person reviews both displayed pins. The OS login identifies the actor; it is
@@ -38,7 +38,7 @@ import stat
 import sys
 import time
 import uuid
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -164,14 +164,30 @@ def _committed_inputs(repo, manifest, tree):
 _GATE_FIELDS = set(("version item epoch revision base content_sha256 approval_sha256 spec_sha256 snapshot_sha256 "
                     "kernel_sha256 toolchain_sha256 python_image entry binary_sha256 boundary suite fail_to_pass "
                     "rules").split())
-
-
-def _test_evidence(repo, manifest, tree, gate):
-    required = {test for _, tests in manifest.boundary_tests for test in tests}
+_GATE_SCHEMAS = {
+    1: _GATE_FIELDS,
+    2: _GATE_FIELDS | {"application_backend", "application_profile_sha256", "service_images"},
+}
+def _validate_gate_schema(gate):
+    """A v2 profile identifies the operator inputs; it never replaces the image, binary or test observations."""
+    if (type(gate) is not dict or type(gate.get("version")) is not int
+            or gate.keys() != _GATE_SCHEMAS.get(gate["version"])):
+        raise ValueError("unverified: unknown or incomplete Bend application gate")
+    if gate["version"] == 2:
+        from ..adapters import backend_for_id
+        backend_for_id(gate["application_backend"]).validate_service_images(gate["service_images"])
+    if (not isinstance(gate["epoch"], str) or not gate["epoch"].strip()
+            or _commit(gate["base"]) == _commit(gate["revision"])):
+        raise ValueError("unverified: missing or invalid application identity")
+    for key, value in gate.items():
+        if key.endswith("_sha256"):
+            _digest(value)
+    if not isinstance(gate["python_image"], str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", gate["python_image"]):
+        raise ValueError("unverified: unpinned Python image")
     boundary = gate["boundary"]
     if (type(boundary) is not list or not all(isinstance(t, str) for t in boundary)
-            or len(boundary) != len(required) or set(boundary) != required):
-        raise ValueError("application did not pass exactly the required boundary tests")
+            or len(set(boundary)) != len(boundary)):
+        raise ValueError("unverified: invalid application boundary observations")
     if (not isinstance(gate["suite"], str) or not re.fullmatch(r"[1-9][0-9]* passed", gate["suite"])
             or type(gate["rules"]) is not dict or set(gate["rules"]) != set(CHECK_RULES)):
         raise ValueError("missing application suite or rule results")
@@ -180,13 +196,17 @@ def _test_evidence(repo, manifest, tree, gate):
                 or not isinstance(rule["findings"], list) or not all(isinstance(s, str) for s in rule["findings"])
                 or (rule["mode"] == "block" and rule["findings"])):
             raise ValueError("blocking or unknown application rule result")
+    if not isinstance(gate["fail_to_pass"], str) or "::" not in gate["fail_to_pass"]:
+        raise ValueError("missing fail-to-pass node ID")
+
+
+def _test_evidence(repo, manifest, tree, gate):
+    if set(gate["boundary"]) != {test for _, tests in manifest.boundary_tests for test in tests}:
+        raise ValueError("application did not pass exactly the required boundary tests")
     sources = json.loads((repo / manifest.spec / "bend.json").read_bytes())["sources"]
     if gate["entry"] not in sources:
         raise ValueError("application entry is not a declared build source")
-    nodeid = gate["fail_to_pass"]
-    if not isinstance(nodeid, str) or "::" not in nodeid:
-        raise ValueError("missing fail-to-pass node ID")
-    file, name = nodeid.split("::", 1)
+    file, name = gate["fail_to_pass"].split("::", 1)
     path = file.encode()
 
     def node(entries):
@@ -445,11 +465,11 @@ COMMIT;
 """
 
 
-def _state_root(state_dir):
+def _state_root(state_dir=None):
     return Path(state_dir if state_dir is not None else Path.home() / ".ontofactory/bend-state").expanduser().absolute()
 
 
-def _database(repo, key, state_dir, *, create=True):
+def _state_directory(repo, state_dir, *, create):
     root = _state_root(state_dir)
     if os.name == "nt" and root.drive.startswith("\\\\"):
         raise ValueError("Bend state requires a local filesystem")
@@ -457,7 +477,11 @@ def _database(repo, key, state_dir, *, create=True):
     if (resolved.is_relative_to(repo) or repo.is_relative_to(resolved)
             or any(os.path.lexists(p / ".git") for p in (root, *root.parents))):
         raise ValueError("Bend state must be outside the candidate checkout and other Git worktrees")
-    root = _directory(root, create=create, private=True)
+    return _directory(root, create=create, private=True)
+
+
+def _database(repo, key, state_dir, *, create=True):
+    root = _state_directory(repo, state_dir, create=create)
     db = root / (key + ".sqlite3")
     # SQLite can recover a hot journal after a crash. Its auxiliary files must
     # satisfy the same host-only, regular-file rules as the database.
@@ -481,6 +505,98 @@ def _database(repo, key, state_dir, *, create=True):
 
 def _item_key(repo, item):
     return hashlib.sha256(os.fsencode(os.path.normcase(repo)) + b"\0" + item.casefold().encode()).hexdigest()
+
+
+def _register_log_owner(repo, item, root, revision=None):
+    scope = _directory(root / "log-scopes" / _item_key(repo, ""), create=True, private=True)
+    # The per-item lease is case-insensitive on every platform. Use one directory for that same identity.
+    matches = [p for p in scope.iterdir() if p.name.casefold() == item.casefold()]
+    if len(matches) > 1:
+        raise ValueError("ambiguous qualification index owner")
+    entry = matches[0] if matches else scope / item
+    _directory(entry / _commit(revision) if revision else entry, create=True, private=True)
+
+
+def register_existing_log_owner(repo, item, state_dir=None):
+    """Opt one explicitly named pre-index qualification ledger into discovery; never scan neighboring ledgers."""
+    validate_items([item])
+    repo = _directory(repo)
+    with item_lease(repo, item, state_dir, existing_only=True) as lease:
+        if lease is None or not log_policy(repo, item, lease, (), indexed=set())[0]:
+            raise ValueError("no protected qualification evidence for the named checkout and item")
+        _register_log_owner(repo, item, lease._state_dir)
+
+
+def log_owners(repo, items, active):
+    """Only this checkout's registered owners and known IDs. Never enumerate the host's opaque item DBs."""
+    root = active._state_dir if active is not None else None
+    owners = {item: set() for item in items}
+    try:
+        root = _state_directory(repo, root, create=False)
+        scope = _directory(root / "log-scopes" / _item_key(repo, ""), private=True)
+    except FileNotFoundError:
+        return owners
+    for item in validate_items([p.name for p in scope.iterdir()]):
+        entry = _directory(scope / item, private=True)
+        _database(repo, _item_key(repo, item), root, create=False)
+        tips = owners.setdefault(item, set())
+        for marker in entry.iterdir():
+            _inspect(marker, directory=True)
+            tips.add(_commit(marker.name))
+    return owners
+
+
+def status_only_log(repo, item, active, *, remember=False, gate_pins=()):
+    """Qualification can restrict an item's audit transport, never grant it. Keep the restriction across epochs."""
+    if not remember:
+        return log_policy(repo, item, active, gate_pins)[0]
+    with _log_lease(repo, item, active, remember=True) as lease, lease._db:
+        branch = "refs/heads/factory/" + item
+        refs = _read_git(repo, "for-each-ref", "--format=%(refname) %(objectname)", branch)
+        heads = dict(line.split(" ", 1) for line in refs.decode().splitlines())
+        # A direct prove registers its own checked revision. An arbitrary current branch is not this item's.
+        _register_log_owner(repo, item, lease._state_dir, heads.get(branch))
+        lease._store("status-only-log", b"status-only-log/v1")
+    return True
+
+
+def _log_lease(repo, item, active, *, remember=False):
+    if active is not None and active._item.casefold() == item.casefold():
+        return nullcontext(active)
+    return item_lease(repo, item, state_dir=active._state_dir if active is not None else None,
+                      existing_only=not remember)
+
+
+def log_policy(repo, item, active, gate_pins, *, indexed=None):
+    holder = _log_lease(repo, item, active)
+    with holder as lease:
+        if lease is None:
+            return bool(gate_pins), set()
+        profiles, tips = set(), set()
+        known = set()
+        for pin, raw in lease._db.execute("SELECT digest,payload FROM evidence WHERE kind='application'"):
+            if hashlib.sha256(raw).hexdigest() != pin:
+                raise ValueError("invalid archived application gate digest")
+            gate = json.loads(raw, object_pairs_hook=_unique_pairs)
+            _validate_gate_schema(gate)
+            if gate["item"].casefold() != item.casefold():
+                raise ValueError("archived application gate belongs to another item")
+            known.add(pin)
+            if gate["version"] == 2:
+                profiles.add(pin)
+                tips.add(_commit(gate["revision"]))
+        for pin, raw in lease._db.execute("SELECT digest,payload FROM evidence WHERE kind='receipt-publication'"):
+            kind, owner, gate, sha = json.loads(raw)
+            if (hashlib.sha256(raw).hexdigest() != pin or kind != "bend-receipt/v1"
+                    or owner.casefold() != item.casefold() or gate not in known):
+                raise ValueError("invalid archived receipt publication")
+            if gate in profiles:
+                tips.add(_commit(sha))
+        if indexed is not None:
+            for tip in tips - indexed:  # backfill only v2 evidence read from this checkout's known item
+                _register_log_owner(repo, item, lease._state_dir, tip)
+        marked = lease._db.execute("SELECT 1 FROM evidence WHERE kind='status-only-log' LIMIT 1").fetchone()
+        return bool(marked or profiles or set(gate_pins) - known), tips
 
 
 @contextmanager
@@ -537,8 +653,11 @@ def item_lease(repo, item, state_dir=None, timeout_s=0, *, existing_only=False):
             db.execute("PRAGMA foreign_keys=ON")
             version, = db.execute("PRAGMA user_version").fetchone()
             if existing_only and version in (0, 1):  # predates protected delivery
-                if ItemLease(repo, item, db).delivery_checkpoint():
-                    raise ValueError("unexpected delivery in a legacy Bend ledger")
+                tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                expected = {"approval", "checkpoint"} | ({"plan"} if version == 1 else set())
+                if ((tables or version) and tables != expected
+                        or any(row[1] == "application" for row in db.execute("PRAGMA table_info(checkpoint)"))):
+                    raise ValueError("unrecognized legacy Bend ledger; cannot exclude protected evidence")
                 yield None
                 return
             if version == 0:
@@ -552,6 +671,7 @@ def item_lease(repo, item, state_dir=None, timeout_s=0, *, existing_only=False):
             elif version != 2:
                 raise ValueError("unsupported Bend state version")
             lease = ItemLease(repo, item, db)
+            lease._state_dir = path.parent
             try:
                 yield lease
             finally:
@@ -747,7 +867,9 @@ class ItemLease:
 
         ``boundary`` lists all passed manifest node IDs. The trusted caller supplies
         the suite summary, fail-to-pass observation, static rule results, pinned
-        Python image and built ELF digest. Never reconstruct these from a receipt.
+        Python image and built ELF digest. For a profiled backend it also supplies the observed service
+        image references and the digest of the operator profile, never the profile itself.
+        Never reconstruct these observations from a receipt.
         No test or executable is run by this method.
         """
         pending, self._publish_kernel = self._publish_kernel, None
@@ -755,33 +877,32 @@ class ItemLease:
         cp = self.checkpoint(approval)
         if not ready or ready != cp.record_sha256 or cp.application_sha256 is not None:
             raise ValueError("application publication requires a new kernel pass on this lease")
-        if (type(gate) is not dict or set(gate) != _GATE_FIELDS
-                or type(gate["version"]) is not int or gate["version"] != 1):
-            raise ValueError("unknown or incomplete Bend application gate")
-        if (type(gate["boundary"]) is not list or type(gate["rules"]) is not dict
-                or not isinstance(gate["python_image"], str)
-                or not re.fullmatch(r"sha256:[0-9a-f]{64}", gate["python_image"])):
-            raise ValueError("invalid application observations or unpinned Python image")
+        if (type(gate) is not dict or type(gate.get("version")) is not int
+                or type(gate.get("boundary")) is not list or type(gate.get("rules")) is not dict):
+            raise ValueError("invalid application observations")
         try:
             data = json.dumps(gate, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
             gate = json.loads(data, object_pairs_hook=_unique_pairs)  # validate the exact bytes being pinned
         except (TypeError, RecursionError) as exc:
             raise ValueError("expected JSON application evidence") from exc
-        _digest(gate["binary_sha256"])
-        if revision != _commit(gate["revision"]) or not self._gate_pins_match(gate, approval, cp):
+        _validate_gate_schema(gate)
+        if revision != gate["revision"] or not self._gate_pins_match(gate, approval, cp):
             raise ValueError("application result does not match approved kernel checkpoint")
-        base = _commit(gate["base"])
+        base = gate["base"]
         manifest = load_manifest(self._repo, approval.specs_dir, self._item)
         if not self._kernel(approval, cp, manifest):
             raise ValueError("missing or stale host kernel evidence")
         tree = _tree(self._repo, revision)
         if (gate["content_sha256"] != _content_sha256(tree, manifest.spec)
-                or base == revision or _read_git(self._repo, "merge-base", base, revision).strip() != base.encode()):
+                or _read_git(self._repo, "merge-base", base, revision).strip() != base.encode()):
             raise ValueError("wrong tested Git content or base")
         _committed_inputs(self._repo, manifest, tree)
         _test_evidence(self._repo, manifest, tree, gate)
         if _head(self._repo) != revision:
             raise ValueError("tested candidate is no longer HEAD")
+        # A crash can conservatively register an owner, never publish a v2 gate without discovery on resume.
+        if gate["version"] == 2:
+            _register_log_owner(self._repo, self._item, self._state_dir, revision)
         with self._db:
             if self._store("diagnostics", diagnostics) != cp.diagnostics_sha256:
                 raise ValueError("application diagnostics differ from the accepted kernel result")
@@ -801,13 +922,12 @@ class ItemLease:
         if data is not None:
             try:
                 gate = json.loads(data, object_pairs_hook=_unique_pairs)
+                _validate_gate_schema(gate)
             except (ValueError, RecursionError):
                 return None
-            if (isinstance(gate, dict) and set(gate) == _GATE_FIELDS
-                    and type(gate["version"]) is int and gate["version"] == 1):
-                kernel = self._blob("kernel", gate.get("kernel_sha256"))
-                if kernel is not None:
-                    return gate, kernel
+            kernel = self._blob("kernel", gate["kernel_sha256"])
+            if kernel is not None:
+                return gate, kernel
         return None
 
     def archived_inputs(self, gate_sha256):

@@ -2,6 +2,8 @@
 
 The factory stays in Python. For an enrolled item, passing `prove` only answers whether this candidate met its laws and application tests. Shipping it requires a second check of the actual pushed branch, a human's current GitHub review, a matching merge, and a successful smoke test.
 
+[Frappe package CI](bend-frappe.md) can rehearse the application witness on a disposable site. It does not activate a Frappe release or use the reference rollback journal.
+
 ## Before enabling a sandbox
 
 Use a dedicated operator-approved target repository and **disposable local deployment destination**. Do not use the upstream factory or its author's test bed as a writable acceptance target. Review the target's existing workflows and permissions: untrusted application code must not receive repository secrets, deployment credentials, a Docker socket, or access to the operator's state. Do not use a privileged shared runner for untrusted PR workflows.

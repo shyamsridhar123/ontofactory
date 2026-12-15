@@ -13,14 +13,26 @@ from ..pdd.bend_app_snapshot import GitInputs
 from .integrity import _commit
 
 
-def _origin(policy):
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9][A-Za-z0-9_.-]*", policy.repository):
+def _origin(repository):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9][A-Za-z0-9_.-]*", repository):
         raise ValueError("invalid operator GitHub repository")
-    return f"https://github.com/{policy.repository}.git", "https"
+    return f"https://github.com/{repository}.git", "https"
+
+
+# The credential protocol stays between Git and the operator's usual HTTPS helper. Only the helper
+# sees host credential configuration; the actual push still has no host rewrites or candidate config.
+_HOST_CREDENTIAL = (
+    '!f() { case "$1" in get) op=fill;; store) op=approve;; erase) op=reject;; *) return 1;; esac; '
+    'unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_CONFIG_GLOBAL '
+    'GIT_CONFIG_NOSYSTEM; '
+    'if test -n "$OF_GIT_GLOBAL"; then export GIT_CONFIG_GLOBAL="$OF_GIT_GLOBAL"; fi; '
+    'if test -n "$OF_GIT_NOSYSTEM"; then export GIT_CONFIG_NOSYSTEM="$OF_GIT_NOSYSTEM"; fi; '
+    'exec "$OF_GIT" -C "$OF_CREDENTIAL_CWD" credential "$op"; }; f'
+)
 
 
 @contextmanager
-def _transport(repo, policy, github):
+def _transport(repo, repository, github, *, legacy=False):
     with tempfile.TemporaryDirectory(prefix="ontofactory-release-git-") as raw:
         temp = Path(raw).resolve()
         if temp.is_relative_to(repo.resolve()):
@@ -28,12 +40,37 @@ def _transport(repo, policy, github):
         clone = temp / "candidate"
         clone.mkdir()
         plumbing = GitInputs(repo.resolve(), temp, time.monotonic() + 180)
-        url, protocol = _origin(policy)
+        url, protocol = _origin(repository)
 
         def git(*args, transport=None):
             env = {**plumbing.env, "HOME": str(temp), "XDG_CONFIG_HOME": str(temp),
                    "GIT_GRAFT_FILE": os.devnull, "GIT_ALLOW_PROTOCOL": transport or "", "GCM_INTERACTIVE": "never"}
-            if transport == "https":
+            legacy_auth = transport == "https" and legacy
+            if legacy_auth:
+                if args[0] != "push" or getattr(github, "token", None) is not None:
+                    raise ValueError("legacy log transport requires the original non-App GitHub identity")
+                for key in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "GH_CONFIG_DIR",
+                            "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"):
+                    value = os.environ.get(key)
+                    if value and value != os.devnull and (
+                            not Path(value).is_absolute() or Path(value).resolve().is_relative_to(repo.resolve())):
+                        raise ValueError("legacy credentials must come from the host, not the candidate")
+                    if key not in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"):
+                        if value:
+                            env[key] = value
+                        else:
+                            env.pop(key, None)
+                env.update(OF_GIT=Path(plumbing.exe).as_posix(), OF_CREDENTIAL_CWD=temp.as_posix(),
+                           OF_GIT_GLOBAL=os.environ.get("GIT_CONFIG_GLOBAL", ""),
+                           OF_GIT_NOSYSTEM=os.environ.get("GIT_CONFIG_NOSYSTEM", ""),
+                           GIT_CEILING_DIRECTORIES=str(temp.parent), GH_HOST="github.com", GH_PROMPT_DISABLED="1")
+                # Only this canonical, host-configured HTTPS push may inherit the legacy GitHub sign-in.
+                for key in ("GH_TOKEN", "GITHUB_TOKEN"):
+                    if key in os.environ:
+                        env[key] = os.environ[key]
+                if "GIT_CONFIG_SYSTEM" in os.environ:
+                    env["GIT_CONFIG_SYSTEM"] = os.environ["GIT_CONFIG_SYSTEM"]  # ignored by the isolated push
+            elif transport == "https":
                 auth = github.git_env()
                 if not auth or auth.get("GIT_CONFIG_KEY_0") != "http.https://github.com/.extraheader":
                     raise ValueError("Bend releases require an authenticated factory GitHub App")
@@ -42,6 +79,8 @@ def _transport(repo, policy, github):
             fixed = ["core.hooksPath=" + os.devnull, "core.fsmonitor=false", "core.autocrlf=false",
                      "core.protectNTFS=true", "core.symlinks=false", "credential.helper=", "gc.auto=0",
                      "submodule.recurse=false", "http.followRedirects=false", "fetch.fsckObjects=true"]
+            if legacy_auth:
+                fixed.extend(("credential.useHttpPath=true", "credential.https://github.com.helper=" + _HOST_CREDENTIAL))
             command = [plumbing.exe, "--no-pager", "--no-replace-objects", "-C", str(clone),
                        *(v for setting in fixed for v in ("-c", setting)), *args]
             result = bend_cell._capture(command, temp, env, time.monotonic() + 120, 65536)
@@ -62,8 +101,8 @@ def _branch(git, name):
     return ref
 
 
-def _push(repo, policy, github, head, *, branch=None, log_item=None, expected_head=None):
-    with _transport(repo, policy, github) as (_, git, url, protocol):
+def _push(repo, repository, github, head, *, branch=None, log_item=None, legacy=False, expected_head=None):
+    with _transport(repo, repository, github, legacy=legacy) as (_, git, url, protocol):
         if log_item is None:
             ref = _branch(git, branch)
         else:
@@ -83,18 +122,40 @@ def _push(repo, policy, github, head, *, branch=None, log_item=None, expected_he
 
 def push_head(repo, policy, github, branch, head, *, expected_head=None):
     """Only transport the receipt commit. No forced update or credential in the source checkout."""
-    _push(repo, policy, github, head, branch=branch, expected_head=expected_head)
+    _push(repo, policy.repository, github, head, branch=branch, expected_head=expected_head)
 
 
-def push_log(repo, policy, github, item, head):
+def push_log(repo, repository, github, item, head, *, legacy=False):
     """Publish a factory log object to the operator-selected repository, not a configurable remote."""
-    _push(repo, policy, github, head, log_item=item)
+    _push(repo, repository, github, head, log_item=item, legacy=legacy)
+
+
+def log_boundary(repo, head, protected):
+    """Parents at which the outgoing graph first enters protected history. Proving each covers their ancestors."""
+    from .bend_state import _read_git
+
+    try:
+        if _read_git(repo, "rev-parse", "--is-shallow-repository").strip() != b"false":
+            return None
+        tips, common = list(protected), set()
+        deadline = time.monotonic() + 30
+        for start in range(0, len(tips), 128):  # also bound argv on Windows
+            if time.monotonic() >= deadline:
+                return None
+            rows = _read_git(repo, "-c", "core.commitGraph=false", "rev-list", "--boundary", _commit(head),
+                             "--not", *map(_commit, tips[start:start + 128]), "--").decode("ascii").splitlines()
+            if not rows:  # no outgoing-only commits: the entire head is already in a protected history
+                return {head}
+            common.update(_commit(row[1:]) for row in rows if row.startswith("-"))
+        return common
+    except (ValueError, OSError):
+        return None
 
 
 @contextmanager
 def remote_checkout(repo, policy, github, branch, head, base=None):
     """Read back the actual pushed branch (and, for CI, base) before exposing any candidate files."""
-    with _transport(repo, policy, github) as (clone, git, url, protocol):
+    with _transport(repo, policy.repository, github) as (clone, git, url, protocol):
         refs = [_branch(git, branch) + ":refs/ontofactory/candidate"]
         if base is not None:
             refs.append(_branch(git, policy.base_branch) + ":refs/ontofactory/base")
