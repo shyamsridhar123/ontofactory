@@ -44,6 +44,12 @@
   <a href="docs/commands.md">Commands</a>
 </p>
 
+<p align="center">
+  <a href="docs/assets/rubber-hose-explainer.mp4"><img src="docs/assets/rubber-hose-explainer.avif" alt="One Map, a 92-second rubber hose cartoon with subtitles. A note says that big discounts need a manager's OK. The ontology is a map of the business's records, roles and rules, and every agent reads it. A router reads a GitHub issue from Larkspur Field Supply, a fictitious firm, and sends it to the proof lane because it touches money. The factory writes no code until a simulated approver answers its decision card. An executable spec checks the code, and the pull request merges, deploys and passes a smoke test." width="100%"></a>
+  <br>
+  <sub>The loop is silent. The <a href="docs/assets/rubber-hose-explainer.mp4">MP4 file</a> (1:32, 16 MB) has the narration and the music.</sub>
+</p>
+
 > [!WARNING]
 > ontofactory is experimental and is not ready for production use. Its commands, files and settings can change in any version. In a configured Python sandbox, `[approval] approver` can let a shift merge and deploy test-lane work with no person present, and [three gaps](#lights-out) in its guards are still open. Use a sandbox you are authorized to change, not the upstream factory or its author's test bed. The [MIT License](LICENSE) provides no warranty.
 
