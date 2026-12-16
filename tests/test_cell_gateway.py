@@ -206,6 +206,30 @@ def test_the_log_holds_no_body_and_no_token(cell):
     assert [line["status"] for line in logged(gw)] == [200, 403]
 
 
+@pytest.mark.parametrize("stream", [False, True])
+def test_meter_can_match_a_reply_without_logging_message_ids_or_content(metered, stream):
+    import hashlib
+    base, upstream, gw = metered
+    ident = "msg_private_observation"
+    if stream:
+        upstream.chunks = [METERED[0].replace(b'"message":{', b'"message":{"id":"' + ident.encode() + b'",'),
+                           *METERED[1:]]
+    else:
+        upstream.body = json.dumps(dict(type="message", id=ident, usage=COUNTS, content=SECRET)).encode()
+    assert call(f"{base}/anthropic/v1/messages", messages())[0] == 200
+    row, = logged(gw)
+    assert row["message_id_sha256"] == hashlib.sha256(ident.encode()).hexdigest()
+    assert row["usage"] == COUNTS and row["cost_usd"] == pytest.approx(COST)
+    assert not any(value in gw.log_file.read_text(encoding="utf-8") for value in (ident, SECRET, TOKEN))
+
+
+def test_ambiguous_ids_do_not_change_usage_or_identify_a_reply():
+    a = METERED[0].replace(b'"message":{', b'"message":{"id":"first",')
+    b = a.replace(b"first", b"second")
+    for data in (a + b, a + a, a.replace(b'"first"', b'123'), a.replace(b'"first"', b'"\\ud800"')):
+        assert gateway._accounting(data + b"".join(METERED[1:])) == (COUNTS, None)
+
+
 def test_the_token_counts_of_a_reply_are_read_from_a_stream_or_from_one_json_object():
     assert gateway.usage(b"".join(METERED)) == COUNTS
     assert gateway.usage(json.dumps({"type": "message", "usage": COUNTS}).encode()) == COUNTS
