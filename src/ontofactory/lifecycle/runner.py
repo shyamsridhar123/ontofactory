@@ -2552,7 +2552,7 @@ class PddProver:
         what the cell printed about them, because agent code in the cell can print anything (2026-12-06 review).
         Without a trusted_command the cell runs them with its own pytest."""
         from ..engine import claude
-        from ..pdd.verify import _run_test, command_argv as test_argv
+        from ..pdd.verify import command_argv as test_argv
 
         docker = claude.docker_cli()
         if not docker:
@@ -2575,8 +2575,8 @@ class PddProver:
                     raise StageError(f"the prove cell listed other trusted tests than the frozen contracts.py names: "
                                      f"{listed!r:.300}")
                 env = command_env(self.pass_env)  # [tests] pass_env, as for the other [tests] commands (#35)
-                options["trusted_results"] = {t: list(_run_test(test_argv(self.trusted_command, t), self.repo,
-                                                                600.0, pytest=False, env=env)) for t in tests}
+                options["trusted_results"] = {t: _host_test(test_argv(self.trusted_command, t), self.repo, env)
+                                              for t in tests}
             proof = Proof(**self._in_cell(docker, work, spec, options))
             if entries:
                 results = options["trusted_results"]
@@ -2608,6 +2608,24 @@ class PddProver:
         if proc.returncode != 0:
             raise StageError(f"prove could not run in the prove cell: {_tail(proc.stderr, lines=8)}")
         return json.loads(_last_line(proc.stdout))
+
+
+def _host_test(argv: list[str], cwd: Path, env: Mapping[str, str]) -> list[str]:
+    """[status, detail] of one trusted test that the prove cell's host runs, as pdd.verify._run_test reports it, with
+    env for its environment. _run_test has no env argument, and tools/bend_eval_python.py pins the bytes of
+    pdd/verify.py for its measurement, so the runner keeps this copy."""
+    from ..pdd.verify import _err, outcome
+
+    try:  # stdin=DEVNULL: a trusted test reads nothing
+        proc = subprocess.run(argv, cwd=cwd, capture_output=True, encoding="utf-8", errors="replace", timeout=600.0,
+                              stdin=subprocess.DEVNULL, env=env)
+    except subprocess.TimeoutExpired:
+        return ["failed", "timed out after 600 s"]
+    except OSError as exc:
+        return ["not run", _err(exc)]
+    output = (proc.stdout + "\n" + proc.stderr).strip()
+    tail = (output.splitlines() or [f"exit code {proc.returncode}"])[-1]
+    return [outcome(output, proc.returncode, pytest=False), tail]
 
 
 _TEST_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./\\-]*\.py(::[A-Za-z_][A-Za-z0-9_]*)+")

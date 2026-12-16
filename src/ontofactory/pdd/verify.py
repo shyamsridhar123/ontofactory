@@ -29,7 +29,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -513,13 +513,11 @@ def command_argv(template: Sequence[str], test: str) -> list[str]:
 
 
 
-def _run_test(argv: list[str], cwd: str | Path, timeout: float, pytest: bool,
-              env: Mapping[str, str] | None = None) -> tuple[str, str]:
+def _run_test(argv: list[str], cwd: str | Path, timeout: float, pytest: bool) -> tuple[str, str]:
     try:
         # stdin=DEVNULL: a trusted test reads nothing, and must not inherit a caller's pipe that may close.
-        # env None: this process's environment. The prove cell's host gives command_env (lifecycle/runner.py).
         proc = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                              timeout=timeout, stdin=subprocess.DEVNULL, env=env)
+                              timeout=timeout, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         return "failed", f"timed out after {timeout:g} s"
     except OSError as e:
