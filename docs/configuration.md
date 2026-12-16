@@ -90,7 +90,7 @@ crosshair = "../ontofactory/.tools/verify/Scripts/crosshair.exe"
 | `[tests]` | `command` | this interpreter's pytest | Repository tests on the Python path. For Bend, leave all three `[tests]` commands unset; the gate runs isolated pytest itself. |
 | | `trusted_command` | this interpreter's pytest | One trusted-boundary test: `{test}` is its id, `{module}` the dotted module of its file and `{name}` its last `::` part |
 | | `reset_command` | empty | Runs before and after a test run at the base, so the base gets a fresh test environment |
-| | `pass_env` | empty | The names of variables from the factory's environment that the three `[tests]` commands and prove on the host also get. Without a name here, they get only the system variables that the engine keeps, such as `PATH`, `TEMP` and the home folder. See [the commands' environment](DESIGN.md#where-agent-written-code-runs) |
+| | `pass_env` | empty | The names of variables from the factory's environment that the three `[tests]` commands also get when the runner starts them. Prove with `[engine] cell` off gets them too. Without a name here, these commands get only the system variables that the engine keeps, such as `PATH`, `TEMP` and the home folder. See [the commands' environment](DESIGN.md#where-agent-written-code-runs) |
 | `[engine]` | `command` | `claude` | The pinned Claude Code binary |
 | | `model` | empty | The Foundry deployment; the engine needs it |
 | | `max_turns` | 60 | Turns per agent call |

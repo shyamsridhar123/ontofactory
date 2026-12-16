@@ -210,8 +210,8 @@ class RepoTestsConfig:
     # run before verify runs tests at the base and again after, so the base gets a fresh test environment and the
     # head does not inherit it (for example bash sandbox/test-app.sh --drop); empty: nothing is reset
     reset_command: str = ""
-    # names of variables from the factory's environment that these commands and the host's prove get on top of
-    # host_env(), never the whole environment (lifecycle/runner.py command_env)
+    # names of variables from the factory's environment that these commands get on top of host_env() when the runner
+    # starts them, as does prove with [engine] cell off (lifecycle/runner.py command_env)
     pass_env: list[str] = field(default_factory=list)
 
 

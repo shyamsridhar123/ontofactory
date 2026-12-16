@@ -2484,8 +2484,9 @@ class PddProver:
     interpreter (python -I, working directory outside the repo), so code the fix prompt changed is
     imported again, a mutant that hangs can be timed out, and no file in the repo can stand in for
     ontofactory or the standard library at startup. With cell set ([engine] cell) that interpreter runs in
-    the prove cell instead of on the host (_prove_in_cell). On the host it gets command_env(pass_env), where
-    pass_env is [tests] pass_env, because it runs [tests] trusted_command for the trusted tests."""
+    the prove cell instead of on the host (_prove_in_cell). pass_env is [tests] pass_env, because prove runs [tests]
+    trusted_command for the trusted tests. On the host that interpreter gets command_env(pass_env). In cell mode the
+    trusted tests run on the host with it."""
 
     def __init__(self, repo: str | Path, notes: Sequence[str] = (), timeout_s: float = 3600.0,
                  python: str = sys.executable, *, card_approvers: Sequence[str] = (),
@@ -2573,8 +2574,9 @@ class PddProver:
                 if (listed := self._in_cell(docker, work, spec, {"list_trusted": True})) != tests:
                     raise StageError(f"the prove cell listed other trusted tests than the frozen contracts.py names: "
                                      f"{listed!r:.300}")
+                env = command_env(self.pass_env)  # [tests] pass_env, as for the other [tests] commands (#35)
                 options["trusted_results"] = {t: list(_run_test(test_argv(self.trusted_command, t), self.repo,
-                                                                600.0, pytest=False)) for t in tests}
+                                                                600.0, pytest=False, env=env)) for t in tests}
             proof = Proof(**self._in_cell(docker, work, spec, options))
             if entries:
                 results = options["trusted_results"]

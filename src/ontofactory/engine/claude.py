@@ -463,8 +463,8 @@ def az_tenant(env: Mapping[str, str]) -> str | None:
 
 def host_env(names: Sequence[str] = ()) -> dict[str, str]:
     """The factory's environment cut to the KEEP names: what the docker and az CLIs get on the host in cell mode. Each
-    of names that the environment sets is kept too: a repository's command adds its section's pass_env (command_env in
-    lifecycle/runner.py)."""
+    name in names that the environment sets is kept too. A repository's command adds the pass_env list of its section
+    (command_env in lifecycle/runner.py)."""
     keep = KEEP.union(name.upper() for name in names)
     return {k: v for k, v in os.environ.items() if k.upper() in keep}
 
