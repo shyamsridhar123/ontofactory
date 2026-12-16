@@ -192,6 +192,8 @@ FAIL_TO_PASS, FAIL_TO_PASS_VERSION = "fail-to-pass", 1  # verify's test that fai
 FROZEN_CHECK, FROZEN_CHECK_VERSION = "frozen-check", 1  # a change to a check frozen with the spec, reviewed
 SAME_STRENGTH = "RESULT: same strength"  # the check reviewer's only reply that accepts a change
 NO_FAIL_TO_PASS = "no test the branch adds or changes fails on the base and passes on the branch"
+# the check a failed verify attempt's fingerprint names first: these two, FAIL_TO_PASS or a check rule id
+PROOF_CHECK, TESTS_CHECK = "proof", "repository-tests"
 CHECK_CONTEXT = "ontofactory/check"  # the commit status that ends verify: what fired, a failure only when a rule acted
 D0_CARD = """## D0: Does this change alter money or access logic?
 
@@ -943,7 +945,7 @@ class Runner:
         frozen = item.metrics.get("spec_hash")
         if not frozen:
             raise StageError("no frozen spec hash: decide has not passed")
-        attempts = 0
+        attempts, seen = 0, []  # seen: the fingerprint of each failed attempt
         while True:
             self._check_frozen(item, frozen)
             self._check_test_integrity(item)
@@ -953,11 +955,12 @@ class Runner:
             item.metrics["fix_attempts"] = attempts
             # The proof covers the target and the trusted tests; the rest of the repository's tests
             # run here too, so a regression outside them reaches the fix agent and not only CI.
-            suite_ok, summary, shown, detail = self._repo_tests()
+            suite_ok, summary, shown, detail, fingerprint = self._repo_tests()
             problems, findings = proof.problems() + ([] if suite_ok else [f"`{shown}` failed: {summary}"]), ""
+            fingerprint = PROOF_CHECK if proof.problems() else fingerprint  # the proof runs before the tests
             named, f2p = self._fail_to_pass(item) if not problems else (None, "")
             if not problems and not named:
-                problems = [NO_FAIL_TO_PASS]
+                problems, fingerprint = [NO_FAIL_TO_PASS], FAIL_TO_PASS
             if not problems:
                 (spec_dir / RECEIPT_FILE).write_text(f"{proof.receipt_md.rstrip()}\n\n{f2p}\n", encoding="utf-8",
                                                      newline="\n")
@@ -967,17 +970,19 @@ class Runner:
                 acted, said = self._check(item)
                 if not acted:
                     break
-                problems = _flagged(acted)  # a block rule fails verify while it fires
+                problems, fingerprint = _flagged(acted), next(iter(acted))  # a block rule fails verify while it fires
                 findings = "\n".join(problems)
+            seen.append(fingerprint)
             if attempts >= self.config.pdd.max_fix_attempts:
-                raise StageError(f"still failing after {attempts} fix attempt(s): " + "; ".join(problems))
+                raise StageError(_repeats(f"still failing after {attempts} fix attempt(s): " + "; ".join(problems),
+                                          seen))
             attempts += 1
             values = {**self._fix_values(item, proof), "check_findings": findings,
                       "fail_to_pass": "" if named else f2p}
             if not suite_ok:
                 suite = f"`{shown}`:" + chr(10) + (detail or summary)
                 values["failing_tests"] = chr(10).join(filter(None, [values["failing_tests"], suite]))
-            self._fix(item, values, problems, attempts)
+            self._fix(item, values, problems, attempts, fingerprint)
         item.metrics["verified_sha"] = self._git("rev-parse", "HEAD")
         counts = ", ".join(f"{v} {k}" for k, v in proof.receipt.items() if k != "requirements")
         return "passed", (f"{counts}; mutation score {proof.mutation_score}; `{shown}` passed ({summary}); "
@@ -1110,16 +1115,16 @@ class Runner:
     def _verify_tests(self, item: Item) -> tuple[str, str]:
         """Test lane: the repository tests, with the fix loop; the receipt says no proof was attempted. R-MONEY or
         R-ACCESS acting here moves the item to the proof lane (_check_escalate) instead of calling the fix agent."""
-        attempts = 0
+        attempts, seen = 0, []  # seen: the fingerprint of each failed attempt
         while True:
             self._check_test_integrity(item)
             self._check_frozen_checks(item)
-            passed, summary, shown, detail = self._repo_tests()
+            passed, summary, shown, detail, fingerprint = self._repo_tests()
             item.metrics["fix_attempts"] = attempts
             problems, findings = ([] if passed else [f"`{shown}` failed: {summary}"]), ""
             named, f2p = self._fail_to_pass(item) if passed else (None, "")
             if passed and not named:
-                problems = [NO_FAIL_TO_PASS]
+                problems, fingerprint = [NO_FAIL_TO_PASS], FAIL_TO_PASS
             if not problems:
                 receipt = "\n".join(["## Receipt", "", *_sandbox_notes(self.config), "",
                                      "Test lane: the router judged this an ordinary change, so the factory attempted "
@@ -1133,18 +1138,19 @@ class Runner:
                     break
                 if moved := [rule for rule in LANE_RULES if rule in acted]:
                     return self._check_escalate(item, moved, said)
-                problems = _flagged(acted)  # a block rule fails verify while it fires
+                problems, fingerprint = _flagged(acted), next(iter(acted))  # a block rule fails verify while it fires
                 findings = "\n".join(problems)
+            seen.append(fingerprint)
             if attempts >= self.config.pdd.max_fix_attempts:
-                raise StageError((f"still failing after {attempts} fix attempt(s): " + "; ".join(problems)) if passed
-                                 else f"repository tests still failing after {attempts} fix attempt(s): `{shown}`: "
-                                      f"{summary}")
+                raise StageError(_repeats((f"still failing after {attempts} fix attempt(s): " + "; ".join(problems))
+                                          if passed else f"repository tests still failing after {attempts} fix "
+                                                         f"attempt(s): `{shown}`: {summary}", seen))
             attempts += 1
             values = {**self._values(item), "counterexamples": "", "surviving_mutants": "",
                       "failing_tests": "" if passed else f"`{shown}`:" + chr(10) + (detail or summary),
                       "uncovered_requirements": "", "vacuous_clauses": "", "check_findings": findings,
                       "fail_to_pass": "" if named else f2p}
-            self._fix(item, values, problems, attempts)
+            self._fix(item, values, problems, attempts, fingerprint)
         item.receipt = dict.fromkeys(("proved", "checked", "trusted", "uncovered"), 0)
         item.metrics["mutation_score"] = None
         item.metrics["verified_sha"] = self._git("rev-parse", "HEAD")
@@ -1303,7 +1309,9 @@ class Runner:
         return "skipped", (f"{said}; {', '.join(rules)} acted in the test lane, so the item moved to the proof lane "
                            "and plans again there")
 
-    def _fix(self, item: Item, values: dict, problems: list[str], attempt: int) -> None:
+    def _fix(self, item: Item, values: dict, problems: list[str], attempt: int, fingerprint: str) -> None:
+        """One fix agent call for a failed verify attempt. Its fix line names the attempt's commit and the
+        fingerprint of the failure it fixes (failure_fingerprint)."""
         prompt, brief = self._render("fix", values, FIX_REQUIRED)
         cards = self._cards_bytes(item)
         before, upstream = self._snapshot(), upstream_digest(self.repo)
@@ -1320,7 +1328,7 @@ class Runner:
             guard = exc
         finally:  # the fix line names the attempt's commit, so it comes after the commit
             if result is not None:
-                self._agent_line(item, "fix", brief, result, commit=commit)
+                self._agent_line(item, "fix", brief, result, commit=commit, fingerprint=fingerprint)
                 self._anchor()
         self._raise_stop(guard)
         _require_ok(result)
@@ -1352,10 +1360,11 @@ class Runner:
             raise StageError(f"refused: {self._spec_rel(item)} changed after decide (frozen {frozen[:12]}, now "
                              f"{current[:12]}{moved}); restore it, or answer the new cards and restart from plan")
 
-    def _repo_tests(self) -> tuple[bool, str, str, str]:
-        """(passed, output tail, command as shown, failure detail) for the repository tests ([tests] command).
-        The detail adds the distinct exception lines from the whole output, which a verbose traceback
-        pushes far above the tail (LFS-3: the fix agent saw only the summary and guessed)."""
+    def _repo_tests(self) -> tuple[bool, str, str, str, str]:
+        """(passed, output tail, command as shown, failure detail, fingerprint) for the repository tests ([tests]
+        command). The detail adds the distinct exception lines from the whole output, which a verbose traceback
+        pushes far above the tail (LFS-3: the fix agent saw only the summary and guessed). A failed run's fingerprint
+        names its first failing test and exception type (failure_fingerprint); a passed run's is empty."""
         from ..pdd.verify import summary_counts
 
         command = self.config.tests.command
@@ -1365,13 +1374,14 @@ class Runner:
             proc = subprocess.run(argv, cwd=self.repo, capture_output=True, encoding="utf-8", errors="replace",
                                   timeout=self.timeout_s)
         except subprocess.TimeoutExpired:
-            return False, f"timed out after {self.timeout_s:g} s", shown, ""
+            return False, f"timed out after {self.timeout_s:g} s", shown, "", TESTS_CHECK
         except OSError as exc:
-            return False, f"could not start: {exc}", shown, ""
+            return False, f"could not start: {exc}", shown, "", TESTS_CHECK
         output = proc.stdout + "\n" + proc.stderr
         counts = summary_counts(output)
-        passed = proc.returncode == 0 and (counts is None or counts.get("passed", 0) > 0)
-        return passed, _tail(output), shown, ("" if passed else failure_excerpt(output))
+        if proc.returncode == 0 and (counts is None or counts.get("passed", 0) > 0):
+            return True, _tail(output), shown, "", ""
+        return False, _tail(output), shown, failure_excerpt(output), failure_fingerprint(TESTS_CHECK, output)
 
     # ------------------------------------------------------------ guards around agent runs
     def _snapshot(self) -> dict[str, bytes | None]:
@@ -2264,6 +2274,30 @@ def failure_excerpt(output: str, limit: int = 10) -> str:
     lines = [_clip(x, 400) for x in found[-limit:]]
     tail = _tail(output, lines=8)
     return chr(10).join(["Exception lines:", *lines, "", f"Output tail: {tail}"]) if lines else tail
+
+
+_FAILED_TEST = re.compile(r"(?:FAILED|ERROR) (\S+?\.py(?:::\S*)?)(?=\s|$)")  # a test id in pytest's short test summary
+_CRASH_LINE = re.compile(r"\S+\.py:\d+: ([A-Za-z_][\w.]*)")  # pytest's `path:line: ExceptionType` under a failure
+
+
+def failure_fingerprint(check: str, output: str = "") -> str:
+    """The fingerprint of a failed verify attempt: the check that failed, the first failing test id and the first
+    exception type in the check's output, joined by |, without empty parts at the end. pytest's short test summary
+    gives the test id. pytest's `path:line: ExceptionType` line gives the type, or else the first exception line that
+    failure_excerpt keeps. No message, line number or other output text goes in, so one failure keeps one fingerprint
+    across attempts and items."""
+    lines = [line.strip() for line in _ANSI.sub("", output).splitlines()]
+    test = next((m[1] for m in map(_FAILED_TEST.match, lines) if m), "")
+    error = (next((m[1] for m in map(_CRASH_LINE.fullmatch, lines) if m), "")
+             or next((m[0] for m in map(_EXCEPTION_LINE.match, lines) if m), ""))
+    return "|".join((check, test, error)).rstrip("|")
+
+
+def _repeats(evidence: str, seen: list[str]) -> str:
+    """The evidence of a verify that gave up, then how many of its failed attempts had the last one's fingerprint.
+    The evidence is clipped first, so the count stays inside a stage's 2,000 characters."""
+    count = f"; {seen.count(seen[-1])} attempt(s) had fingerprint {seen[-1]}"
+    return _clip(evidence, 2000 - len(count)) + count
 
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")

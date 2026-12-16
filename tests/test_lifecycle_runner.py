@@ -1627,7 +1627,7 @@ def test_repo_tests_launch_the_path_resolved_program(f, monkeypatch):
 
     monkeypatch.setattr(runner_mod.subprocess, "run", fake_run)
     f.config.tests.command = "bash sandbox/test-app.sh"
-    passed, _, _, _ = f.runner()._repo_tests()
+    passed, *_ = f.runner()._repo_tests()
     assert seen["argv"][0] == "/opt/git/bin/bash" and passed
 
 
@@ -1649,6 +1649,18 @@ def test_failure_excerpt_surfaces_the_exception_buried_above_the_summary():
     assert "frappe.exceptions.ValidationError: Sales Order SAL-1 already exists against PO X" in text
     assert "FAILED (errors=1)" in text
     assert text.count("ValidationError") == 1
+
+
+def test_a_fingerprint_of_output_without_pytest_lines_takes_the_type_of_the_first_exception_line():
+    """A test runner such as Frappe's prints no pytest summary (LFS-3): the fingerprint keeps the check and the first
+    exception type, with no test id and no message (#57)."""
+    from ontofactory.lifecycle.runner import failure_fingerprint
+
+    output = chr(10).join(["Traceback (most recent call last):",
+                           "frappe.exceptions.ValidationError: Sales Order SAL-1 already exists against PO X",
+                           "KeyError: 'SO-7'", "Ran 5 tests in 7.5s", "FAILED (errors=1)"])
+    assert failure_fingerprint("repository-tests", output) == "repository-tests||frappe.exceptions.ValidationError"
+    assert failure_fingerprint("fail-to-pass") == "fail-to-pass"
 
 
 def test_tail_strips_terminal_colour_codes():
