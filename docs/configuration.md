@@ -87,8 +87,8 @@ crosshair = "../ontofactory/.tools/verify/Scripts/crosshair.exe"
 | `[pdd]` | `specs_dir` | `specs` | Where item specs live |
 | | `max_fix_attempts` | 3 | Python fix attempts per verify; for Bend, the operator records the repair allowance for the approved contract, and a restart does not replenish it |
 | | `bend_items` | `[]` | Explicit item IDs that require Bend. Enrollment is not inferred from a proof file. See [the v1 contract](bend-manifest.md). |
-| `[tests]` | `command` | this interpreter's pytest | Repository tests on the Python path. For Bend, leave all three `[tests]` commands unset; the gate runs isolated pytest itself. |
-| | `trusted_command` | this interpreter's pytest | One trusted-boundary test: `{test}` is its id, `{module}` the dotted module of its file and `{name}` its last `::` part |
+| `[tests]` | `command` | this interpreter's pytest | Repository tests on the Python path. The default runs this interpreter with `-m pytest -q -p no:cacheprovider --color=no -o xfail_strict=true`. `-o xfail_strict=true` overrides the repository's own setting, so a test marked xfail that passes fails the run, unless its marker sets `strict=False`. For Bend, leave all three `[tests]` commands unset; the gate runs isolated pytest itself. |
+| | `trusted_command` | this interpreter's pytest | One trusted-boundary test: `{test}` is its id, `{module}` the dotted module of its file and `{name}` its last `::` part. The default is the `command` default with the test id at the end |
 | | `reset_command` | empty | Runs before and after a test run at the base, so the base gets a fresh test environment |
 | `[engine]` | `command` | `claude` | The pinned Claude Code binary |
 | | `model` | empty | The Foundry deployment; the engine needs it |

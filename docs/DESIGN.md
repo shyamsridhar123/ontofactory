@@ -571,7 +571,7 @@ The factory records, per item:
 - failed agent calls: no accounting record, such as a refusal, a start failure or a call cut off before its first record. They are counted, never added as zero usage;
 - routing probabilities and abstentions;
 - clauses proved, checked, trusted and uncovered, and the mutation score;
-- fix attempts, and the fix attempts that ended `RESULT: fixed` while the next verify run still failed (`fixed_then_failed`);
+- fix attempts, and the fix attempts that ended `RESULT: fixed` while the next verify run still failed (`fixed_then_failed`; [metrics](commands.md#metrics) lists the failures that count);
 - CI duration and result, the deploy result and the smoke result;
 - incidents within the run that suspect the item's pull request (change failure).
 

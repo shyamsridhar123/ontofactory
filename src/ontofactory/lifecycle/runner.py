@@ -948,7 +948,6 @@ class Runner:
         if not frozen:
             raise StageError("no frozen spec hash: decide has not passed")
         attempts, fixed = 0, False
-        item.metrics["fixed_then_failed"] = 0  # fix attempts that said FIXED and whose next verify run failed
         while True:
             self._check_frozen(item, frozen)
             self._check_test_integrity(item)
@@ -956,6 +955,8 @@ class Runner:
             proof = self.prover.prove(spec_dir)
             item.receipt, item.metrics["mutation_score"] = dict(proof.receipt), proof.mutation_score
             item.metrics["fix_attempts"] = attempts
+            if not attempts:  # reset with fix_attempts, so both counts describe this verify loop
+                item.metrics["fixed_then_failed"] = 0  # fix attempts that said FIXED and whose next verify run failed
             # The proof covers the target and the trusted tests; the rest of the repository's tests
             # run here too, so a regression outside them reaches the fix agent and not only CI.
             suite_ok, summary, shown, detail = self._repo_tests()
@@ -1117,12 +1118,13 @@ class Runner:
         """Test lane: the repository tests, with the fix loop; the receipt says no proof was attempted. R-MONEY or
         R-ACCESS acting here moves the item to the proof lane (_check_escalate) instead of calling the fix agent."""
         attempts, fixed = 0, False
-        item.metrics["fixed_then_failed"] = 0  # fix attempts that said FIXED and whose next verify run failed
         while True:
             self._check_test_integrity(item)
             self._check_frozen_checks(item)
             passed, summary, shown, detail = self._repo_tests()
             item.metrics["fix_attempts"] = attempts
+            if not attempts:  # reset with fix_attempts, so both counts describe this verify loop
+                item.metrics["fixed_then_failed"] = 0  # fix attempts that said FIXED and whose next verify run failed
             problems, findings = ([] if passed else [f"`{shown}` failed: {summary}"]), ""
             named, f2p = self._fail_to_pass(item) if passed else (None, "")
             if passed and not named:
@@ -1879,7 +1881,8 @@ class Runner:
 
     def _test_command_note(self) -> str:
         """The command verify runs for the repository tests, and whether the code agents' Bash rules (AGENT_FORMS) let
-        them run it inside their own call. In the agent cell they run it with the cell's Python, not verify's."""
+        them run it inside their own call. In the agent cell they run it with the cell's Python, not verify's. On the
+        host the default's `python` is the first one on PATH, and verify runs the default with sys.executable."""
         shown = self._suite_shown()
         said = f"Verify runs the repository tests with `{shown}`."
         if not any(shown == form or shown.startswith(form + " ") for form in AGENT_FORMS):
@@ -1888,6 +1891,9 @@ class Runner:
         if self.config.engine.cell:
             return (f"{said} You can run it in the agent cell, but the cell's Python is not the one verify uses: it "
                     "has only pytest and its dependencies.")
+        if not self.config.tests.command:
+            return (f"{said} You can run it, but your `python` comes from PATH and may not be the Python that verify "
+                    "uses.")
         return f"{said} You can run that command as written."
 
     def _protected_note(self, item: Item) -> str:

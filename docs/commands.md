@@ -182,7 +182,14 @@ ontofactory receipt SALE --repo TARGET
 
 `metrics` summarizes [`factory-runs/lifecycle.json`](DESIGN.md#lifecyclejson): items by lane, abstentions, agent cost, change failure rate, escaped defects, and per item the stage results, receipt counts and lead time. `--router` adds the local router's scores on the held-out set.
 
-Each item's metrics include `fix_attempts` and `fixed_then_failed`. `fixed_then_failed` counts the fix attempts that ended `RESULT: fixed` while the next verify run still failed. It shows how often the agent's own test run and verify disagree. Both counts cover the last verify loop only.
+Each item's metrics include `fix_attempts` and `fixed_then_failed`. `fixed_then_failed` counts the fix attempts that ended `RESULT: fixed` when the next verify run failed for one of these reasons:
+
+- The repository tests failed.
+- In the proof lane, the proof found a problem, such as a refuted clause.
+- No test failed on the base and passed on the branch.
+- A block-mode check rule fired.
+
+A refusal that stops verify, such as a test-integrity refusal, adds nothing to the count. A move to the proof lane adds nothing either. The count shows how often the fix agent's report and verify disagree. Both counts cover the last verify loop only.
 
 ```bash
 ontofactory metrics --router --repo ../larkspur-erp

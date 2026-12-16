@@ -157,8 +157,8 @@ def refused(proc, result):
 
 # ---------------------------------------------------------------- argv and environment
 def test_argv_matches_the_step_1_probe(ready, popen):
-    """Each runner tool list gets the argv probe_foundry.py built for every recorded call; the prompt goes to stdin
-    as UTF-8 bytes, with no shell."""
+    """Each runner tool list gets the argv probe_foundry.py built for every recorded call, less the probe's ruff rule
+    in the code list; the prompt goes to stdin as UTF-8 bytes, with no shell."""
     e = engine(ready)
     assert e.argv(CODE_TOOLS, 60) == [ready, *PROBE_CODE]
     assert e.argv(PLAN_TOOLS, 60) == [ready, *PROBE_PLAN]

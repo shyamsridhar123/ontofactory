@@ -104,7 +104,7 @@ The receipt also lists each requirement that an answered decision card may have 
 
 Verify runs the tests with three `[tests]` commands. `command` runs the repository tests, `trusted_command` runs one test alone, and `reset_command` resets the test environment around a run at the base. When `command` or `trusted_command` is empty, verify runs this interpreter's pytest, with the same flags for both.
 
-An implement, implement_test or fix agent can run one of these commands inside its own call only when the command starts with `python -m pytest` or `pytest`. Its Bash rules allow no other test command. So the agent can run the defaults. It cannot run a script such as `bash sandbox/test-app.sh`, which the Larkspur sandbox uses for all three. The three prompts name the command that verify runs for the repository tests, and say when the agent cannot run it. With `[engine] cell` on, the agent runs it in the agent cell, whose Python has only pytest and its dependencies.
+An implement, implement_test or fix agent can run one of these commands inside its own call only when the command starts with `python -m pytest` or `pytest`. Its Bash rules allow no other test command. So the agent can run the defaults. On the host, verify runs the defaults with the factory's own Python, but the agent's `python` comes from PATH and can be another interpreter. The agent cannot run a script such as `bash sandbox/test-app.sh`, which the Larkspur sandbox uses for all three. The three prompts name the command that verify runs for the repository tests. They say when the agent cannot run it, and when the agent's Python can differ from verify's. With `[engine] cell` on, the agent runs it in the agent cell, whose Python has only pytest and its dependencies.
 
 ## Evidence labels
 
