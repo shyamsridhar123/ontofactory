@@ -49,12 +49,16 @@ a person answers a card. The runner's own git calls never run repository hooks o
 
 A call that stops the run. A call that is not counted (metrics.counted: it left no accounting record with all four
 token counts, a cost and raw events, and a lost sign-in or network would fail every later call the same way), a call
-whose raw events hold a credential shape, and a call during which .git/config or a file under .git/hooks/ changed
-stop the run as systemic: no other agent call starts, nothing the call changed is committed, and the stage fails with
-evidence that starts `systemic:` and names the call's line once it is written. Agent-written code also runs outside
-agent calls, and a repository's own commands may run it on the host (docs/DESIGN.md, "Where agent-written code
-runs"), so .git/config and .git/hooks/ must stay as run() found them: a change seen before a call starts refuses the
-call, and one seen when a stage ends fails the stage, both as systemic. The runner's own git never writes either.
+whose raw events hold a credential shape, and a call during which a file the git guard watches changed stop the run
+as systemic: no other agent call starts, nothing the call changed is committed, and the stage fails with evidence that
+starts `systemic:` and names the call's line once it is written. The git guard watches the files that tell a person's
+git which config and hooks to use. In git's common folder, which run() asks git for once, these are config,
+config.worktree, commondir and every file under hooks/. In each folder under its worktrees/ they are commondir and
+config.worktree. The checkout's .git counts too when it is a file. In a linked worktree the common folder is the main
+clone's .git. Agent-written code also runs outside agent calls, and a repository's own commands may run it on the
+host (docs/DESIGN.md, "Where agent-written code runs"), so these files must stay as run() found them: a change seen
+before a call starts refuses the call, and one seen when a stage ends fails the stage, both as systemic. The runner's
+own git writes none of them, except the check cell's folder under worktrees/, which it removes within the ci stage.
 Once the item's calls cost spend_ceiling_usd by Claude Code's estimates, the next call is refused, starting nothing.
 While STOP is set, or once the UTC day's agent calls cost [engine] day_cap_usd, the next call is refused too, and its
 stage waits for a later run instead of failing. In cell mode the day's cost is the model gateway's meter when that is
@@ -327,7 +331,8 @@ class Runner:
         self._published: set[str] = set()  # commits GitHub has
         self._stop: tuple[object, str] | None = None  # (result, why) of the call that stops this run (_call)
         self._stopped: str | None = None  # the stage evidence for it, naming its line once that is written
-        self._git_seen: dict | None = None  # .git/config and .git/hooks/ as run() found them (_call, _run_stage)
+        self._git_common: Path | None = None  # git's common folder, which _git_state asks git for once per run
+        self._git_seen: dict | None = None  # the git files _git_state reads, as run() found them (_call, _run_stage)
         self._day: tuple[str, float, float] = ("", 0.0, 0.0)  # (UTC day, its day_spent(), item spend) at run()
         self._paused = False  # a refused call (Paused) left a stage waiting: the run ends stopped
         self._bend_lease = None  # set only while a trusted host holds this enrolled item's lock
@@ -424,6 +429,7 @@ class Runner:
         self._ready(item_id)
         self._stop = self._stopped = None  # a rerun after a systemic stop is the protocol's to decide
         self._paused = False
+        self._git_common = None  # asked again for this run
         self._git_seen = self._git_state()
         person = self._person(approver_kind, active_minutes)
         if restart_from is not None and restart_from not in STAGES:  # observe is recorded once, and always kept
@@ -1885,10 +1891,9 @@ class Runner:
         """One agent call, counted in the item's metrics. Its log line is written once the stage's
         guards ran (_settle), or after the fix attempt's commit (_fix). Refused, starting nothing, once a call stopped
         the run (whatever the caller does next), once the item's calls cost the spend ceiling by Claude Code's
-        estimates, and as systemic when .git/config or .git/hooks/ differ from what run() found. A call that is not
-        counted, whose raw events hold a credential shape, or during which .git/config or a file under .git/hooks/
-        changed stops the run (_stop): no later agent call starts, and the stage fails as systemic once the call's line
-        is written."""
+        estimates, and as systemic when the git files _git_state reads differ from what run() found. A call that is not
+        counted, whose raw events hold a credential shape, or during which one of those files changed stops the run
+        (_stop): no later agent call starts, and the stage fails as systemic once the call's line is written."""
         if self._stop is not None:
             raise StageError(self._stopped or self._stop[1])
         if STOP_FILE.exists():
@@ -1932,12 +1937,22 @@ class Runner:
         return result
 
     def _git_state(self) -> dict[str, bytes | None]:
-        """.git/config and every file under .git/hooks/ in the clone, which a later git run by a person executes (a
-        hook, or an fsmonitor in config); the runner's own git disables both (_git_proc). A file that cannot be read,
+        """The files that tell a later git, run by a person, which config and hooks to use (module docstring, "A call
+        that stops the run"). That git executes a hook, or an fsmonitor in config; the runner's own git disables both
+        (_git_proc). A commondir or a .git file sends git to the folder it names. The common folder is asked for once
+        per run, so a pointer file rewritten later cannot move what this reads. Its files are named from the folder
+        that holds it, so .git/hooks/post-checkout is the main clone's in a linked worktree. A file that cannot be read,
         held locked by a process an agent started, say, reads as its error, so it shows as a change."""
-        git_dir = self.repo / ".git"
-        files = [git_dir / "config", *(p for p in (git_dir / "hooks").rglob("*") if p.is_file())]
-        return {p.relative_to(self.repo).as_posix(): _state_bytes(p) for p in files}
+        if self._git_common is None:
+            self._git_common = Path(self._git("rev-parse", "--path-format=absolute", "--git-common-dir"))
+        common = self._git_common
+        files = [common / "config", common / "config.worktree", common / "commondir",
+                 *(p for p in (common / "hooks").rglob("*") if p.is_file()),
+                 *(p / name for p in (common / "worktrees").glob("*") for name in ("commondir", "config.worktree"))]
+        state = {p.relative_to(common.parent).as_posix(): _state_bytes(p) for p in files}
+        if (dot_git := self.repo / ".git").is_file():
+            state[".git"] = _state_bytes(dot_git)
+        return state
 
     def _git_tree(self) -> dict[str, bytes | None]:
         """What an agent call in the cell may not change: every file under .git but logs/ and the index file, and the
@@ -2226,8 +2241,8 @@ def _changed(before: dict | None, after: dict) -> list[str]:
 
 
 def _git_moved(paths: Sequence[str], when: str) -> str:
-    return (f".git/config or .git/hooks/ changed {when} ({', '.join(paths)}): a hook or an fsmonitor there runs the "
-            "next time a person uses git in the clone, so restore them first")
+    return (f"{', '.join(paths)} changed {when}: the next git command a person runs in the clone uses the config and "
+            "hooks these files hold or name, so a hook or an fsmonitor there runs; restore them first")
 
 
 def _number(url: str | None) -> int | None:

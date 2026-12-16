@@ -2808,7 +2808,7 @@ def test_a_changed_git_config_or_hook_stops_the_run(f, path):
     f.engine.actions["plan"] = plant
     item = f.runner().run("LFS-1", issue=1)
     evidence = item.stage("plan").evidence
-    assert statuses(item)[-1] == ("plan", "failed") and evidence.startswith("systemic: ") and ".git/config" in evidence
+    assert statuses(item)[-1] == ("plan", "failed") and evidence.startswith("systemic: ") and f".git/{path}" in evidence
     assert [c.name for c in f.engine.calls] == ["plan"] and len(agent_calls(f)) == 1
 
 
