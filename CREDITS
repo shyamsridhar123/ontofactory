@@ -1,0 +1,50 @@
+ontofactory: the night shift, two factories you can run in the browser (Lemo-Opuscar, style rubber-hose)
+Made in code with Claude Code (Claude Opus 5.5).
+
+Content
+- The stage names and order, the three lanes, the keyword rule and its word lists, the fix agent's three tries
+  and the hash-chained log follow the ontofactory docs and src/ontofactory/router. Card D1 of the first issue
+  is shortened from larkspur-erp specs/LFS-1/decision-cards.md.
+- The ten facts on the Cedar Ridge Mill Map come from the NVIDIA Auto Ontology snapshot in
+  tests/fixtures/cedar_ridge/repo/.ontofactory/inferred/autoontology.json, which holds 73.
+- The timings, the pass and fail odds, the agent spend and the cards on the other issues are made up.
+- Larkspur Field Supply Co. and Cedar Ridge are fictitious. Their approvals are simulated. Nothing is sent to GitHub.
+
+Picture
+- The factory halls, their machines and the film damage are drawn in code (Canvas2D) for this site.
+- Ledger, Tappy, the Map, the note, the tin bots and the signpost are the original characters of the film
+  "One Map" (engine/chars.js, unchanged).
+- engine/toon.js, engine/parts.js and engine/lib.js are taken from the Lemo-Opuscar rubber-hose demo.
+  See the MIT notice below.
+
+Film (media/rubber-hose-explainer.mp4, the same file as docs/assets/rubber-hose-explainer.mp4)
+- "One Map", the 92-second rubber hose explainer of ontofactory, made in code on the Lemo-Opuscar library.
+- Music: an original score rendered with VS Chamber Orchestra: Community Edition and the Versilian Community
+  Sample Library, Versilian Studios, CC0 1.0. Foley is synthesized in code.
+- Voice: Kokoro TTS v1.0 (Apache-2.0), voice af_heart, run offline.
+
+Fonts (SIL Open Font License 1.1, license files in fonts/)
+- Shrikhand (Jonny Pinhorn), Limelight (Nicole Fally, Sorkin Type), IM Fell English SC (Igino Marini)
+
+Code taken from the Lemo-Opuscar rubber-hose demo is under this notice:
+
+Lemo-Opuscar
+Copyright (c) 2026 SecondFirst Pty Ltd, trading as LemoLab
+https://github.com/lemomo-ai/lemo-opuscar
+
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
+associated documentation files (the "Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the
+following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial
+portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT
+LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO
+EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+USE OR OTHER DEALINGS IN THE SOFTWARE.
