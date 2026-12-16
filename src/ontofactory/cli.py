@@ -177,7 +177,8 @@ def parser() -> argparse.ArgumentParser:
     command("shift", cmd_shift, "one scheduled pass: run at most one ready factory:go issue, unless STOP is set, "
                                 "the day cap is reached or another shift holds the lease")
 
-    p = command("metrics", cmd_metrics, "summarize factory-runs/lifecycle.json")
+    p = command("metrics", cmd_metrics, "summarize factory-runs/lifecycle.json, and count the fingerprints of failed "
+                                        "verify attempts in the factory log")
     p.add_argument("--router", action="store_true", help="also evaluate the local router on the held-out set")
 
     p = command("replay", cmd_replay, "recompute an item's decision lines in the factory log from the recorded "
@@ -744,10 +745,14 @@ def cmd_metrics(args, repo: Path, config) -> int:
 
     record = repo / RECORD_FILE
     run = load(record)
+    try:
+        found = fingerprints(rec for rec, _ in attempts.read(record.with_name(LOG_FILE)))
+    except ValueError as exc:  # a broken factory log costs the fingerprints only, not the summary of the record
+        found = {"error": str(exc)}
     out = {
         "record": record.as_posix(),
         "summary": summarize(run),
-        "fingerprints": fingerprints(rec for rec, _ in attempts.read(record.with_name(LOG_FILE))),
+        "fingerprints": found,
         "items": [{"id": i.id, "type": i.type, "lane": (i.route or {}).get("lane"), "pr_url": i.pr_url,
                    "stages": {s.name: s.status for s in i.stages}, "receipt": i.receipt, "metrics": i.metrics}
                   for i in run.items],

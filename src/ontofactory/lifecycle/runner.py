@@ -248,6 +248,23 @@ class Proof:
                 + [f"failing test {x}" for x in self.failed_tests]
                 + list(self.spec_problems))
 
+    def fingerprint(self, spec: str) -> str:
+        """proof, the id of the first problem in problems() order and the kind of that problem (failure_fingerprint).
+        A trusted test keeps its test id. A clause or requirement id gets the spec folder in front, as in
+        specs/LFS-1::C1, because each spec numbers its own, and a spec problem has the spec folder as its id. The ids
+        come from the evidence and the id lists, never from the text of a problem."""
+        evidence = self.evidence if isinstance(self.evidence, dict) else {}
+        clauses, trusted = ([r for r in evidence.get(k) or () if isinstance(r, dict)] for k in ("clauses", "trusted"))
+        kinds = (("refuted", self.refuted, [f"{spec}::{r.get('clause')}" for r in clauses
+                                            if r.get("status") in ("refuted", "error")]),
+                 ("uncovered", self.uncovered, [f"{spec}::{x}" for x in self.uncovered]),
+                 ("vacuous", self.vacuous, [f"{spec}::{x}" for x in self.vacuous]),
+                 ("untested", self.untested, [f"{spec}::{x}" for x in self.untested]),
+                 ("failing-test", self.failed_tests, [str(r.get("test")) for r in trusted
+                                                      if r.get("status") not in ("passed", "listed")]),
+                 ("spec-problem", self.spec_problems, [spec]))
+        return next((f"{PROOF_CHECK}|{next(iter(ids), '')}|{kind}" for kind, found, ids in kinds if found), PROOF_CHECK)
+
 
 class SystemClock:
     def now(self) -> datetime:
@@ -957,7 +974,8 @@ class Runner:
             # run here too, so a regression outside them reaches the fix agent and not only CI.
             suite_ok, summary, shown, detail, fingerprint = self._repo_tests()
             problems, findings = proof.problems() + ([] if suite_ok else [f"`{shown}` failed: {summary}"]), ""
-            fingerprint = PROOF_CHECK if proof.problems() else fingerprint  # the proof runs before the tests
+            if suite_ok and proof.problems():  # a failed suite keeps its fingerprint, with its test and exception type
+                fingerprint = proof.fingerprint(self._spec_rel(item))
             named, f2p = self._fail_to_pass(item) if not problems else (None, "")
             if not problems and not named:
                 problems, fingerprint = [NO_FAIL_TO_PASS], FAIL_TO_PASS
@@ -2276,21 +2294,40 @@ def failure_excerpt(output: str, limit: int = 10) -> str:
     return chr(10).join(["Exception lines:", *lines, "", f"Output tail: {tail}"]) if lines else tail
 
 
-_FAILED_TEST = re.compile(r"(?:FAILED|ERROR) (\S+?\.py(?:::\S*)?)(?=\s|$)")  # a test id in pytest's short test summary
+_FAILED_TEST = re.compile(r"(FAILED|ERROR) (\S+?\.py(?:::.*?)?)(?= - |$)")  # a test id in pytest's short test summary
+# unittest's line above the traceback of a failure, `ERROR: test_x (module.Class.test_x)`; Frappe's prints no colon
+_UNITTEST_TEST = re.compile(r"(?:FAIL|ERROR):?\s+(\w+) \(([\w.]+)\)")
 _CRASH_LINE = re.compile(r"\S+\.py:\d+: ([A-Za-z_][\w.]*)")  # pytest's `path:line: ExceptionType` under a failure
+_RULE = re.compile(r"={3,}(?: (.+?) =+)?")  # a pytest banner such as `=== FAILURES ===`, or unittest's line of =
 
 
 def failure_fingerprint(check: str, output: str = "") -> str:
     """The fingerprint of a failed verify attempt: the check that failed, the first failing test id and the first
-    exception type in the check's output, joined by |, without empty parts at the end. pytest's short test summary
-    gives the test id. pytest's `path:line: ExceptionType` line gives the type, or else the first exception line that
-    failure_excerpt keeps. No message, line number or other output text goes in, so one failure keeps one fingerprint
-    across attempts and items."""
+    exception type in the check's output, joined by |, without empty parts at the end. The test id is the first one
+    in pytest's short test summary, or else the dotted id on unittest's first FAIL or ERROR line. The type comes from
+    the part of the output that holds that test: pytest's `path:line: ExceptionType` line, or else the first exception
+    line that failure_excerpt keeps, with pytest's `E` marker taken off. Without a test id, the whole output gives the
+    type. No message, line number or other output text goes in, so one failure keeps one fingerprint across attempts
+    and items."""
     lines = [line.strip() for line in _ANSI.sub("", output).splitlines()]
-    test = next((m[1] for m in map(_FAILED_TEST.match, lines) if m), "")
-    error = (next((m[1] for m in map(_CRASH_LINE.fullmatch, lines) if m), "")
-             or next((m[0] for m in map(_EXCEPTION_LINE.match, lines) if m), ""))
+    test, part = "", lines
+    if found := next(filter(None, map(_FAILED_TEST.match, lines)), None):
+        # the FAILURES or ERRORS part of the output holds its tests in the order of the summary
+        test, banner = found[2], "FAILURES" if found[1] == "FAILED" else "ERRORS"
+        start = next((n for n, line in enumerate(lines) if (rule := _RULE.fullmatch(line)) and rule[1] == banner), None)
+        part = lines if start is None else _until_rule(lines[start + 1:])
+    elif found := next(filter(None, map(_UNITTEST_TEST.match, lines)), None):
+        name, test = found[1], found[2]
+        test = test if test.endswith(f".{name}") else f"{test}.{name}"  # before Python 3.11 the id has no method name
+        part = _until_rule(lines[lines.index(found.string) + 1:])
+    error = (next((m[1] for m in map(_CRASH_LINE.fullmatch, part) if m), "")
+             or next((m[0] for m in (_EXCEPTION_LINE.match(re.sub(r"^E\s+", "", x)) for x in part) if m), ""))
     return "|".join((check, test, error)).rstrip("|")
+
+
+def _until_rule(lines: list[str]) -> list[str]:
+    """lines up to the next pytest banner or unittest line of =, where the next part of a test run's output starts."""
+    return lines[:next((n for n, line in enumerate(lines) if _RULE.fullmatch(line)), len(lines))]
 
 
 def _repeats(evidence: str, seen: list[str]) -> str:

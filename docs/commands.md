@@ -180,7 +180,9 @@ ontofactory receipt SALE --repo TARGET
 
 ## metrics
 
-`metrics` summarizes [`factory-runs/lifecycle.json`](DESIGN.md#lifecyclejson): items by lane, abstentions, agent cost, change failure rate, escaped defects, and per item the stage results, receipt counts and lead time. Under `fingerprints`, it counts the [fingerprints](DESIGN.md#verification) on the fix lines of the factory log, one for each failed verify attempt that the fix agent got. Each fingerprint gets `attempts`, the number of fix lines that name it, and `items`, the number of items with those lines. A log whose hash chain is broken fails the command. `--router` adds the local router's scores on the held-out set.
+`metrics` summarizes [`factory-runs/lifecycle.json`](DESIGN.md#lifecyclejson): items by lane, abstentions, agent cost, change failure rate, escaped defects, and per item the stage results, receipt counts and lead time. `--router` adds the local router's scores on the held-out set.
+
+Under `fingerprints`, `metrics` counts the [fingerprints](DESIGN.md#verification) on the fix lines of the factory log, one for each failed verify attempt that the fix agent got. Each fingerprint gets `attempts`, the number of fix lines that name it, and `items`, the number of items with those lines. The last failed attempt of a verify that gave up got no fix call, so `attempts` leaves it out. A log that cannot be read, such as one with a broken hash chain, leaves only an `error` under `fingerprints`.
 
 ```bash
 ontofactory metrics --router --repo ../larkspur-erp
