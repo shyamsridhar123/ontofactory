@@ -6,8 +6,9 @@ compares the branch with its merge base on the default branch and reports:
 - test files deleted or renamed away,
 - test functions (def test_...) that existed at the base and are gone,
 - an increase in skip or expected-failure markers in any test file,
-- a function in a test file with fewer assertions than at the base, counted as weaker counts them,
-- a change to a conftest.py or a pytest setting (SETTINGS_FILE, _pytest_part).
+- a function in a test file with fewer assertions than at the base, or with assertions at the base and now gone,
+  counted as weaker counts them,
+- a change to a conftest.py or a pytest setting (SETTINGS_FILE, _pytest_part), in any letter case.
 A legitimately obsolete test, assertion or setting is a decision for a person (a decision card), not for the agent.
 
 Two verification fixes that both pilot arms share (gates/MISSION.md, phase 2) read the branch from git
@@ -37,8 +38,10 @@ if TYPE_CHECKING:
     from ..pdd.bend_manifest import BendManifest
 
 TEST_FILE = re.compile(r"(^|/)(test_[^/]*\.py|[^/]*_test\.py)$")
-# a conftest.py, or a file that pytest 9 reads settings from; _pytest_part is the part of it that counts
-SETTINGS_FILE = re.compile(r"(^|/)(conftest\.py|\.?pytest\.(?:toml|ini)|pyproject\.toml|tox\.ini|setup\.cfg)$")
+# a conftest.py, or a file that pytest 9 reads settings from; _pytest_part is the part of it that counts. Any case:
+# pytest finds pytest.ini with Path.is_file(), so on a Windows host it also reads a PyTest.ini.
+SETTINGS_FILE = re.compile(r"(^|/)(conftest\.py|\.?pytest\.(?:toml|ini)|pyproject\.toml|tox\.ini|setup\.cfg)$",
+                           re.IGNORECASE)
 TEST_DEF = re.compile(r"^\s*(?:async\s+)?def\s+(test_\w+)\s*\(", re.M)
 SKIP_MARK = re.compile(
     r"@pytest\.mark\.(?:skip|skipif|xfail)\b|@unittest\.(?:skip|skipIf|skipUnless|expectedFailure)\b"
@@ -79,8 +82,11 @@ def integrity_problems(repo: str | Path, base_ref: str) -> list[str]:
         added_skips = len(SKIP_MARK.findall(after)) - len(SKIP_MARK.findall(before))
         if added_skips > 0:
             problems.append(f"{path}: {added_skips} skip or expected-failure marker(s) added")
-        if after != before:
-            old, new = _assertions(before.encode()) or {}, _assertions(after.encode()) or {}
+        if after != before and (new := _assertions(after.encode())) is not None:
+            old = _assertions(before.encode()) or {}
+            # a renamed class, or a test moved into a class, changes its key; a removed test is reported above
+            problems += [f"{path}: {name} is gone" for name, n in old.items()
+                         if n and name not in new and name.rpartition(".")[2] not in gone]
             problems += [f"{path}: {line}" for line in _fewer(old, new, "at the base")]
     settings = {p for p in tracked if SETTINGS_FILE.search(p)}
     listed = _git(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard").split("\0")
@@ -97,7 +103,7 @@ def _pytest_part(path: str, text: str | None) -> object:
     """What verify compares in a SETTINGS_FILE: the [tool.pytest] table of a pyproject.toml (it holds ini_options) and
     the [tool:pytest] section of a setup.cfg, or None when the file has none; the whole text of any other file and of a
     pyproject.toml that does not parse."""
-    name = PurePosixPath(path).name
+    name = PurePosixPath(path).name.lower()
     if text is not None and name == "setup.cfg":
         return section[1] if (section := _CFG_PYTEST.search(text)) else None
     if text is not None and name == "pyproject.toml":
