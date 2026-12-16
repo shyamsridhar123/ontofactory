@@ -42,7 +42,13 @@ def main(argv: list[str] | None = None) -> int:
         if len(run) > 261:  # schtasks /TR takes at most 261 characters
             raise SystemExit(f"shift_task: the command is {len(run)} characters, more than schtasks takes (261)")
     for name, schedule, run in tasks:
-        subprocess.run(["schtasks", "/Create", "/TN", name, "/SC", "MINUTE", *schedule, "/TR", run, "/F"], check=True)
+        try:
+            subprocess.run(["schtasks", "/Create", "/TN", name, "/SC", "MINUTE", *schedule, "/TR", run, "/F"],
+                           check=True)
+        except subprocess.CalledProcessError as exc:  # schtasks printed why
+            done = f" The task {args.name!r} is registered." if name != args.name else ""
+            raise SystemExit(f"shift_task: schtasks exited {exc.returncode} and did not register the task "
+                             f"{name!r}.{done}") from None
     return 0
 
 

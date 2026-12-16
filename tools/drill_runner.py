@@ -5,7 +5,7 @@
 Task Scheduler starts one turn every 30 minutes, 15 minutes after the shift (tools/shift_task.py --probe-issue N). A
 turn loads the config of the target repository at PATH and the operator's variables file (config.OPERATOR_ENV). It
 holds the shift's lease (lifecycle/shift.py) while its drills run, so no shift starts an agent call during a drill. It
-runs each drill that has no line in the drill log within the interval of that drill:
+runs each drill whose last completed run is older than the interval of that drill:
 
 - cell_check.py, once a day, with --model [engine] model. It runs only when [engine] cell is on.
 - The intake drill, once a day, on probe issue N. The operator opens that issue in the target repository and closes
@@ -14,6 +14,10 @@ runs each drill that has no line in the drill log within the interval of that dr
   list that leaves the operator out, and name the operator as the author. A finally block removes the label.
 - spoof_check.py, once a week, with --repo [project] github, and then spoof_check.py --cleanup. It runs only when
   [project] github_app is on.
+
+A completed run is a pass line in the drill log, or a skip line while the config key of the drill is still off. So a
+drill that failed or could not start runs again on the first turn after the operator deletes STOP. A line holds the
+time that its drill ended, so a drill is due 15 minutes, half a turn, before its interval ends.
 
 Each drill adds one line to the drill log, LOG, beside the shift log. The line holds the time, the repository, the
 drill, pass, fail or skip, and how long the drill held the lease. A drill that fails or cannot start adds its output
@@ -28,6 +32,7 @@ manual. Exit 1 when a drill failed, else 0.
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 import sys
 import time
@@ -39,12 +44,15 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from ontofactory.config import load_config, load_operator_env  # noqa: E402
 from ontofactory.engine import claude  # noqa: E402
-from ontofactory.engine.github import GitHub  # noqa: E402
+from ontofactory.engine.github import GhError, GitHub  # noqa: E402
 from ontofactory.lifecycle import intake, runner, shift  # noqa: E402
 
 LOG = shift.LOG.with_name("drill.log")
 TIMEOUT_S = 1800  # a drill that hangs gives the shift's lease back after this time
 ADMIT_WAIT_S = 30  # GitHub's issue events can show a label some seconds after the label goes on
+# A line holds the time that its drill ended, so the same turn one interval later comes a little early. This margin
+# of half a turn keeps a drill on its turn while its line comes less than 15 minutes into the turn.
+EARLY = timedelta(minutes=15)
 
 
 def now() -> str:
@@ -54,22 +62,30 @@ def now() -> str:
 def script(name: str, *args: str) -> tuple[str, str]:
     """Run tools/<name> with this interpreter: ("pass" when it exits 0, else "fail", its output)."""
     try:
+        # UTF-8 mode for the drill and each Python that it starts: on Windows, a pipe is in the ANSI code page
         proc = subprocess.run([sys.executable, str(ROOT / "tools" / name), *args], capture_output=True,
-                              encoding="utf-8", errors="replace", timeout=TIMEOUT_S)
+                              encoding="utf-8", errors="replace", timeout=TIMEOUT_S,
+                              env={**os.environ, "PYTHONUTF8": "1"})
     except (OSError, subprocess.SubprocessError) as exc:
         return "fail", f"{name} could not run: {exc}\n"
     return ("pass" if proc.returncode == 0 else "fail"), proc.stdout + proc.stderr
 
 
-def cell_check(config, issue: int) -> tuple[str, str]:
+def skips(config) -> dict[str, str]:
+    """The drills that a config key turns off, each with the reason that its skip line gives."""
+    off = {}
     if not config.engine.cell:
-        return "skip", "[engine] cell is off"
+        off["cell_check"] = "[engine] cell is off"
+    if not config.project.github_app:
+        off["spoof_check"] = "[project] github_app is off"
+    return off
+
+
+def cell_check(config, issue: int) -> tuple[str, str]:
     return script("cell_check.py", "--model", config.engine.model)  # its default is a fixed deployment
 
 
 def spoof_check(config, issue: int) -> tuple[str, str]:
-    if not config.project.github_app:
-        return "skip", "[project] github_app is off"
     result, out = script("spoof_check.py", "--repo", config.project.github)
     # always: the App's own factory-ci check run passes the probe pull request, so an open one can be merged
     cleaned, more = script("spoof_check.py", "--repo", config.project.github, "--cleanup")
@@ -83,10 +99,18 @@ def spoof_check(config, issue: int) -> tuple[str, str]:
 
 def intake_drill(config, issue: int) -> tuple[str, str]:
     operator = GitHub(config.project.github)  # the operator's own gh sign-in, as a person labels a real issue
+    result, out = "fail", ""
     try:
-        return _intake(operator, runner._default_github(config), issue)
+        result, out = _intake(operator, runner._default_github(config), issue)
+    except Exception as exc:  # keep this cause, so that a failed label removal below does not hide it
+        out = f"the drill stopped: {type(exc).__name__}: {exc}"
     finally:
-        operator._gh("issue", "edit", str(issue), "--remove-label", intake.GO_LABEL)
+        try:
+            operator._gh("issue", "edit", str(issue), "--remove-label", intake.GO_LABEL)
+        except GhError as exc:
+            result, out = "fail", (f"{out}\ndrill_runner: the {intake.GO_LABEL} label may still be on probe issue "
+                                   f"{issue}: {exc}")
+    return result, out
 
 
 def _intake(operator: GitHub, factory: GitHub, issue: int) -> tuple[str, str]:
@@ -111,8 +135,9 @@ DRILLS = {"cell_check": (timedelta(days=1), cell_check), "intake": (timedelta(da
           "spoof_check": (timedelta(days=7), spoof_check)}
 
 
-def last_runs(repo: Path) -> dict[str, datetime]:
-    """The time of the last LOG line of each drill on repo: its last run, or its last skip for a config key."""
+def last_runs(repo: Path, off: dict[str, str]) -> dict[str, datetime]:
+    """The time of the last completed run of each drill on repo: its last pass line in LOG, or its last skip line
+    while off still names the drill. A fail line is no completed run, so a failed drill runs again once STOP is gone."""
     try:
         lines = LOG.read_text(encoding="utf-8").splitlines()
     except OSError:
@@ -121,8 +146,11 @@ def last_runs(repo: Path) -> dict[str, datetime]:
     for line in lines:
         stamp, _, rest = line.partition(" ")
         for name in DRILLS:
-            if rest.startswith(f"{repo.name}: {name} "):
-                runs[name] = datetime.fromisoformat(stamp)
+            prefix = f"{repo.name}: {name} "
+            if rest.startswith(prefix):
+                result = rest[len(prefix):].partition(" ")[0]
+                if result == "pass" or (result == "skip" and name in off):
+                    runs[name] = datetime.fromisoformat(stamp)
     return runs
 
 
@@ -149,8 +177,9 @@ def main(argv: list[str] | None = None) -> int:
     repo = args.repo.resolve()
     load_operator_env()  # the Foundry resource, which cell_check.py reads from its environment only
     config = load_config(repo)
-    last, at = last_runs(repo), datetime.now(timezone.utc)
-    due = [name for name, (every, _) in DRILLS.items() if name not in last or at - last[name] >= every]
+    off = skips(config)
+    last, at = last_runs(repo, off), datetime.now(timezone.utc)
+    due = [name for name, (every, _) in DRILLS.items() if name not in last or at - last[name] >= every - EARLY]
     if not due:
         return 0
     if runner.STOP_FILE.exists():
@@ -169,7 +198,7 @@ def main(argv: list[str] | None = None) -> int:
                 break
             started = time.monotonic()
             try:
-                result, out = DRILLS[name][1](config, args.probe_issue)
+                result, out = ("skip", off[name]) if name in off else DRILLS[name][1](config, args.probe_issue)
             except Exception as exc:  # a drill that cannot run to its end has failed
                 result, out = "fail", f"the drill stopped: {type(exc).__name__}: {exc}"
             said = out.strip().splitlines()

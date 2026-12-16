@@ -200,10 +200,10 @@ The operator's files are in `~/.ontofactory/`, outside every repository. Do not 
 | File | What it holds |
 | --- | --- |
 | `operator.env` | `NAME=value` lines for the variables above. A process that did not start from the operator's shell, such as a [scheduled shift](commands.md#shift), gets its variables from this file. A variable that the environment sets wins |
-| `STOP` | The kill switch. While it exists, the shift starts nothing, a run starts no stage, no agent call starts, and the drill runner, `tools/drill_runner.py`, runs no drill. A stage whose agent call it refused waits, and the next run after you remove `STOP` resumes that stage. A smoke stage that already runs still rolls back. When a live drill fails, the drill runner adds the drill's output to `STOP`, and makes the file when it does not exist. Read the output and fix the cause before you remove `STOP` |
+| `STOP` | The kill switch. While it exists, the shift starts nothing, a run starts no stage, no agent call starts, and the drill runner, `tools/drill_runner.py`, runs no drill. A stage whose agent call it refused waits, and the next run after you remove `STOP` resumes that stage. A smoke stage that already runs still rolls back. When a live drill fails, the drill runner adds the drill's output to `STOP`, and makes the file when it does not exist. Read the output and fix the cause before you remove `STOP`. The drill runner runs that drill again on its first turn after you remove `STOP` |
 | `github-app/` | The App's `app.json` and its private key, which `tools/github_app.py` saves |
 | `cell/` | The [model gateway](DESIGN.md#guards-for-runs-with-no-person)'s log, `log/gateway.jsonl`, and its token while an agent call runs. Each line of the log holds the token counts and the cost of one reply. The day cap reads the log, so do not edit or delete it |
-| `shift.log`, `drill.log`, `shift.lease` | One line for each shift pass, one line for each drill that the drill runner runs or skips, and the lock that lets one shift or drill runner turn run at a time |
+| `shift.log`, `drill.log`, `shift.lease` | `shift.log` has one line for each shift pass. `drill.log` has one line for each drill that the drill runner runs or skips for its config key. It also has one line for each turn that has a drill due but runs none, because `STOP` exists, a shift holds the lease or an agent call runs. `shift.lease` is the lock that lets one shift or drill runner turn run at a time |
 
 ## Commits and commands
 
