@@ -46,9 +46,25 @@ Select the first-upgrade drill only for a base that has no native component. It 
 4. **First upgrade only.** Restore the exact Python package and its original site checkpoint together, with no candidate executable, and recheck submission. Repeat the upgrade with the correct pin. Require the original witnesses and successful native smoke before making a separate native checkpoint.
 5. **Interrupt and recover.** Restore the last-good native package and site. Interrupt a writer after it commits a database change and modifies both files. Verify the new values and all three changed hashes. Discard the interrupted stack, cold restore once more and require the original witnesses and successful smoke.
 
-The `recovery` section records service images and observations only after all restores and cleanup succeed. Each row identifies the package, executable, restored checkpoint (`restored_from`) and any new last-good pointer (`published`). Compare the `smoke` hashes in order: the order with its line item, the public file, the private file. The factory reads at most 32 MiB per archive, never unpacks them on the host, and mounts only those three backup files read-only for restore. No site configuration is transferred. The pointer and backups are private to this invocation. A failure or cancellation is not a recovery result.
+The `recovery` section records service images and observations only after all restores and cleanup succeed. Each row identifies the package, executable, restored checkpoint (`restored_from`) and any new last-good pointer (`published`). Compare the `smoke` hashes in order: the order with its line item, the public file, the private file. The factory reads at most 32 MiB per archive, never unpacks them on the host, and mounts only those three backup files read-only for restore. No site configuration is transferred. By default temporary backups disappear at the end of the invocation. A failure or cancellation is not a recovery result.
 
 **Do not use this procedure on a writable site.** Only the fault injector writes after the checkpoint, and its changes are deliberately discarded. This does not test durable recovery after loss of the host, encryption-key restoration, incompatible schema changes or concurrent user writes. A live release still needs a reviewed write barrier or replay mechanism, a durable last-good package and site checkpoint, a restartable activation journal, and separately authorized smoke and rollback. The normal Frappe release path remains stopped at CI.
+
+## Recover after a runner restart
+
+For a rehearsal that must survive process exit, provision an **empty, private, operator-owned local directory** outside Git, the reporter, temporary storage and `~/.ontofactory`. Give its absolute path to `qualify-frappe` as `--checkpoint-dir PRIVATE_DIR` together with one of the rehearsal flags. Use a fresh directory per run. Do not use a live site directory or a shared or network volume.
+
+The journal contains private app code, the candidate executable and synthetic database and file backups. Keep it off Git and out of support logs. The application never mounts the journal. After successful smoke, witness checks and teardown, one SQLite transaction saves the package bytes, archive hashes and data, and the last-good selector. `durable_sha256` identifies that generation. An interruption before commit leaves the previous generation selected. An interruption before the **first** commit leaves nothing to recover.
+
+From a trusted installation in a new process, use the same checkout, revision, profile, law and frozen-spec pins. Supply the independently recorded candidate executable SHA256, even if the last successful generation was the Python baseline. Do not infer it from a damaged journal.
+
+```sh
+ontofactory restore-frappe ITEM --repo TARGET --profile PROFILE --native-sha256 NATIVE --spec-sha256 FROZEN --checkpoint-dir PRIVATE_DIR --binary-sha256 EXPECTED_ELF
+```
+
+The command reruns the kernel and verifies the saved inputs. It restores the selected generation to a new isolated site, checks the mounted package and submits the order in a rolled-back transaction. A Python baseline gets no executable mount. The three smoke hashes must match the original witnesses. Compare `checkpoint_sha256` with the last successful `durable_sha256` where available. This command does not recompile, update the last-good selector, run the full qualification suite, issue a receipt or contact GitHub.
+
+One process holds the directory lease at a time. After an interruption, the factory checks the recorded Docker owner before starting another site. If a labeled resource remains, reconcile that specific stack on the original daemon first. Do not delete unrelated resources or edit the journal. Changed pins, corrupted data or a missing checkpoint require investigation, not fallback to a different release. This is process recovery on the same operator host, not disaster recovery or live deployment.
 
 ## Connecting the approved factory commands
 

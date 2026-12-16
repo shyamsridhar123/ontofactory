@@ -192,7 +192,15 @@ def _package(git, revision, profile, work, *, legacy):
     return tree, runtime, content
 
 
-def rehearse(repo, revision, profile, artifact, *, python_upgrade=False):
+def _mounted(d, cid, app, content):
+    check = d.call("mounted package", "exec", cid, bench._PYTHON, "-I", "-S", "-c",
+                   _MOUNTED_PACKAGE, app)
+    if check.stderr or check.stdout.splitlines() != [content.encode()]:
+        raise RuntimeError("mounted package does not match the reviewed files")
+    _idle(d, cid)
+
+
+def rehearse(repo, revision, profile, artifact, *, python_upgrade=False, store=None):
     """Restore only this invocation's checkpoint. No external site, backup path or target commands."""
     digest = artifact.binding.binary_sha256
     bench._protocol(profile.app, profile.executable_path, profile.pin_env, digest, None)
@@ -240,13 +248,11 @@ def rehearse(repo, revision, profile, artifact, *, python_upgrade=False):
                 _verify_backup(restore, saved["archives"])
             # Each switch waits for the preceding stack, including its database, to be removed.
             with bench._client(tree, binary, reporter, (repo,)) as d:
+                if store is not None:
+                    store.begin(d)
                 cid, cli = bench._start(d, tree, binary, reporter, profile.app, profile.executable_path,
                                         profile.pin_env, digest, restore=restore, python_baseline=legacy)
-                check = d.call("mounted package", "exec", cid, bench._PYTHON, "-I", "-S", "-c",
-                               _MOUNTED_PACKAGE, profile.app)
-                if check.stderr or check.stdout.splitlines() != [content.encode()]:
-                    raise RuntimeError("mounted package does not match the reviewed files")
-                _idle(d, cid)
+                _mounted(d, cid, profile.app, content)
 
                 def probe(what):
                     return _probe(d, cid, tag, profile.pin_env, what)
@@ -281,6 +287,11 @@ def rehearse(repo, revision, profile, artifact, *, python_upgrade=False):
                 last_good = _publish(work, snapshot)
                 row["published"] = last_good
                 row["checkpoint"] = hashes
+                if store is not None:
+                    files = {n: git.blob(runtime, n) for n in runtime}
+                    row["durable_sha256"] = store.publish(d.owner, snapshot, files, artifact.binary, backup)
+            elif store is not None:
+                store.finish(d.owner)
             observations.append(row)
         git.head(revision)
         scope = "Python base to qualified native package" if python_upgrade else "same qualified package"

@@ -5,6 +5,7 @@ import hashlib
 import json
 import re
 import tempfile
+from contextlib import nullcontext
 from pathlib import Path
 
 from . import frappe_profile
@@ -66,10 +67,16 @@ def validate_service_images(images):
 def register_commands(command):
     p = command("qualify-frappe", cmd_qualify_frappe,
                 "qualify pinned Frappe application tests locally; never enroll, write approval, or release")
-    p.add_argument("item")
-    p.add_argument("--profile", type=Path, required=True, help="private operator-reviewed profile outside Git")
-    p.add_argument("--native-sha256", required=True, help="independently reviewed native contract SHA256")
-    p.add_argument("--spec-sha256", required=True, help="independently reviewed full specification SHA256")
+    restore = command("restore-frappe", cmd_qualify_frappe,
+                      "restore and smoke a retained synthetic checkpoint locally; never qualify or release")
+    for parser in (p, restore):
+        parser.add_argument("item")
+        parser.add_argument("--profile", type=Path, required=True, help="private operator-reviewed profile outside Git")
+        parser.add_argument("--native-sha256", required=True, help="independently reviewed native contract SHA256")
+        parser.add_argument("--spec-sha256", required=True, help="independently reviewed full specification SHA256")
+    restore.add_argument("--checkpoint-dir", type=Path, required=True, help="private cold-site journal directory")
+    restore.add_argument("--binary-sha256", required=True, help="expected candidate executable SHA256")
+    p.add_argument("--checkpoint-dir", type=Path, help="retain rehearsal state in an empty private directory outside Git")
     drill = p.add_mutually_exclusive_group()
     drill.add_argument("--rehearse-recovery", action="store_true",
                        help="after qualification, rehearse cold restore of a synthetic ERPNext Sales Order site")
@@ -89,6 +96,9 @@ def cmd_qualify_frappe(args, repo: Path, config) -> int:
 
     # Qualification pins are supplied out of band. Do not initialize an approval epoch or issue a receipt.
     profile = load_profile(args.profile, repo)
+    restoring = args.command == "restore-frappe"
+    if not restoring and args.checkpoint_dir and not (args.rehearse_recovery or args.rehearse_python_upgrade):
+        raise ValueError("--checkpoint-dir requires a recovery rehearsal")
     if (
         profile.item != args.item
         or config.project.app_package != profile.app
@@ -107,11 +117,38 @@ def cmd_qualify_frappe(args, repo: Path, config) -> int:
         base = gates.base_commit(repo, config, revision)
         if base != profile.base_commit:
             raise ValueError("profile base differs from the selected checkout base")
+
+        def check_inputs():
+            if (
+                load_profile(args.profile, repo) != profile
+                or gates.head_commit(repo) != revision
+                or gates.base_commit(repo, config, revision) != base
+                or bend_state.contract_pins(repo, args.item, config.pdd.specs_dir)
+                != (args.native_sha256, args.spec_sha256)
+            ):
+                raise ValueError("Frappe qualification inputs changed during execution")
+            gates.require_clean(repo, manifest.spec)
+
+        def checkpoint(digest):
+            from .frappe_checkpoint import journal
+            return journal(args.checkpoint_dir, profile, revision, (args.native_sha256, args.spec_sha256),
+                           digest, create=not restoring)
+
         check = check_bend(
             repo, manifest, revision=revision, expected_approval=args.native_sha256, image=gates.CPU_IMAGE
         )
         if check.evidence.outcome != BendOutcome.KERNEL_ACCEPTED:
             raise ValueError(f"kernel did not accept the Frappe candidate: {check.evidence.outcome.value}")
+        if restoring:
+            from .frappe_checkpoint import restore
+            try:
+                with checkpoint(args.binary_sha256) as store:
+                    report = restore(store, profile)
+                    check_inputs()
+            except (RuntimeError, OSError) as exc:
+                raise ValueError(str(exc)) from exc
+            print(json.dumps(report, sort_keys=True))
+            return 0
         kernel = check.evidence.to_bytes()
         built = build_bend(
             repo,
@@ -137,18 +174,13 @@ def cmd_qualify_frappe(args, repo: Path, config) -> int:
             extra = {}
             if args.rehearse_recovery or args.rehearse_python_upgrade:
                 from .frappe_recovery import rehearse
-                extra["recovery"] = rehearse(repo, revision, profile, built, python_upgrade=args.rehearse_python_upgrade)
-        except RuntimeError as exc:
+                check_inputs()
+                with checkpoint(built.binding.binary_sha256) if args.checkpoint_dir else nullcontext() as store:
+                    extra["recovery"] = rehearse(repo, revision, profile, built,
+                                                 python_upgrade=args.rehearse_python_upgrade, store=store)
+        except (RuntimeError, OSError) as exc:
             raise ValueError(str(exc)) from exc
-        if (
-            load_profile(args.profile, repo) != profile
-            or gates.head_commit(repo) != revision
-            or gates.base_commit(repo, config, revision) != base
-            or bend_state.contract_pins(repo, args.item, config.pdd.specs_dir)
-            != (args.native_sha256, args.spec_sha256)
-        ):
-            raise ValueError("Frappe qualification inputs changed during execution")
-        gates.require_clean(repo, manifest.spec)
+        check_inputs()
         print(
             json.dumps(
                 dict(

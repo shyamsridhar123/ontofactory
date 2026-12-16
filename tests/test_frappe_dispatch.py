@@ -123,6 +123,56 @@ def test_qualification_requires_both_hashes_before_native_execution(tmp_path, mo
         args.func(args, tmp_path, c)
 
 
+def test_checkpoint_directory_needs_an_explicit_rehearsal(tmp_path, monkeypatch, qualification_command):
+    from ontofactory.pdd import bend
+
+    args, c, _ = qualification_command
+    args.checkpoint_dir = tmp_path / "store"
+    monkeypatch.setattr(bend, "check_bend", lambda *a, **k: pytest.fail("unexpected kernel"))
+    with pytest.raises(ValueError, match="requires a recovery rehearsal"):
+        args.func(args, tmp_path, c)
+    assert not args.checkpoint_dir.exists()
+
+
+@pytest.mark.parametrize("failure", ["none", "kernel", "changed-after"])
+def test_restore_is_not_a_build_or_qualification(tmp_path, monkeypatch, qualification_command, capsys, failure):
+    from contextlib import nullcontext
+    from ontofactory import cli
+    from ontofactory.adapters.frappe import frappe_checkpoint, frappe_gate
+    from ontofactory.pdd import bend, bend_build
+
+    _, config, profile = qualification_command
+    args = cli.parser().parse_args([
+        "restore-frappe", "ORDERS", "--profile", str(tmp_path / "profile"), "--repo", str(tmp_path),
+        "--checkpoint-dir", str(tmp_path / "store"), "--binary-sha256", "c"*64,
+        "--native-sha256", "a"*64, "--spec-sha256", "b"*64,
+    ])
+    rev = "d"*40
+    monkeypatch.setattr(gates, "head_commit", Mock(side_effect=[rev, "e"*40 if failure == "changed-after" else rev]))
+    monkeypatch.setattr(gates, "base_commit", lambda *_: profile.base_commit)
+    outcome = SimpleNamespace(value="rejected") if failure == "kernel" else gates.BendOutcome.KERNEL_ACCEPTED
+    kernel = Mock(return_value=SimpleNamespace(evidence=SimpleNamespace(outcome=outcome)))
+    monkeypatch.setattr(bend, "check_bend", kernel)
+    monkeypatch.setattr(bend_build, "build_bend", lambda *a, **k: pytest.fail("rebuilt on restore"))
+    monkeypatch.setattr(frappe_gate, "run_frappe_tests", lambda *a, **k: pytest.fail("unexpected qualification"))
+    journal = Mock(return_value=nullcontext("store"))
+    restore = Mock(return_value={"scope": "restore only"})
+    monkeypatch.setattr(frappe_checkpoint, "journal", journal)
+    monkeypatch.setattr(frappe_checkpoint, "restore", restore)
+    if failure == "none":
+        assert args.func(args, tmp_path, config) == 0
+        assert json.loads(capsys.readouterr().out) == restore.return_value
+        journal.assert_called_once_with(args.checkpoint_dir, profile, rev, ("a"*64, "b"*64), "c"*64, create=False)
+        restore.assert_called_once_with("store", profile)
+    else:
+        with pytest.raises(ValueError, match="kernel did not accept|inputs changed"):
+            args.func(args, tmp_path, config)
+        assert not capsys.readouterr().out
+        if failure == "kernel":
+            journal.assert_not_called()
+    kernel.assert_called_once()
+
+
 @pytest.mark.parametrize("recovery", [None, "rehearse_recovery", "rehearse_python_upgrade"])
 def test_qualification_builds_the_reviewed_entry_among_multiple_sources(tmp_path, monkeypatch, qualification_command,
                                                                        capsys, recovery):
@@ -150,7 +200,7 @@ def test_qualification_builds_the_reviewed_entry_among_multiple_sources(tmp_path
     report = json.loads(capsys.readouterr().out)
     if recovery:
         drill.assert_called_once_with(tmp_path, "b" * 40, profile, build.return_value,
-                                      python_upgrade=recovery == "rehearse_python_upgrade")
+                                      python_upgrade=recovery == "rehearse_python_upgrade", store=None)
         assert report["recovery"] == drill.return_value
     else:
         drill.assert_not_called()
