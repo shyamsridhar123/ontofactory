@@ -391,11 +391,17 @@ A call that stops the run:
 
 Each of these stops the run as systemic. No other agent call starts, nothing the call changed is committed (a fix attempt included), and the stage fails with evidence that starts `systemic:`. Agent-written code also runs outside agent calls, and a repository's own commands can run it on the host (see ["Where agent-written code runs"](#where-agent-written-code-runs)). So the files that the git guard watches must stay as `run()` found them: a change seen before a call refuses the call, and one seen when a stage ends fails the stage, both as systemic. Once an item's calls cost the spend ceiling (60 USD of Claude Code's estimates), the next call is refused.
 
-The git guard watches the files that tell a person's git which config and hooks to use. When `run()` starts, the runner asks git for its common folder once (`git rev-parse --path-format=absolute --git-common-dir`). In a plain clone this folder is `.git`, and in a linked worktree it is the main clone's `.git`. The guard reads `config`, `config.worktree`, `commondir` and every file under `hooks/` in that folder. It also reads `commondir` and `config.worktree` in each folder under `worktrees/` there. It reads the checkout's `.git` too, when that is a file.
+The git guard watches the files that tell a person's git which config and hooks to use. When `run()` starts, the runner asks git for its common folder once (`git rev-parse --git-common-dir`). In a plain clone this folder is `.git`, and in a linked worktree it is the main clone's `.git`. When the reply names no folder, the run does not start.
 
-Git runs a hook, or an fsmonitor that a config sets, the next time a person uses git. A `commondir` or a `.git` file names the folder where git finds the config and hooks. The evidence names each changed file from the folder that holds the common folder, such as `.git/hooks/post-checkout`. The guard does not watch a hooks folder that `core.hooksPath` names, the operator's global config, submodule git folders or `include.path` targets.
+In the common folder, the guard reads `config`, `config.worktree`, `commondir` and every file under `hooks/`. It also reads `commondir` and `config.worktree` in each folder under `worktrees/` there. It reads the checkout's `.git` too, when that is a file.
+
+Git runs a hook, or an fsmonitor that a config sets, the next time a person uses git. A `commondir` or a `.git` file names the folder where git finds the config and hooks. The evidence names each changed file from the folder that holds the common folder, such as `.git/hooks/post-checkout`.
+
+The guard does not watch a hooks folder that `core.hooksPath` names, the operator's global config, the `.git` files of other worktrees, submodule git folders or `include.path` targets.
 
 A person's own git can stop a run too. When a person changes the clone's config (`git config`, `git push -u`) or adds or removes a worktree during a run, the run stops as systemic. For a run in a linked worktree, this includes changes in the main clone.
+
+The [check cell](#guards-for-runs-with-no-person) adds a worktree in the ci stage and removes it before the stage ends. When git cannot remove it, the ci evidence names the check cell's worktree. If its folder stays under `worktrees/`, the ci stage fails as systemic. The check cell of another run, in a checkout that shares the common folder, can stop a run the same way. An example is a person's run in the main clone during a shift's run in a linked worktree.
 
 ### Where agent-written code runs
 

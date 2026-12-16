@@ -2812,6 +2812,17 @@ def test_a_changed_git_config_or_hook_stops_the_run(f, path):
     assert [c.name for c in f.engine.calls] == ["plan"] and len(agent_calls(f)) == 1
 
 
+def test_a_git_reply_that_names_no_common_folder_refuses_the_run(f, monkeypatch):
+    """A git that does not know an option echoes it, so its reply names no folder. A guard that read files under that
+    reply would see no change, so the run does not start."""
+    ask = runner_mod.Runner._git
+    monkeypatch.setattr(runner_mod.Runner, "_git", lambda self, *args, **kwargs: (
+        "--git-common-dir" if args == ("rev-parse", "--git-common-dir") else ask(self, *args, **kwargs)))
+    with pytest.raises(runner_mod.StageError, match="named no folder"):
+        f.runner().run("LFS-1", issue=1)
+    assert f.engine.calls == []
+
+
 @pytest.mark.parametrize("cell", [True, False])
 def test_a_ref_moved_in_the_cell_stops_the_run(f, cell):
     """The cell mounts .git read-only, but on Windows .GIT or GIT~1 reaches the same folder through the writable
@@ -3050,6 +3061,22 @@ def test_a_failing_check_cell_posts_a_failed_check_run_and_fails_ci(f):
     assert [c[2] for c in f.github.named("check_run")] == ["failure"]
     assert [r["passed"] for r, _ in log_lines(f) if r["kind"] == "ci"] == [False]
     assert f.github.named("pr_merge") == []
+
+
+def test_a_check_cell_worktree_that_git_cannot_remove_is_named_in_the_ci_evidence(f, monkeypatch):
+    """When git cannot remove the check cell's worktree, its folder stays under .git/worktrees/, and the git guard fails
+    ci as systemic. The evidence names the check cell's worktree, so the operator knows the change is the factory's."""
+    check_cell(f, 0)
+    run_git = runner_mod.Runner._git_proc
+    monkeypatch.setattr(runner_mod.Runner, "_git_proc", lambda self, *args, **kwargs: (
+        subprocess.CompletedProcess(args, 1, "", "error: planted\n") if args[:2] == ("worktree", "remove")
+        else run_git(self, *args, **kwargs)))
+    item = f.runner().run("LFS-1", issue=1)
+    (left,) = (f.repo / ".git" / "worktrees").iterdir()
+    evidence = item.stage("ci").evidence
+    assert statuses(item)[-1] == ("ci", "failed") and evidence.startswith("systemic: ")
+    assert f".git/worktrees/{left.name}/commondir" in evidence
+    assert f"(error: planted), so the check cell's worktree {left.name} can stay" in evidence
 
 
 def test_the_app_refuses_to_push_over_ssh_with_the_operators_key(f, monkeypatch):

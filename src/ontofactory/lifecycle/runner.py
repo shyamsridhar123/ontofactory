@@ -59,6 +59,8 @@ clone's .git. Agent-written code also runs outside agent calls, and a repository
 host (docs/DESIGN.md, "Where agent-written code runs"), so these files must stay as run() found them: a change seen
 before a call starts refuses the call, and one seen when a stage ends fails the stage, both as systemic. The runner's
 own git writes none of them, except the check cell's folder under worktrees/, which it removes within the ci stage.
+When git cannot remove that folder, the ci evidence names the check cell's worktree. The check cell of another run, in
+a checkout that shares the common folder, adds and removes such a folder too, so it can stop this run.
 Once the item's calls cost spend_ceiling_usd by Claude Code's estimates, the next call is refused, starting nothing.
 While STOP is set, or once the UTC day's agent calls cost [engine] day_cap_usd, the next call is refused too, and its
 stage waits for a later run instead of failing. In cell mode the day's cost is the model gateway's meter when that is
@@ -1204,7 +1206,8 @@ class Runner:
         """[ci] command on a clean checkout of head, a detached worktree, so only the pushed commit counts; its result
         goes on head as the App's factory-ci check run. Returns whether it passed and what the stage says. The command
         gets the KEEP environment only: its output goes into the public check run, and a shift's environment holds
-        operator.env."""
+        operator.env. When git cannot remove the worktree, what the stage says names it: the git guard sees a folder it
+        leaves under worktrees/ as a change, and fails the stage as systemic."""
         from ontofactory.engine.claude import host_env
 
         command = self.config.ci.command
@@ -1218,11 +1221,16 @@ class Runner:
             except subprocess.TimeoutExpired:
                 passed, tail = False, f"timed out after {self.timeout_s:g} s"
         finally:
-            self._git_proc("worktree", "remove", "--force", str(work))
+            removed = self._git_proc("worktree", "remove", "--force", str(work))
             shutil.rmtree(work, ignore_errors=True)
         verdict, tail = "passed" if passed else "failed", _scrub_home(tail)  # the check run is public
         self.github.check_run(head, "success" if passed else "failure", f"`{command}` {verdict}", tail or "no output")
-        return passed, f"check cell: `{command}` on a clean checkout of {head[:12]} {verdict}: {tail}"
+        said = f"check cell: `{command}` on a clean checkout of {head[:12]} {verdict}: {tail}"
+        if removed.returncode:
+            why = _scrub_home(_tail(removed.stderr + removed.stdout)) or f"exit code {removed.returncode}"
+            said += (f"; git worktree remove failed ({why}), so the check cell's worktree {work.name} can stay under "
+                     "worktrees/ in git's common folder")
+        return passed, said
 
     def _approve(self, item: Item) -> tuple[str, str]:
         approver = self.config.approval.approver
@@ -1941,10 +1949,15 @@ class Runner:
         that stops the run"). That git executes a hook, or an fsmonitor in config; the runner's own git disables both
         (_git_proc). A commondir or a .git file sends git to the folder it names. The common folder is asked for once
         per run, so a pointer file rewritten later cannot move what this reads. Its files are named from the folder
-        that holds it, so .git/hooks/post-checkout is the main clone's in a linked worktree. A file that cannot be read,
-        held locked by a process an agent started, say, reads as its error, so it shows as a change."""
-        if self._git_common is None:
-            self._git_common = Path(self._git("rev-parse", "--path-format=absolute", "--git-common-dir"))
+        that holds it, so .git/hooks/post-checkout is the main clone's in a linked worktree. A reply that names no
+        folder refuses the run, since nothing read there could change. A file that cannot be read, held locked by a
+        process an agent started, say, reads as its error, so it shows as a change."""
+        if self._git_common is None:  # without --path-format, which git before 2.31 echoes in its reply
+            common = self.repo / self._git("rev-parse", "--git-common-dir")  # a relative reply is from the checkout
+            if not common.is_dir():  # as when git echoes an option it does not know
+                raise StageError(f"git rev-parse --git-common-dir named no folder ({common}), so the git guard "
+                                 "cannot watch git's config and hooks")
+            self._git_common = common
         common = self._git_common
         files = [common / "config", common / "config.worktree", common / "commondir",
                  *(p for p in (common / "hooks").rglob("*") if p.is_file()),
