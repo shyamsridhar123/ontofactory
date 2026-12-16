@@ -11,7 +11,8 @@ from ontofactory import cli, config as factory_config
 from ontofactory.engine.github import GitHub
 from ontofactory.lifecycle import bend_release, bend_state, runner as lifecycle
 from ontofactory.lifecycle.checkout_lease import CheckoutBusy, checkout_lease
-from ontofactory.lifecycle.model import STAGES, Item, Stage, WorkItem, load, save_items
+from ontofactory.lifecycle.metrics import summarize
+from ontofactory.lifecycle.model import STAGES, Item, Run, Stage, WorkItem, load, save_items
 from ontofactory.pdd import bend_manifest
 from test_bend_receipt_authority import checked, publish
 from test_bend_state import paths, verdict
@@ -165,6 +166,19 @@ def test_merge_rechecks_inventory_after_reading_the_human_review(delivery):
         d.merge()
     assert not any(kind == "merge" for kind, _ in events)
     assert not d.lease.delivery_checkpoint().get("check")
+
+
+def test_approve_logs_the_release_review_as_a_person_approval_that_metrics_counts(delivery):
+    """The approval line of a release review makes the merged Bend item count as person in metrics."""
+    d, _, _ = delivery
+    issued_ci(d)
+    logged = []
+    d.r._log = lambda item, kind, **fields: logged.append(dict(item=item.id, kind=kind, **fields))
+    assert d.approve() == ("passed", "current-head review 812 by fixture")
+    assert logged == [dict(item="SALE", kind="human", action="approval", approver_kind="person", active_minutes=0,
+                           by="fixture", review_id=812, head=d.head)]
+    merged = Item(id="SALE", pr_url=d.i.pr_url, stages=[Stage("merge", "passed")])
+    assert summarize(Run(items=[merged]), logged)["merged_by_approver"]["person"] == 1
 
 
 def test_completed_delivery_resume_rechecks_current_inventory(delivery):

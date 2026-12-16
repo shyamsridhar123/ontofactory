@@ -19,7 +19,8 @@ import ontofactory.lifecycle.runner as runner_mod
 from ontofactory.ast_index import CodeGraph
 from ontofactory.cli import main, parser
 from ontofactory.engine.claude import parse_stream
-from ontofactory.lifecycle.model import load
+from ontofactory.lifecycle import attempts
+from ontofactory.lifecycle.model import Item, Stage, load, save_items
 from ontofactory.router.contract import Answer, RoutingDecision
 
 APP = Path(__file__).parent / "fixtures" / "frappe_app"
@@ -98,6 +99,33 @@ def test_a_bad_config_is_a_usage_error(tmp_path, capsys):
     write_config(tmp_path, "[tool]\ngraphify = 'x'\n")
     code, _, err = cli(capsys, "metrics", "--repo", tmp_path)
     assert code == 2 and "unknown section [tool]" in err
+
+
+@pytest.mark.parametrize("damage, error", [(lambda raw: raw + b"{", "does not end with a newline"),
+                                           (lambda raw: raw.replace(b'"seq":1,', b'"seq":2,'), "hash chain is broken")],
+                         ids=["cut-off-line", "wrong-seq"])
+def test_metrics_counts_merged_items_as_unknown_when_it_cannot_read_the_factory_log(tmp_path, capsys, damage, error):
+    """A factory log that attempts.read refuses changes no other figure. Every merged item counts as unknown, and
+    factory_log_error gives the reason."""
+    record = tmp_path / runner_mod.RECORD_FILE
+    save_items(record, [Item(id="LFS-1", pr_url="https://github.com/o/r/pull/3", stages=[Stage("merge", "passed")],
+                             metrics={"agent_cost_usd": 1.25})])
+    log = record.parent / runner_mod.LOG_FILE
+    attempts.append(log, dict(ts="2026-11-26T09:00:00+00:00", item="LFS-1", sha="b" * 40, ontofactory_commit="1" * 40,
+                              kind="human", action="approval", approver_kind="simulated", active_minutes=0,
+                              by=APPROVER))
+    code, out, err = cli(capsys, "metrics", "--repo", tmp_path)
+    assert code == 0, err
+    intact = json.loads(out)["summary"]
+    assert (intact["merged_by_approver"]["simulated"], intact["factory_log_error"]) == (1, None)
+
+    log.write_bytes(damage(log.read_bytes()))
+    code, out, err = cli(capsys, "metrics", "--repo", tmp_path)
+    assert code == 0, err
+    broken = json.loads(out)["summary"]
+    assert broken.pop("merged_by_approver") == {"person": 0, "simulated": 0, "agent": 0, "unknown": 1}
+    assert error in broken.pop("factory_log_error")
+    assert broken == {k: v for k, v in intact.items() if k not in ("merged_by_approver", "factory_log_error")}
 
 
 # ---------------------------------------------------------------- code graph and ontology

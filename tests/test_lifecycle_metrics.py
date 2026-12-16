@@ -149,6 +149,14 @@ def test_summary_without_merges_has_no_failure_rate():
     assert summarize(Run(items=[Item(id="LFS-1")]))["change_failure_rate"] is None
 
 
+@pytest.mark.parametrize("order, kind", [(("simulated", "person"), "person"), (("person", "simulated"), "simulated")])
+def test_summary_counts_a_merged_item_by_its_last_approval_line(order, kind):
+    """An item with two approval lines of different kinds counts once, by the kind of the later line."""
+    log = [{"item": "LFS-1", "kind": "human", "action": "approval", "approver_kind": k} for k in order]
+    split = summarize(Run(items=[merged_item("LFS-1", "https://github.com/o/r/pull/3")]), log)["merged_by_approver"]
+    assert split == {"person": 0, "simulated": 0, "agent": 0, "unknown": 0, kind: 1}
+
+
 def test_escaped_defects_count_incidents_follow_up_issues_and_confirmed_review_findings_on_merged_code():
     """gates/MISSION.md, phase 2: an escaped defect is a defect found in code after it merged. Incidents and follow-up
     issues that name a merged item's PR count, the run's own items through their suspects and other issues through
