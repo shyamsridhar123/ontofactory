@@ -167,6 +167,66 @@ def test_merge_rechecks_inventory_after_reading_the_human_review(delivery):
     assert not d.lease.delivery_checkpoint().get("check")
 
 
+def test_protection_lookup_failure_never_selects_pilot_mode(delivery):
+    from ontofactory.engine.github import GhError
+
+    d, _, events = delivery
+    d.gh.bend_private_pilot = lambda *_: pytest.fail("inferred a pilot from a denied lookup")
+
+    def denied(*_):
+        raise GhError("HTTP 403")
+
+    d.gh.bend_branch_protected = denied
+    with pytest.raises(GhError, match="403"):
+        d.pr()
+    assert not events
+
+
+def test_pilot_mode_requires_current_ci_and_review_before_every_merge(delivery):
+    d, _, events = delivery
+    d.p.private_pilot_repository_id = 321
+    d.gh.bend_private_pilot = lambda *args: args == ("main", 321)
+    d.gh.bend_branch_protected = lambda *_: pytest.fail("queried branch protection")
+    issued_ci(d)
+    d.gh.bend_check_matches = lambda *_: False
+    with pytest.raises(ValueError, match="App check"):
+        d.approve()
+    d.gh.bend_check_matches = lambda *_: True
+    assert d.approve()[0] == "passed"
+    d.gh.release_review = lambda *a, **kw: None
+    assert d.merge()[0] == "waiting"
+    assert not d.lease.delivery_checkpoint().get("review")
+    assert not any(kind == "merge" for kind, _ in events)
+
+
+def test_private_repository_must_still_match_after_the_review(delivery):
+    d, _, events = delivery
+    d.p.private_pilot_repository_id = 321
+    d.gh.bend_private_pilot = lambda *_: True
+    issued_ci(d)
+    review = d.gh.release_review
+
+    def changed(*args, **kwargs):
+        d.gh.bend_private_pilot = lambda *_: False
+        return review(*args, **kwargs)
+
+    d.gh.release_review = changed
+    with pytest.raises(ValueError, match="private pilot"):
+        d.merge()
+    assert not d.lease.delivery_checkpoint().get("intent")
+    assert not any(kind == "merge" for kind, _ in events)
+
+
+def test_switching_to_pilot_policy_cannot_reuse_a_protected_delivery(delivery):
+    d, _, events = delivery
+    issued_ci(d)
+    policy = SimpleNamespace(**{**vars(d.p), "sha256": "e"*64, "private_pilot_repository_id": 321})
+    updated = bend_release.Delivery(d.r, d.i, policy)
+    with pytest.raises(ValueError, match="release policy"):
+        updated.approve()
+    assert not events
+
+
 def test_completed_delivery_resume_rechecks_current_inventory(delivery):
     d, registry, events = delivery
     issued_ci(d)

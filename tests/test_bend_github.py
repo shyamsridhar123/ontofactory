@@ -350,6 +350,40 @@ def applied(rs):
     return [rows[:2], rows[2:]]
 
 
+def pilot_metadata(**changes):
+    return dict(dict(id=321, full_name=REPO.lower(), url=API, private=True, visibility="private",
+                     archived=False, disabled=False, default_branch="main"), **changes)
+
+
+def test_private_pilot_verifies_repo_identity_with_a_metadata_get_only(service):
+    gh, replies, calls = service
+    replies.append(pilot_metadata())
+    assert gh.bend_private_pilot("release/v1", 321)
+    assert calls == [["api", "--hostname", "github.com", "--include", ROOT]]
+
+
+@pytest.mark.parametrize("changes", [
+    {"id": 123}, {"full_name": "someone/else"}, {"url": API + "-copy"},
+    {"private": False}, {"visibility": "internal"}, {"visibility": "public"},
+    {"archived": True}, {"disabled": True}, {"default_branch": "release/v1"},
+])
+def test_pilot_mode_is_only_for_the_named_private_nondefault_target(service, changes):
+    gh, replies, _ = service
+    replies.append(pilot_metadata(**changes))
+    assert not gh.bend_private_pilot("release/v1", 321)
+
+
+@pytest.mark.parametrize("reply", [
+    {}, pilot_metadata(id=True), pilot_metadata(private=1), pilot_metadata(default_branch=""),
+    wire(403, PRIVATE), wire(404, PRIVATE),
+])
+def test_private_pilot_missing_or_malformed_metadata_never_grants_access(service, reply):
+    gh, replies, _ = service
+    replies.append(reply)
+    with pytest.raises((GhError, ValueError)):
+        gh.bend_private_pilot("release/v1", 321)
+
+
 def test_branch_protection_accepts_complete_classic_proof_with_only_gets(service):
     gh, replies, calls = service
     replies.extend([[[]], classic()])

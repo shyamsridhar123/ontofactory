@@ -78,6 +78,16 @@ def require_binding(runner, policy):
         raise ValueError("Bend release requires the operator-selected repository, branch and factory GitHub App")
 
 
+def require_private_pilot(gh, policy):
+    """No implicit downgrade. The host policy digest binds the exception to this exact delivery."""
+    pilot = getattr(policy, "private_pilot_repository_id", None)
+    if pilot is None:
+        return False
+    if gh.bend_private_pilot(policy.base_branch, pilot) is not True:
+        raise ValueError("private pilot requires the pinned private repository and a non-default branch")
+    return True
+
+
 class EnrollmentMismatch(ValueError):
     """The enrollment inventory was read successfully and disqualifies this delivery."""
 
@@ -176,6 +186,8 @@ class Delivery:
         # A display copy for metrics; every authorization above/below reads the protected journal instead.
         self.i.metrics["bend_delivery"] = {"receipt_head": self.head, "gate_sha256": self.pin,
             "binary_sha256": self.gate["binary_sha256"],
+            "branch_policy": ("private-pilot" if getattr(self.p, "private_pilot_repository_id", None) is not None
+                              else "github-protected"),
             **{k: self.journal[k] for k in ("pr", "ci", "check", "review", "merged", "release", "smoked")
                if self.journal.get(k) is not None}}
 
@@ -203,6 +215,7 @@ class Delivery:
 
     def view(self, *, merged=None):
         number = self.active()
+        require_private_pilot(self.gh, self.p)
         view = self.gh.release_pr(number)
         if (view["number"] != number or view["head_repo"] != self.p.repository or view["base_repo"] != self.p.repository
                 or view["head_ref"] != self.branch or view["base_ref"] != self.p.base_branch
@@ -219,7 +232,7 @@ class Delivery:
         self.enrollment()
         if self.journal.get("merged") or self.journal.get("intent"):
             raise ValueError("cannot reopen publication during or after a protected merge")
-        self.branch_protection()
+        self.require_branch_policy()
         if self.gh.branch_head(self.p.base_branch) != self.base:
             raise ValueError("default branch moved before publication")
         m = load_manifest(self.repo, self.r.config.pdd.specs_dir, self.i.id)
@@ -289,8 +302,10 @@ class Delivery:
         if view["head_sha"] != self.head:
             bend_transport.push_head(self.repo, self.p, self.gh, self.branch, self.head, expected_head=previous)
 
-    def branch_protection(self):
-        if not self.gh.bend_branch_protected(self.p.base_branch, self.p.app_id):
+    def require_branch_policy(self):
+        if require_private_pilot(self.gh, self.p):
+            return
+        if self.gh.bend_branch_protected(self.p.base_branch, self.p.app_id) is not True:
             raise ValueError("server-side protection must require fresh human reviews and the trusted Bend App check")
 
     def revoke_check(self):
@@ -429,7 +444,7 @@ class Delivery:
         if not view["merged"]:
             if self.journal.get("intent"):
                 return "waiting", "merge response is uncertain; reconcile the PR, or close it unmerged before restarting"
-            self.branch_protection()
+            self.require_branch_policy()
             review = self.current_review()
             if not review:
                 self.save(intent=None)
@@ -496,6 +511,7 @@ class Delivery:
         self.save(activation=activation)
         status = bend_deploy.release_status(self.p.destination, release)
         if status is None:
+            require_private_pilot(self.gh, self.p)
             if bend_deploy.deploy(self.p.destination, **args) != release:
                 raise ValueError("activated artifact differs from the protected deployment intent")
         elif status not in {"pending", "passed"}:

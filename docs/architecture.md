@@ -26,7 +26,7 @@ Both paths use the same lifecycle. The Python column describes Larkspur's sandbo
 | pr | Opens a PR whose body holds the receipt. | Waits without operator release authorization; otherwise pushes the exact receipt commit. | 7 |
 | ci | Runs the configured clean-checkout command; the App posts `factory-ci`. | Fetches and independently checks the pushed head, retains the tested bundle and posts the App's `ontofactory-bend-ci` check. | 8 |
 | approve | Records a simulated approver, not a human review. | Requires a current, eligible human review of the exact PR head. | 9 |
-| merge | Squash-merges at the verified head. | Rechecks review and protection, then requires the squash's parent and entire tree to match CI. | 9 |
+| merge | Squash-merges at the verified head. | Rechecks the review, App check and [branch policy](bend-release.md#branch-policy), then requires the squash's parent and entire tree to match CI. | 9 |
 | deploy | Runs `bash sandbox/deploy.sh`. | Requires the remote branch still to name the matching merge; activates only CI-retained bytes at the authorized disposable destination. | 10 |
 | smoke | Runs the smoke command and restores the last good release on failure. | Tests the deployed adapter/executable offline; on failure, attempts to restore and retest the last good bundle, or leaves nothing active without one. | 11, 12 |
 

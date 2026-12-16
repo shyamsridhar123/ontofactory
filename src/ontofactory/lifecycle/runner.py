@@ -1606,6 +1606,9 @@ class Runner:
         pending = lines[digests.index(done) + 1 if done in digests else 0:]
         if not pending:
             return
+        if self._bend_transport_policy is not None:
+            from .bend_release import require_private_pilot
+            require_private_pilot(self.github, self._bend_transport_policy)
         named, pins = {}, {}
         for rec, _ in lines:
             for key in ("sha", "commit", "tested_commit"):

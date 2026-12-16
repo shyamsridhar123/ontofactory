@@ -70,6 +70,7 @@ def ci(snapshot, tmp_path_factory, monkeypatch):
     d.receipt = {"gate": d.gate}
     d.journal = {"context": d.context, "pr": 42}
     d.gh = Mock()
+    d.gh.bend_branch_protected.return_value = True
     d.gh.start_bend_check.return_value = 81
     d.gh.branch_head.return_value = base
     d.gh.release_pr.return_value = dict(number=42, head_repo=d.p.repository, base_repo=d.p.repository,
@@ -171,9 +172,12 @@ def test_ci_never_issues_check_for_unpinned_inputs_or_unobserved_witness(ci, mon
     assert not any(call.args[-1] is not None for call in d.gh.finish_bend_check.call_args_list)
 
 
-@pytest.mark.parametrize("pr", ["absent", "wrong-head", "wrong-pr", "exact"])
+@pytest.mark.parametrize("pr", ["absent", "wrong-head", "wrong-pr", "exact", "private-pilot"])
 def test_frappe_pr_is_read_only_and_must_already_match(ci, monkeypatch, pr):
     d, _, _ = ci
+    if pr == "private-pilot":
+        d.p.private_pilot_repository_id = 321
+        d.gh.bend_private_pilot.return_value = True
     d.journal.update(publication_from=d.base, revoking=None)
     before = dict(d.journal)
     monkeypatch.setattr(release.bend_transport, "push_head", lambda *_: pytest.fail("published a Frappe app"))
@@ -189,13 +193,16 @@ def test_frappe_pr_is_read_only_and_must_already_match(ci, monkeypatch, pr):
         assert d.journal["publication_from"] == d.base
     else:
         assert d.pr()[0] == ("waiting" if pr == "absent" else "passed")
-        if pr == "exact":
+        if pr in ("exact", "private-pilot"):
             assert d.i.pr_url.endswith("/pull/42")
             assert d.journal["publication_from"] is None
         else:
             assert d.journal == before
     d.gh.pr_create.assert_not_called()
     d.gh.pr_edit.assert_not_called()
+    if pr == "private-pilot":
+        d.gh.bend_branch_protected.assert_not_called()
+        d.gh.bend_private_pilot.assert_called_with(d.p.base_branch, 321)
 
 
 @pytest.mark.parametrize("stage", ["approve", "merge", "deploy", "smoke"])

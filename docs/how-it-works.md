@@ -24,7 +24,7 @@ The installed factory runs the same stage sequence for both paths. Routing decid
 | pr | Opens a PR with the receipt. | Waits without a [release policy](bend-release.md). With authorization, publishes the exact receipt commit to the named sandbox. |
 | ci | Waits for Actions on the pushed head, or uses the configured App's `factory-ci` check. | Independently fetches the remote head and base, repeats verification and retains the tested bytes. The named App posts `ontofactory-bend-ci` for that head. |
 | approve | Records the configured sandbox approver or waits for a person. | Requires a current approval from an allowlisted human reviewer on that exact PR head. Law approval and simulated reviews do not count. |
-| merge | Squash-merges the verified head. | Rechecks review, App check and branch protection; verifies the squash has the approved parent and the entire CI-tested tree. |
+| merge | Squash-merges the verified head. | Rechecks review, App check and [branch policy](bend-release.md#branch-policy); verifies the squash has the approved parent and the entire CI-tested tree. |
 | deploy | Runs `[deploy] command` if configured. | Checks that the remote default branch still names the squash, then activates only the CI-retained executable and adapter at the authorized disposable destination. |
 | smoke | Runs `[smoke] command` if configured; can roll back on failure. | Exercises the deployed adapter and executable offline. On failure it tries to restore and retest the last good bundle, or leaves nothing active without a valid baseline. The failed release stays failed. |
 
