@@ -416,7 +416,9 @@ Programs from PATH. git, docker, the router's az, graphify and the program of ea
 
 ### Verification
 
-For the Python test and proof lanes, before every verification attempt (including after each fix), `lifecycle/integrity.py` compares the item branch with its merge base on the default branch. It refuses the stage when a test file was deleted or moved, a `test_` function disappeared, or skip or expected-failure markers were added. Removing an obsolete test is a decision for a person.
+For the Python test and proof lanes, before every verification attempt (including after each fix), `lifecycle/integrity.py` compares the item branch with its merge base on the default branch. It refuses the stage when a test file was deleted or moved, a `test_` function disappeared, or skip or expected-failure markers were added. It also refuses the stage when a function in a base test file has fewer assertions than at the base. It counts assertions as it does for frozen checks (see below). A base test that keeps its assertion count passes, even if an assertion is looser. Removing an obsolete test or an assertion is a decision for a person.
+
+The same check refuses a change to the pytest configuration. That is an added, changed or deleted `conftest.py`, `pytest.toml`, `.pytest.toml`, `pytest.ini`, `.pytest.ini` or `tox.ini` file, in any folder. In `pyproject.toml` the check compares only the `[tool.pytest]` table, which holds `[tool.pytest.ini_options]`. In `setup.cfg` it compares only the `[tool:pytest]` section. A person decides on each such change, so the implement and fix prompts tell agents to put new fixtures in the test module.
 
 A test that fails on the base. Once the tests pass, verify runs each test the branch adds or changes (`integrity.changed_tests`, read from git objects) on its own with `[tests] trusted_command`. It runs at the head and then at the base, with the branch's test-side files laid over the base, between two runs of `[tests] reset_command`, until one test fails at the base. The receipt names that test. Without one, verify fails the attempt and the fix agent is told to write one.
 

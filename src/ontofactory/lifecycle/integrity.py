@@ -5,8 +5,10 @@ modules. Verification is only as good as the tests it runs, so before verify acc
 compares the branch with its merge base on the default branch and reports:
 - test files deleted or renamed away,
 - test functions (def test_...) that existed at the base and are gone,
-- an increase in skip or expected-failure markers in any test file.
-A legitimately obsolete test is a decision for a person (a decision card), not for the agent.
+- an increase in skip or expected-failure markers in any test file,
+- a function in a test file with fewer assertions than at the base, counted as weaker counts them,
+- a change to a conftest.py or a pytest setting (SETTINGS_FILE, _pytest_part).
+A legitimately obsolete test, assertion or setting is a decision for a person (a decision card), not for the agent.
 
 Two verification fixes that both pilot arms share (gates/MISSION.md, phase 2) read the branch from git
 objects only, so replay finds what the runner found:
@@ -25,6 +27,7 @@ import hashlib
 import json
 import re
 import subprocess
+import tomllib
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
@@ -34,12 +37,15 @@ if TYPE_CHECKING:
     from ..pdd.bend_manifest import BendManifest
 
 TEST_FILE = re.compile(r"(^|/)(test_[^/]*\.py|[^/]*_test\.py)$")
+# a conftest.py, or a file that pytest 9 reads settings from; _pytest_part is the part of it that counts
+SETTINGS_FILE = re.compile(r"(^|/)(conftest\.py|\.?pytest\.(?:toml|ini)|pyproject\.toml|tox\.ini|setup\.cfg)$")
 TEST_DEF = re.compile(r"^\s*(?:async\s+)?def\s+(test_\w+)\s*\(", re.M)
 SKIP_MARK = re.compile(
     r"@pytest\.mark\.(?:skip|skipif|xfail)\b|@unittest\.(?:skip|skipIf|skipUnless|expectedFailure)\b"
     r"|\bpytest\.(?:skip|xfail)\(|\bself\.skipTest\("
 )
 FROZEN_FILE = "checks.json"  # in specs/<id>/: {"checks": {path: check_digest}}, inside the spec hash decide freezes
+_CFG_PYTEST = re.compile(r"^\[tool:pytest\][^\n]*$(.*?)(?=^\[|\Z)", re.M | re.S)
 _IMPORT_FAILED = re.compile(r"\b(?:ImportError|ModuleNotFoundError)\b")
 _SHA = re.compile(r"[0-9a-f]{40}")
 _DEFS = (ast.FunctionDef, ast.AsyncFunctionDef)
@@ -59,8 +65,8 @@ def integrity_problems(repo: str | Path, base_ref: str) -> list[str]:
     repo = Path(repo)
     base = _git(repo, "merge-base", "HEAD", base_ref).strip()
     problems: list[str] = []
-    base_files = [p for p in _git(repo, "ls-tree", "-r", "--name-only", base).splitlines() if TEST_FILE.search(p)]
-    for path in base_files:
+    tracked = _git(repo, "ls-tree", "-r", "-z", "--name-only", base).split("\0")
+    for path in [p for p in tracked if TEST_FILE.search(p)]:
         now = repo / path
         if not now.exists():
             problems.append(f"test file deleted or moved: {path}")
@@ -73,7 +79,34 @@ def integrity_problems(repo: str | Path, base_ref: str) -> list[str]:
         added_skips = len(SKIP_MARK.findall(after)) - len(SKIP_MARK.findall(before))
         if added_skips > 0:
             problems.append(f"{path}: {added_skips} skip or expected-failure marker(s) added")
+        if after != before:
+            old, new = _assertions(before.encode()) or {}, _assertions(after.encode()) or {}
+            problems += [f"{path}: {line}" for line in _fewer(old, new, "at the base")]
+    settings = {p for p in tracked if SETTINGS_FILE.search(p)}
+    listed = _git(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard").split("\0")
+    for path in sorted(settings | {p for p in listed if SETTINGS_FILE.search(p)}):
+        now = repo / path
+        before = _git(repo, "show", f"{base}:{path}") if path in settings else None
+        after = now.read_text(encoding="utf-8", errors="replace") if now.is_file() else None
+        if _pytest_part(path, before) != _pytest_part(path, after):
+            problems.append(f"{path}: pytest configuration changed")
     return problems
+
+
+def _pytest_part(path: str, text: str | None) -> object:
+    """What verify compares in a SETTINGS_FILE: the [tool.pytest] table of a pyproject.toml (it holds ini_options) and
+    the [tool:pytest] section of a setup.cfg, or None when the file has none; the whole text of any other file and of a
+    pyproject.toml that does not parse."""
+    name = PurePosixPath(path).name
+    if text is not None and name == "setup.cfg":
+        return section[1] if (section := _CFG_PYTEST.search(text)) else None
+    if text is not None and name == "pyproject.toml":
+        try:
+            tool = tomllib.loads(text).get("tool")
+        except tomllib.TOMLDecodeError:
+            return text
+        return tool.get("pytest") if isinstance(tool, dict) else None
+    return text
 
 
 # ---------------------------------------------------------------- git objects
@@ -246,10 +279,15 @@ def weaker(frozen: bytes | None, current: bytes | None) -> list[str]:
     if after is None:
         return ["it does not parse"]
     found = [f"{name} is gone" for name in before if name not in after]
-    found += [f"{name} has {after[name]} assertion(s), {n} when frozen" for name, n in before.items()
-              if name in after and after[name] < n]
+    found += _fewer(before, after, "when frozen")
     added = len(SKIP_MARK.findall(_text(current))) - len(SKIP_MARK.findall(_text(frozen)))
     return found + ([f"{added} skip or expected-failure marker(s) added"] if added > 0 else [])
+
+
+def _fewer(before: dict[str, int], after: dict[str, int], then: str) -> list[str]:
+    """Each function in both assertion counts (_assertions) that has fewer assertions after, with both counts."""
+    return [f"{name} has {after[name]} assertion(s), {n} {then}" for name, n in before.items()
+            if name in after and after[name] < n]
 
 
 def _assertions(data: bytes | None) -> dict[str, int] | None:

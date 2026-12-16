@@ -67,6 +67,18 @@ def test_committed_weakening_is_reported_too(repo):
     assert integrity_problems(repo, "main") == ["test file deleted or moved: pkg_test.py"]
 
 
+def test_an_added_conftest_or_pytest_settings_file_is_reported_committed_or_not(repo):
+    """#56: a new conftest.py or pytest.toml in any folder changes how pytest runs, committed or only on disk. A
+    pyproject.toml with no pytest table holds no pytest setting."""
+    (repo / "tests" / "sub").mkdir()
+    (repo / "tests" / "sub" / "conftest.py").write_text("collect_ignore = ['test_x.py']\n", encoding="utf-8")
+    commit(repo)
+    (repo / ".pytest.toml").write_text('[pytest]\naddopts = ["-k", "not high"]\n', encoding="utf-8")
+    (repo / "pyproject.toml").write_text('[project]\nname = "app"\n', encoding="utf-8")
+    assert integrity_problems(repo, "main") == [
+        ".pytest.toml: pytest configuration changed", "tests/sub/conftest.py: pytest configuration changed"]
+
+
 # ---------------------------------------------------------------- a test that fails on the base (gates/MISSION.md, phase 2)
 def test_changed_tests_are_the_test_functions_a_branch_adds_or_changes_read_from_git_objects(repo):
     """verify's candidates for a test that fails on the base and passes on the branch: each test function the branch

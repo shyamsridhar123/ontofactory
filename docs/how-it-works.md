@@ -95,7 +95,7 @@ A test-lane agent can move an item to the proof lane. When the plan_test or impl
 
 In a Python-only checkout, verify runs these checks across the test and proof lanes:
 
-- Test integrity. Verify refuses a branch that deletes test files, removes `test_` functions or adds skip or expected-failure markers (`lifecycle/integrity.py`). Removing an obsolete test is a decision for a person.
+- Test integrity. Verify refuses a branch that deletes test files, removes `test_` functions or adds skip or expected-failure markers (`lifecycle/integrity.py`). It also refuses a branch that lowers the assertion count of a function in a base test file, or that changes a `conftest.py` or a pytest setting. Removing an obsolete test, an assertion or a pytest setting is a decision for a person.
 - A test that fails on the base. Verify runs each test that the branch adds or changes, one at a time. It runs each test at the head, then at the base with the branch's test files laid over it. The receipt names the first test that fails at the base. Without one, the fix agent is told to write one.
 - Frozen checks, in the proof lane. A frozen check that loses a function or an assertion, or gains a skip marker, is refused. Any other change goes to a reviewer agent that can change nothing. Only `RESULT: same strength` accepts it.
 - `ontofactory check`. Seven rules run over the code graph, the ontology and the diff (see [check](commands.md#check)). In `shadow` mode, the default, a rule only logs. In `block` mode a rule that fires fails verify and hands its findings to the fix agent. R-MONEY or R-ACCESS acting in the test lane moves the item to the proof lane instead.
