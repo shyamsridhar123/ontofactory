@@ -863,12 +863,14 @@ function openItem(w, it) {
       opts.querySelectorAll('button').forEach(b => { b.disabled = true; });
       setTimeout(() => { if (openIt?.it === it && openIt.view === c.id) close(); }, reduce.matches ? 300 : 700);
     })));
-    body.append(h('p', { className: 'q' }, c.q), opts,
+    body.append(h('p', { className: 'q' }, c.q),
+      h('p', {}, 'The issue leaves this case open, so a person decides. Each option is a rule the agents can build: your pick goes into the spec, and the issue carries on down the same line.'), opts,
       h('p', { className: 'note-sim' }, real ? 'From larkspur-erp specs/LFS-1/decision-cards.md, shortened. In larkspur-erp a simulated approver answered it.' : 'An example card for this game. No code gets written until every card has an answer.'), sim);
   } else if (it.why === 'approve') {
     title = `Pull request · ${name}`;
     body.append(h('p', { className: 'q' }, it.title),
-      h('p', {}, `${it.lane === 'proof' ? 'Proof' : 'Test'} lane. Verify passed${it.fixes ? ` after ${it.fixes} fix ${it.fixes > 1 ? 'tries' : 'try'}` : ''}, and factory-ci passed.`), briefP(),
+      h('p', {}, `${it.lane === 'proof' ? 'Proof' : 'Test'} lane. Verify passed${it.fixes ? ` after ${it.fixes} fix ${it.fixes > 1 ? 'tries' : 'try'}` : ''}, and factory-ci passed.`),
+      it.cards.length ? h('p', {}, it.cards.flatMap(c => [h('b', {}, `Decision ${c.id}: `), c.options[c.answer] ?? 'not answered', ' '])) : null, briefP(),
       it.receipt.length ? h('ul', { className: 'receipt', ariaLabel: 'Receipt' }, it.receipt.map(r => h('li', {}, h('span', {}, `Requirement ${r.id}`), h('b', {}, r.label))))
         : h('p', {}, 'Receipt: no proof was attempted. The test lane runs the repository tests.'),
       acts(btn('Not yet', close), btn('Approve', () => { w.f.approve(it.id); close(); }, 'dark')), sim);

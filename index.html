@@ -33,10 +33,10 @@
   --plate: #191816;
   --line: 2.5px;
   --lime: 400 15px/1.1 Limelight, Georgia, serif;
-  --fell: 400 19px/1.35 'IM Fell English SC', Georgia, serif;
+  --text: 400 19px/1.4 Georgia, 'Sitka Text', Cambria, 'Noto Serif', serif;
 }
 * { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; overflow: hidden; background: var(--dark); color: var(--white); font: var(--fell); }
+html, body { margin: 0; height: 100%; overflow: hidden; background: var(--dark); color: var(--white); font: var(--text); }
 body { -webkit-font-smoothing: antialiased; }
 [hidden] { display: none !important; }
 button { font: inherit; color: inherit; }
@@ -145,7 +145,7 @@ button.count:active { transform: translate(1px, 1px); }
 @media (hover: hover) { button.count:hover { background: var(--dark); } }
 .count.hot { background: var(--white); color: var(--ink); }
 .count.hot svg { color: var(--ink); }
-.count small { font: var(--fell); font-size: 15px; color: var(--light); }
+.count small { font: var(--text); font-size: 15px; color: var(--light); }
 .count.hot small { color: var(--dark); }
 .tools { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; margin-left: auto; }
 .btn.stop[aria-pressed="true"] { background: var(--white); color: var(--ink); box-shadow: 0 0 0 4px var(--ink), 0 0 0 7px var(--white); }
@@ -167,7 +167,7 @@ button.count:active { transform: translate(1px, 1px); }
 .panel .x, dialog .x { float: right; margin: -4px -4px 0 10px; }
 .tag { display: inline-block; font: var(--lime); font-size: 12px; letter-spacing: .14em; text-transform: uppercase; padding: 4px 8px 3px; border-radius: 6px; background: var(--ink); color: var(--white); margin-bottom: 8px; }
 .list { list-style: none; padding: 0; margin: 12px 0 0; display: grid; gap: 8px; }
-.list .btn { width: 100%; justify-content: flex-start; text-transform: none; font: var(--fell); font-size: 17px; letter-spacing: 0; text-align: left; }
+.list .btn { width: 100%; justify-content: flex-start; text-transform: none; font: var(--text); font-size: 17px; letter-spacing: 0; text-align: left; }
 .list .btn em { font-style: normal; margin-left: auto; font: var(--lime); font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--dmid); }
 .stations { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 10px; }
 .stations .btn { min-height: 40px; padding: 6px 10px; font-size: 12px; justify-content: flex-start; box-shadow: 2px 2px 0 var(--ink); }
@@ -191,7 +191,7 @@ dialog.film-box { width: min(52rem, calc(100vw - 28px)); }
 dialog video { display: block; width: 100%; aspect-ratio: 16 / 9; background: var(--ink); border: var(--line) solid var(--ink); border-radius: 12px; }
 dialog .q { font-size: 23px; line-height: 1.28; color: var(--ink); margin: 0; text-wrap: pretty; }
 .opts { display: grid; gap: 10px; margin-top: 16px; }
-.opts .btn { justify-content: flex-start; text-align: left; text-transform: none; font: var(--fell); font-size: 18px; letter-spacing: 0; line-height: 1.25; padding: 12px 14px; }
+.opts .btn { justify-content: flex-start; text-align: left; text-transform: none; font: var(--text); font-size: 18px; letter-spacing: 0; line-height: 1.25; padding: 12px 14px; }
 .opts .btn i { font: var(--lime); font-style: normal; flex: none; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; background: var(--ink); color: var(--white); font-size: 14px; }
 .opts .rec { font: var(--lime); font-size: 11px; letter-spacing: .12em; color: var(--dmid); margin-left: 6px; }
 .acts { display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap; margin-top: 20px; }
@@ -201,10 +201,10 @@ dialog .q { font-size: 23px; line-height: 1.28; color: var(--ink); margin: 0; te
 .note-sim { font-size: 15px !important; color: var(--dmid) !important; }
 .stamp { display: inline-block; margin-top: 14px; padding: 6px 14px; border: 3px solid var(--ink); border-radius: 8px; font: var(--lime); font-size: 22px; letter-spacing: .16em; transform: rotate(-6deg); animation: pop .28s steps(4, end); }
 label.f { display: grid; gap: 6px; margin-top: 14px; font: var(--lime); font-size: 12px; letter-spacing: .16em; text-transform: uppercase; color: var(--dark); }
-input, textarea, select { font: var(--fell); font-size: 19px; color: var(--ink); background: var(--paper); border: 2px solid var(--ink); border-radius: 10px; padding: 10px 12px; width: 100%; }
+input, textarea, select { font: var(--text); font-size: 19px; color: var(--ink); background: var(--paper); border: 2px solid var(--ink); border-radius: 10px; padding: 10px 12px; width: 100%; }
 textarea { min-height: 76px; resize: vertical; }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
-.chip { font: var(--fell); font-size: 16px; padding: 6px 12px; border-radius: 999px; border: 2px solid var(--ink); background: var(--pale); color: var(--ink); cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.chip { font: var(--text); font-size: 16px; padding: 6px 12px; border-radius: 999px; border: 2px solid var(--ink); background: var(--pale); color: var(--ink); cursor: pointer; -webkit-tap-highlight-color: transparent; }
 .chip:active { transform: translate(1px, 1px); }
 @media (hover: hover) { .chip:hover { background: var(--white); } }
 .route { margin-top: 14px; padding: 12px 14px; border-radius: 12px; background: var(--ink); color: var(--white); font-size: 18px; line-height: 1.3; }
