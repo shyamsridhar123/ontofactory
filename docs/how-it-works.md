@@ -102,6 +102,10 @@ In a Python-only checkout, verify runs these checks across the test and proof la
 
 The receipt also lists each requirement that an answered decision card may have rewritten, for the issue author to accept.
 
+Verify runs the tests with three `[tests]` commands. `command` runs the repository tests, `trusted_command` runs one test alone, and `reset_command` resets the test environment around a run at the base. When `command` or `trusted_command` is empty, verify runs this interpreter's pytest, with the same flags for both.
+
+An implement, implement_test or fix agent can run one of these commands inside its own call only when the command starts with `python -m pytest` or `pytest`. Its Bash rules allow no other test command. So the agent can run the defaults. It cannot run a script such as `bash sandbox/test-app.sh`, which the Larkspur sandbox uses for all three. The three prompts name the command that verify runs for the repository tests, and say when the agent cannot run it. With `[engine] cell` on, the agent runs it in the agent cell, whose Python has only pytest and its dependencies.
+
 ## Evidence labels
 
 For Bend, `bend-proved` covers the named source function and its approved laws, domain and assumptions. `runtime-tested` means the requirement depends on a test, even if it also maps to an accepted law. Compilation is trusted; the proof does not cover the Python adapter, binary or deployment. The [native receipt](bend-manifest.md#read-a-receipt-or-replay-a-decision) identifies the tested executable and separates those test results from the proof.
@@ -131,7 +135,7 @@ The agents run headless in Claude Code 2.1.295, the build whose sha256 `engine/c
 Each call is fenced:
 
 - Claude Code runs with `--restricted`, `--safe-mode`, `--strict-mcp-config` and manual permission mode with prompts off.
-- The call gets only the tools its stage needs. Reviewers get no shell. On the Python path, planners may run `python -P -m py_compile`; implement and fix may run pytest, `python -m py_compile` and `python -m ruff`. Bend authors get file tools, not a shell or the verifier.
+- The call gets only the tools its stage needs. Reviewers get no shell. On the Python path, planners may run `python -P -m py_compile`; implement and fix may run pytest and `python -m py_compile`. They get no linter, because no factory check runs one. Bend authors get file tools, not a shell or the verifier.
 - `git`, `gh`, `docker`, `curl` and `wget` are always denied.
 - The child environment is an allowlist with no credential variable.
 - A call may spend 10 USD and an item 60 USD, by Claude Code's own estimates.

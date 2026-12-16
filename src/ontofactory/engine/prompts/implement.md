@@ -36,10 +36,10 @@ Repository conventions:
 6. Verify needs at least one test that fails on the base branch and passes on this branch. A new trusted-boundary test usually is one; if none is, add a repository test for the change that fails without it and passes with it, where the repository's test conventions put tests.
 7. Never weaken anything to get a pass: no skipped tests, no xfail, no removed or loosened assertions, no special cases for particular inputs.
 8. Do not add dependencies. Follow the repository's formatting and lint rules.
-9. Run the fast checks listed in build-plan.md and in the repository conventions, and fix what they report in the code you wrote. Some tests need the live sandbox or {test_site} and may not run here; name each one you could not run and say why.
+9. Run the fast checks listed in build-plan.md and in the repository conventions, and fix what they report in the code you wrote. {test_command} Some tests need the live sandbox or {test_site} and may not run here; name each one you could not run and say why.
 10. Do not commit, push, open pull requests or deploy. The factory does that after verification.
 
-Run every shell command as its own Bash call, from the folder you start in, written only as `python -m pytest <args>`, `pytest <args>`, `python -m py_compile <files>` or `python -m ruff <args>`. Do not add cd, &&, ;, ||, a pipe, a redirection or a $ variable such as $?. Other forms and other programs may be denied without running, and the Bash result already shows the output and whether the command failed.
+Run every shell command as its own Bash call, from the folder you start in, written only as `python -m pytest <args>`, `pytest <args>` or `python -m py_compile <files>`. Do not add cd, &&, ;, ||, a pipe, a redirection or a $ variable such as $?. Other forms and other programs may be denied without running, and the Bash result already shows the output and whether the command failed.
 
 # If the contract cannot be met
 

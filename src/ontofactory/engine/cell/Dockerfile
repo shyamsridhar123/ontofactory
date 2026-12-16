@@ -7,8 +7,7 @@
 #     python tools/cell_image.py
 #
 # The engine also checks the binary's sha256 before each call (claude.CLAUDE_LINUX_SHA256), so a rebuild with another
-# build of Claude Code refuses to run. ponytail: no ruff, which the agents' rules also name, because PyPI's file host
-# refuses this network. An agent's `python -m ruff` fails with "No module named ruff" until it is added here.
+# build of Claude Code refuses to run. There is no ruff: no factory check runs a linter, so the agents' rules name none.
 FROM python:3.12-slim@sha256:7a8b475003c4fe15a2cd4e55e5cfc2f3560bdc9333d624f24cdd6d4340fd7a17
 ADD --checksum=sha256:4503bfe11a6c7fcc1e0b39b5e0d347c04248f750b03b0977b3ad6b531fe6f358 --chmod=755 \
     https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/2.1.295/linux-x64/claude \

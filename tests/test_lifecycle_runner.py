@@ -786,6 +786,7 @@ def test_proof_lane_verify_runs_the_repository_tests_and_fixes_their_failures(f)
 
 def test_fix_loop_stops_after_max_fix_attempts(f):
     f.prover.proofs = [BAD]
+    f.engine.replies["fix"] = "changed the target\nRESULT: fixed"  # and each next verify run still fails
     item = f.through_decide()
     assert statuses(item)[-1] == ("verify", "failed")
     evidence = item.stage("verify").evidence
@@ -794,6 +795,7 @@ def test_fix_loop_stops_after_max_fix_attempts(f):
     assert "failing test T1" in evidence
     assert len(prompts(f, "fix")) == 2 and f.prover.proved == 3
     assert item.receipt == BAD.receipt and item.metrics["fix_attempts"] == 2 and item.metrics["mutation_score"] == 0.5
+    assert item.metrics["fixed_then_failed"] == 2
     assert f.github.named("pr_create") == []
 
 
@@ -1629,6 +1631,20 @@ def test_repo_tests_launch_the_path_resolved_program(f, monkeypatch):
     f.config.tests.command = "bash sandbox/test-app.sh"
     passed, _, _, _ = f.runner()._repo_tests()
     assert seen["argv"][0] == "/opt/git/bin/bash" and passed
+
+
+def test_the_code_agents_are_told_whether_they_can_run_the_test_command_verify_runs(f):
+    """The implement, implement_test and fix prompts name verify's command for the repository tests and say whether the
+    agents' Bash rules allow it: the sandbox's quoted interpreter path no, the default pytest run yes, and in the agent
+    cell on a Python that is not verify's."""
+    runner = f.runner()
+    assert "so you cannot run it here" in runner._test_command_note()
+    f.config.tests.command = ""
+    assert runner._test_command_note() == ("Verify runs the repository tests with `python -m pytest -q -p "
+                                           "no:cacheprovider --color=no -o xfail_strict=true`. You can run that "
+                                           "command as written.")
+    f.config.engine.cell = True
+    assert "the cell's Python is not the one verify uses" in runner._test_command_note()
 
 
 def test_failure_excerpt_surfaces_the_exception_buried_above_the_summary():
@@ -2730,12 +2746,12 @@ def test_default_engine_is_claude_code(f):
     assert not (PROMPTS_DIR.parent / "copilot.py").exists()
 
 
-def test_tool_lists_add_ruff_and_compile_plans_with_dash_P():
-    """Revision 4: implement and fix run the lint fast checks through python -m ruff, as phase 1's shell(python) did,
-    and the planners compile with python -P, so a py_compile.py an agent writes into the working folder never runs.
-    Both lists equal probe_foundry.py's code and plan lists."""
+def test_tool_lists_name_no_linter_and_compile_plans_with_dash_P():
+    """Revision 4 let implement and fix run python -m ruff, which no final check runs and the agent cell lacks, so the
+    code list names no linter now. The planners compile with python -P, so a py_compile.py an agent writes into the
+    working folder never runs. The plan list equals probe_foundry.py's; the code list is its code list without ruff."""
     assert CODE_TOOLS == ["Read", "Grep", "Glob", "Edit", "Write", "Bash(python -m pytest:*)", "Bash(pytest:*)",
-                          "Bash(python -m py_compile:*)", "Bash(python -m ruff:*)"]
+                          "Bash(python -m py_compile:*)"]
     assert PLAN_TOOLS == ["Read", "Grep", "Glob", "Edit", "Write", "Bash(python -P -m py_compile:*)"]
 
 
