@@ -90,6 +90,7 @@ crosshair = "../ontofactory/.tools/verify/Scripts/crosshair.exe"
 | `[tests]` | `command` | this interpreter's pytest | Repository tests on the Python path. For Bend, leave all three `[tests]` commands unset; the gate runs isolated pytest itself. |
 | | `trusted_command` | this interpreter's pytest | One trusted-boundary test: `{test}` is its id, `{module}` the dotted module of its file and `{name}` its last `::` part |
 | | `reset_command` | empty | Runs before and after a test run at the base, so the base gets a fresh test environment |
+| | `pass_env` | empty | The names of variables from the factory's environment that the three `[tests]` commands and prove on the host also get. Without a name here, they get only the system variables that the engine keeps, such as `PATH`, `TEMP` and the home folder. See [the commands' environment](DESIGN.md#where-agent-written-code-runs) |
 | `[engine]` | `command` | `claude` | The pinned Claude Code binary |
 | | `model` | empty | The Foundry deployment; the engine needs it |
 | | `max_turns` | 60 | Turns per agent call |
@@ -100,7 +101,9 @@ crosshair = "../ontofactory/.tools/verify/Scripts/crosshair.exe"
 | `[deploy]` | `command` | empty (skipped) | The deploy command |
 | | `good_command` | empty | The [release guard](DESIGN.md#guards-for-runs-with-no-person). After smoke passes, it marks the running release as the last good one |
 | | `rollback_command` | empty (no guard) | The release guard. After smoke fails, it deploys the last good release again, and smoke runs on it. The smoke stage still fails |
+| | `pass_env` | empty | As `[tests] pass_env`, for the three `[deploy]` commands. A name here does not reach the tests or the smoke command |
 | `[smoke]` | `command` | empty (skipped) | The smoke command |
+| | `pass_env` | empty | As `[tests] pass_env`, for the smoke command |
 | `[approval]` | `approver` | empty (a person approves) | A simulated approver for a sandbox |
 | | `card_approvers` | empty (any name) | Names an `Approved by:` line must start with |
 | `[intake]` | `allow` | empty (no filter) | GitHub logins. The runner takes an issue only when it has the `factory:go` label, and logins in this list opened it and put the label on. The shift needs it |

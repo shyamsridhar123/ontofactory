@@ -94,15 +94,15 @@ def main(argv: list[str] | None = None) -> int:
     if good is None:
         print(f"release_drill: no backend container of project {args.project} with a revision this repository has")
         return 2
-    base = runner(repo, config)
+    base, smoke, deploy = runner(repo, config), config.smoke.pass_env, config.deploy.pass_env
     try:
-        base._shell(config.smoke.command, ITEM)
+        base._shell(config.smoke.command, ITEM, smoke)
     except StageError as exc:
         print(f"release_drill: smoke fails before the drill, so it does not start: {exc}")
         return 2
     print(f"release_drill: the sandbox runs {good[:12]} and smoke passes")
     if good_command := getattr(config.deploy, "good_command", ""):
-        print(f"release_drill: marked good: {base._shell(good_command, ITEM)}")
+        print(f"release_drill: marked good: {base._shell(good_command, ITEM, deploy)}")
     failed: list[str] = []
     work = scratch(repo, good)
     try:
@@ -115,7 +115,7 @@ def main(argv: list[str] | None = None) -> int:
         git(work, "-c", "user.name=release drill", "-c", "user.email=drill@example.invalid", "commit", "-q", "-am",
             "release drill: a planted failure, never pushed")
         planted = runner(work, config)
-        print(f"release_drill: deployed the planted release: {planted._shell(config.deploy.command, ITEM)}")
+        print(f"release_drill: deployed the planted release: {planted._shell(config.deploy.command, ITEM, deploy)}")
         try:  # from the factory's checkout, as in a run: the planted one may predate the guard's commands
             status, said = base._smoke(ITEM)
             failed.append(f"the smoke stage {status} on the planted release: {said}")
@@ -127,7 +127,7 @@ def main(argv: list[str] | None = None) -> int:
             failed.append(f"the sandbox runs {(now or 'nothing')[:12]}, not the last good revision {good[:12]}")
         else:
             try:
-                base._shell(config.smoke.command, ITEM)
+                base._shell(config.smoke.command, ITEM, smoke)
             except StageError as exc:
                 failed.append(f"smoke fails on the good revision after the rollback: {exc}")
     finally:
@@ -136,9 +136,9 @@ def main(argv: list[str] | None = None) -> int:
             print("release_drill: redeploying the good revision from a clean checkout, without the guard")
             work = scratch(repo, good)
             try:
-                print(f"release_drill: {runner(work, config)._shell(config.deploy.command, ITEM)}")
+                print(f"release_drill: {runner(work, config)._shell(config.deploy.command, ITEM, deploy)}")
                 if good_command:  # a planted release that passed smoke was marked good: mark the good one again
-                    print(f"release_drill: marked good again: {base._shell(good_command, ITEM)}")
+                    print(f"release_drill: marked good again: {base._shell(good_command, ITEM, deploy)}")
             finally:
                 drop(repo, work)
     print("release_drill: PASS" if not failed else f"release_drill: FAIL {'; '.join(failed)}")

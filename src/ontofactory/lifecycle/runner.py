@@ -310,7 +310,7 @@ class Runner:
         self.prover = prover or PddProver(self.repo, notes=_sandbox_notes(self.config), timeout_s=timeout_s,
                                           card_approvers=self.config.approval.card_approvers,
                                           trusted_command=command_argv(self.config.tests.trusted_command) or None,
-                                          cell=self.config.engine.cell)
+                                          cell=self.config.engine.cell, pass_env=self.config.tests.pass_env)
         self.clock = clock or SystemClock()
         self.record_path = Path(record_path) if record_path else self.repo / RECORD_FILE
         self.log_path = self.record_path.parent / LOG_FILE
@@ -1076,7 +1076,7 @@ class Runner:
         try:
             proc = subprocess.run(test_argv(template, test), cwd=self.repo, capture_output=True, encoding="utf-8",
                                   errors="replace", timeout=self.timeout_s, stdin=subprocess.DEVNULL,
-                                  env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+                                  env={**command_env(self.config.tests.pass_env), "PYTHONDONTWRITEBYTECODE": "1"})
         except (OSError, subprocess.TimeoutExpired):
             return "not run"
         return run_outcome(proc.stdout + "\n" + proc.stderr, proc.returncode)
@@ -1096,7 +1096,7 @@ class Runner:
                              f"({_clip(dirty, 300)})")
         overlay = [path for status, path in diff(self.repo, base, head) if status != "D" and test_side(path)]
         if reset:
-            self._shell(reset, item)
+            self._shell(reset, item, self.config.tests.pass_env)
         try:
             self._git("checkout", "-q", "--detach", base)
             if overlay:
@@ -1105,7 +1105,7 @@ class Runner:
         finally:
             self._git("checkout", "-q", "-f", f"factory/{item.id}")
             if reset:
-                self._shell(reset, item)
+                self._shell(reset, item, self.config.tests.pass_env)
 
     def _verify_tests(self, item: Item) -> tuple[str, str]:
         """Test lane: the repository tests, with the fix loop; the receipt says no proof was attempted. R-MONEY or
@@ -1243,26 +1243,27 @@ class Runner:
         self._git("checkout", branch)
         self._git("pull", "--ff-only", "origin", branch)
         sha = self._git("rev-parse", "--short", "HEAD")
-        return "passed", f"deployed {branch} at {sha} with `{command}`: {self._shell(command, item)}"
+        said = self._shell(command, item, self.config.deploy.pass_env)
+        return "passed", f"deployed {branch} at {sha} with `{command}`: {said}"
 
     def _smoke(self, item: Item) -> tuple[str, str]:
         command = self.config.smoke.command
         if not command:
             return "skipped", "no [smoke] command configured"
         try:
-            said = self._shell(command, item)
+            said = self._shell(command, item, self.config.smoke.pass_env)
         except StageError as exc:
             if not (rollback := self.config.deploy.rollback_command):
                 raise
             try:  # the release guard: the last good release goes back, and smoke checks it
-                back = self._shell(rollback, item)
-                self._shell(command, item)
+                back = self._shell(rollback, item, self.config.deploy.pass_env)
+                self._shell(command, item, self.config.smoke.pass_env)
             except StageError as again:
                 raise StageError(f"{exc}; the rollback to the last good release failed: {again}") from exc
             raise StageError(f"{exc}; rolled back with `{rollback}`, and smoke passes on the last good release: "
                              f"{back}") from exc
         if good := self.config.deploy.good_command:
-            said += f"; marked the last good release: {self._shell(good, item)}"
+            said += f"; marked the last good release: {self._shell(good, item, self.config.deploy.pass_env)}"
         return "passed", f"`{command}`: {said}"
 
     # ------------------------------------------------------------ verify helpers
@@ -1363,7 +1364,7 @@ class Runner:
         shown = command or "python " + " ".join(SUITE)
         try:
             proc = subprocess.run(argv, cwd=self.repo, capture_output=True, encoding="utf-8", errors="replace",
-                                  timeout=self.timeout_s)
+                                  timeout=self.timeout_s, env=command_env(self.config.tests.pass_env))
         except subprocess.TimeoutExpired:
             return False, f"timed out after {self.timeout_s:g} s", shown, ""
         except OSError as exc:
@@ -2062,11 +2063,13 @@ class Runner:
             raise StageError("origin pushes over SSH with the operator's key: the App pushes over https only")
         self._git("push", "origin", refspec, env=env)
 
-    def _shell(self, command: str, item: Item) -> str:
-        """Run a configured command (no shell; {item} becomes the item id); returns its output tail."""
+    def _shell(self, command: str, item: Item, pass_env: Sequence[str]) -> str:
+        """Run a configured command (no shell; {item} becomes the item id) with command_env(pass_env), where pass_env is
+        the list of the section that configures it; returns its output tail."""
         try:
             proc = subprocess.run(command_argv(command.replace("{item}", item.id)), cwd=self.repo,
-                                  capture_output=True, encoding="utf-8", errors="replace", timeout=self.timeout_s)
+                                  capture_output=True, encoding="utf-8", errors="replace", timeout=self.timeout_s,
+                                  env=command_env(pass_env))
         except subprocess.TimeoutExpired as exc:
             raise StageError(f"`{command}` timed out after {self.timeout_s:g} s") from exc
         except OSError as exc:  # no such program, say; the callers, the release guard among them, catch StageError
@@ -2132,6 +2135,16 @@ def command_argv(command: str) -> list[str]:
     Every place that runs a configured command uses this (the repository tests, trusted-boundary
     tests, deploy and smoke), so none can fall back to CreateProcess's System32-first search."""
     return resolve_program(split_command(command))
+
+
+def command_env(pass_env: Sequence[str]) -> dict[str, str]:
+    """The environment of a configured command: host_env() (engine/claude.py), each name of pass_env that the factory's
+    environment sets, and NoDefaultCurrentDirectoryInExePath, which importing ontofactory sets for the processes the
+    factory starts. pass_env is the list of the section that configures the command, so a token in the operator's
+    environment reaches a repository's script only when that list names it."""
+    from ..engine.claude import host_env
+
+    return host_env([*pass_env, "NoDefaultCurrentDirectoryInExePath"])
 
 
 def resolve_program(argv: list[str]) -> list[str]:
@@ -2471,15 +2484,18 @@ class PddProver:
     interpreter (python -I, working directory outside the repo), so code the fix prompt changed is
     imported again, a mutant that hangs can be timed out, and no file in the repo can stand in for
     ontofactory or the standard library at startup. With cell set ([engine] cell) that interpreter runs in
-    the prove cell instead of on the host (_prove_in_cell)."""
+    the prove cell instead of on the host (_prove_in_cell). On the host it gets command_env(pass_env), where
+    pass_env is [tests] pass_env, because it runs [tests] trusted_command for the trusted tests."""
 
     def __init__(self, repo: str | Path, notes: Sequence[str] = (), timeout_s: float = 3600.0,
                  python: str = sys.executable, *, card_approvers: Sequence[str] = (),
-                 trusted_command: Sequence[str] | None = None, cell: bool = False) -> None:
+                 trusted_command: Sequence[str] | None = None, cell: bool = False,
+                 pass_env: Sequence[str] = ()) -> None:
         self.repo, self.notes, self.timeout_s, self.python = Path(repo), list(notes), timeout_s, python
         self.card_approvers = [a.strip() for a in card_approvers if a.strip()]
         self.trusted_command = list(trusted_command) if trusted_command else None
         self.cell = cell
+        self.pass_env = list(pass_env)
 
     def validate_cards(self, spec_dir: str | Path) -> list[str]:
         """Everything that keeps decide waiting. It fails closed: a card heading the parser cannot
@@ -2518,7 +2534,7 @@ class PddProver:
         argv = [self.python, "-I", "-c", code, str(Path(spec_dir).resolve()), str(self.repo.resolve()), options]
         try:
             proc = subprocess.run(argv, cwd=tempfile.gettempdir(), capture_output=True, encoding="utf-8",
-                                  errors="replace", timeout=self.timeout_s)
+                                  errors="replace", timeout=self.timeout_s, env=command_env(self.pass_env))
         except subprocess.TimeoutExpired as exc:
             raise StageError(f"prove timed out after {self.timeout_s:g} s") from exc
         if proc.returncode != 0:
