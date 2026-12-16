@@ -123,7 +123,7 @@ def test_qualification_requires_both_hashes_before_native_execution(tmp_path, mo
         args.func(args, tmp_path, c)
 
 
-@pytest.mark.parametrize("recovery", [False, True])
+@pytest.mark.parametrize("recovery", [None, "rehearse_recovery", "rehearse_python_upgrade"])
 def test_qualification_builds_the_reviewed_entry_among_multiple_sources(tmp_path, monkeypatch, qualification_command,
                                                                        capsys, recovery):
     from ontofactory.adapters.frappe import frappe_gate, frappe_recovery
@@ -131,8 +131,9 @@ def test_qualification_builds_the_reviewed_entry_among_multiple_sources(tmp_path
     from ontofactory.pdd.bend_app_tests import AppResults
 
     args, c, profile = qualification_command
-    assert args.rehearse_recovery is False
-    args.rehearse_recovery = recovery
+    assert args.rehearse_recovery is args.rehearse_python_upgrade is False
+    if recovery:
+        setattr(args, recovery, True)
     drill = Mock(return_value={"scope": "local recovery only"})
     monkeypatch.setattr(frappe_recovery, "rehearse", drill)
     monkeypatch.setattr(gates, "head_commit", lambda *_: "b" * 40)
@@ -148,7 +149,8 @@ def test_qualification_builds_the_reviewed_entry_among_multiple_sources(tmp_path
     assert build.call_args.kwargs["reviewed_profile"] is profile
     report = json.loads(capsys.readouterr().out)
     if recovery:
-        drill.assert_called_once_with(tmp_path, "b" * 40, profile, build.return_value)
+        drill.assert_called_once_with(tmp_path, "b" * 40, profile, build.return_value,
+                                      python_upgrade=recovery == "rehearse_python_upgrade")
         assert report["recovery"] == drill.return_value
     else:
         drill.assert_not_called()

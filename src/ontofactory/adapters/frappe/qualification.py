@@ -70,8 +70,11 @@ def register_commands(command):
     p.add_argument("--profile", type=Path, required=True, help="private operator-reviewed profile outside Git")
     p.add_argument("--native-sha256", required=True, help="independently reviewed native contract SHA256")
     p.add_argument("--spec-sha256", required=True, help="independently reviewed full specification SHA256")
-    p.add_argument("--rehearse-recovery", action="store_true",
-                   help="after qualification, rehearse cold restore of a synthetic ERPNext Sales Order site")
+    drill = p.add_mutually_exclusive_group()
+    drill.add_argument("--rehearse-recovery", action="store_true",
+                       help="after qualification, rehearse cold restore of a synthetic ERPNext Sales Order site")
+    drill.add_argument("--rehearse-python-upgrade", action="store_true",
+                       help="also rehearse the first switch from a reviewed Python-only base and rollback")
 
 
 def cmd_qualify_frappe(args, repo: Path, config) -> int:
@@ -132,9 +135,9 @@ def cmd_qualify_frappe(args, repo: Path, config) -> int:
                 profile=profile,
             )
             extra = {}
-            if args.rehearse_recovery:
+            if args.rehearse_recovery or args.rehearse_python_upgrade:
                 from .frappe_recovery import rehearse
-                extra["recovery"] = rehearse(repo, revision, profile, built)
+                extra["recovery"] = rehearse(repo, revision, profile, built, python_upgrade=args.rehearse_python_upgrade)
         except RuntimeError as exc:
             raise ValueError(str(exc)) from exc
         if (

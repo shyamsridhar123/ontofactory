@@ -38,17 +38,22 @@ import hashlib, json, os, sys
 from importlib.machinery import PathFinder
 from pathlib import Path
 
-app, program, pin_env = sys.argv[1:]
+app, program, pin_env, mode = sys.argv[1:]
 app_root = Path('apps') / app
-for target in (app_root, Path('/test-support'), Path(program)):
+mounts = [app_root, Path('/test-support')]
+if mode == 'native':
+    mounts.append(Path(program))
+    if not os.access(program, os.X_OK) or hashlib.sha256(Path(program).read_bytes()).hexdigest() != os.environ[pin_env]:
+        sys.exit('program binding mismatch')
+elif mode != 'python-baseline' or os.path.lexists(program) or pin_env in os.environ:
+    sys.exit('unexpected baseline executable or pin')
+for target in mounts:
     if not os.statvfs(target).f_flag & os.ST_RDONLY:
         sys.exit('writable input')
 for name, root in ((app, app_root), ('xmlrunner', Path('/test-support'))):
     spec = PathFinder.find_spec(name, [str(root.resolve())])
     if not spec or not spec.origin or not Path(spec.origin).resolve().is_relative_to(root.resolve()):
         sys.exit('missing staged package')
-if not os.access(program, os.X_OK) or hashlib.sha256(Path(program).read_bytes()).hexdigest() != os.environ[pin_env]:
-    sys.exit('program binding mismatch')
 if any(row.split()[1] == '00000000' for row in Path('/proc/net/route').read_text().splitlines()[1:]):
     sys.exit('unexpected default route')
 sites = Path('sites')
@@ -247,7 +252,8 @@ def _junit(xml):
     return xml
 
 
-def _start(d, tree, binary, reporter, app, executable_path, pin_env, digest, *, restore=None):
+def _start(d, tree, binary, reporter, app, executable_path, pin_env, digest, *, restore=None,
+           python_baseline=False):
     for image in (ERP_IMAGE, MARIADB_IMAGE, REDIS_IMAGE):
         r = d.call("image inspection", "image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", image)
         if r.stderr or r.stdout.splitlines() != [b"linux/amd64"]:
@@ -272,7 +278,13 @@ def _start(d, tree, binary, reporter, app, executable_path, pin_env, digest, *, 
                       ["/data:rw,noexec,nosuid,nodev,size=96m,uid=999,gid=1000"], [], [],
                       ["redis-server", "--save", "", "--appendonly", "no"])
     app_root = _BENCH + "/apps/" + app
-    mounts = [(tree, app_root), (reporter, "/test-support"), (binary, executable_path)]
+    mounts = [(tree, app_root), (reporter, "/test-support")]
+    # Only the explicit first-upgrade drill can request the unmodified pre-Bend
+    # package. Missing or rejected native bytes never select a Python fallback.
+    pin = []
+    if not python_baseline:
+        mounts.append((binary, executable_path))
+        pin = ["--env", pin_env + "=" + digest]
     if restore is not None:
         mounts.append((restore, "/checkpoint"))
     bench = d.service("app", ERP_IMAGE, "1000:1000", "4g", [
@@ -281,7 +293,7 @@ def _start(d, tree, binary, reporter, app, executable_path, pin_env, digest, *, 
         _BENCH + "/logs:rw,noexec,nosuid,nodev,size=192m,uid=1000,gid=1000",
     ], mounts, [
         "--workdir", _BENCH, "--env", "HOME=/tmp", "--env", "PYTHONDONTWRITEBYTECODE=1",
-        "--env", "PYTHONPATH=/test-support:" + app_root, "--env", pin_env + "=" + digest,
+        "--env", "PYTHONPATH=/test-support:" + app_root, *pin,
         "--entrypoint=/bin/sleep",
     ], ["3600"])
     ready = min(d.deadline, time.monotonic() + 120)
@@ -297,7 +309,7 @@ def _start(d, tree, binary, reporter, app, executable_path, pin_env, digest, *, 
         return d.call(step, "exec", bench, "bench", *args, seconds=seconds, codes=codes, limit=8 * 1024**2)
 
     d.call("site configuration", "exec", bench, _PYTHON, "-I", "-S", "-c", _CONFIGURE,
-           app, executable_path, pin_env)
+           app, executable_path, pin_env, "python-baseline" if python_baseline else "native")
     auth = ("--admin-password", secrets.token_hex(24), "--db-root-username=root", "--db-root-password", db_password)
     install = ("--install-app", "erpnext", "--install-app", app) if restore is None else ()
     bench_cli("site installation", "new-site", _SITE, "--mariadb-user-host-login-scope=%",

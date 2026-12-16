@@ -1,6 +1,9 @@
 """Transport and decision tests. No claim that these fake responses qualify a site."""
+import csv
 import hashlib
+import json
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -40,6 +43,15 @@ def rehearsal(tmp_path, monkeypatch):
 
     def capture(argv, *args):
         cmd = argv[1:]
+        if cmd[0] == "exec" and drill._MOUNTED_PACKAGE in cmd:
+            mount = next(v for v in daemon.created[cmd[1]] if "target=/home/frappe/frappe-bench/apps/orders," in v)
+            root = Path(next(csv.reader([mount]))[1].removeprefix("source="))
+            files = {p.relative_to(root).as_posix(): drill._hash(p.read_bytes())
+                     for p in root.rglob("*") if p.is_file()}
+            if daemon.fault == "mount":
+                files.clear()
+            digest = drill._hash(json.dumps(files, sort_keys=True, separators=(",", ":")).encode())
+            return CellResult(0, digest.encode(), b"", None)
         if cmd[0] == "top":
             writers = b"21 worker\n" if daemon.fault == "busy" else b""
             return CellResult(0, b"PID COMMAND\n17 sleep\n" + writers, b"", None)
@@ -88,7 +100,125 @@ def test_three_fresh_restores_use_the_same_read_only_checkpoint(rehearsal):
     assert len(mounts) == 3 and len(set(mounts)) == 1 and ",readonly," in mounts[0]
 
 
-@pytest.mark.parametrize("failure", ["busy", "empty", "restore", "lost-order", "bad-smoke", "false-interrupt", "partial"])
+@pytest.fixture
+def upgrade(rehearsal, monkeypatch):
+    daemon, _, (repo, rev, profile, artifact) = rehearsal
+    old = {"orders/__init__.py": b"original Python app", "pyproject.toml": b""}
+    head = {**old, "orders/__init__.py": b"native app", "orders/adapter.py": b"new"}
+    base_git, base = contents(old)
+    git, candidate = contents(head)
+    git.tree = lambda commit: {profile.base_commit: base, rev: candidate}[commit]
+    git.head = lambda commit: None
+    git.blob = lambda runtime, name: (old if runtime == base else head)[name]
+    monkeypatch.setattr(drill, "GitInputs", lambda *a: git)
+
+    def stage(git, runtime, dest):
+        for name in runtime:
+            path = dest / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(git.blob(runtime, name))
+
+    monkeypatch.setattr(drill, "_stage", stage)
+    profile = replace(profile, base_runtime_sha256=drill.runtime_digest(base_git, base),
+                      head_runtime_sha256=drill.runtime_digest(git, candidate))
+    return daemon, (repo, rev, profile, artifact)
+
+
+def test_first_upgrade_switches_apps_and_rolls_back_data_and_package_together(upgrade):
+    daemon, args = upgrade
+    result = drill.rehearse(*args, python_upgrade=True)
+    base, head = args[2].base_runtime_sha256, args[2].head_runtime_sha256
+    binary = args[-1].binding.binary_sha256
+    rows = result["observations"]
+    assert [r["step"] for r in rows] == ["seed", "wrong-pin", "rollback", "activate", "interrupt", "recovered"]
+    assert [r["runtime_sha256"] for r in rows] == [base, head, base, head, head, head]
+    assert [r["binary_sha256"] for r in rows] == [None, binary, None, binary, binary, binary]
+    assert rows[0]["published"] == rows[1]["restored_from"] == rows[2]["restored_from"] == rows[3]["restored_from"]
+    assert rows[0]["published"] != rows[3]["published"] == rows[4]["restored_from"] == rows[5]["restored_from"]
+    assert all("published" not in r for r in (rows[1], rows[2], rows[4], rows[5]))
+    assert all(r["smoke"] == rows[0]["smoke"] for r in rows)
+    apps = [cmd for cmd in daemon.created.values() if drill.bench.ERP_IMAGE in cmd]
+    assert len(apps) == len(rows) and not daemon.labels
+    for i, cmd in enumerate(apps):
+        native = i not in (0, 2)
+        assert ("ORDERS_BEND_SHA256=" + binary in cmd) == native
+        assert any("target=/opt/orders/discount," in v for v in cmd) == native
+    sources = [next(v for v in a if "target=/home/frappe/frappe-bench/apps/orders," in v) for a in apps]
+    assert sources[0] == sources[2] != sources[1] == sources[3] == sources[4] == sources[5]
+    backups = [next(v for v in a if "target=/checkpoint," in v) for a in apps[1:]]
+    assert backups[0] == backups[1] == backups[2] != backups[3] == backups[4]
+
+
+@pytest.mark.parametrize("bad_pin", ["0"*64, "same"])
+def test_first_upgrade_requires_a_distinct_pinned_baseline_before_execution(upgrade, bad_pin):
+    daemon, (repo, rev, profile, artifact) = upgrade
+    pin = profile.head_runtime_sha256 if bad_pin == "same" else bad_pin
+    with pytest.raises(ValueError, match="baseline"):
+        drill.rehearse(repo, rev, replace(profile, base_runtime_sha256=pin), artifact, python_upgrade=True)
+    assert not daemon.calls
+
+
+def test_native_subject_is_not_a_python_baseline(upgrade):
+    daemon, args = upgrade
+    profile = args[2]
+    git = drill.GitInputs(None, None, None)
+    git.tree(profile.base_commit)[profile.subject] = None
+    with pytest.raises(ValueError, match="pre-Bend"):
+        drill.rehearse(*args, python_upgrade=True)
+    assert not daemon.calls
+
+
+def test_interrupted_publication_keeps_previous_checkpoint(tmp_path, monkeypatch):
+    old = {"package": "python", "archives": ["first"]}
+    pin = drill._publish(tmp_path, old)
+
+    def interrupted(*_):
+        raise InterruptedError("before pointer switch")
+
+    monkeypatch.setattr(Path, "replace", interrupted)
+    with pytest.raises(InterruptedError):
+        drill._publish(tmp_path, {"package": "candidate"})
+    assert drill._last_good(tmp_path, pin) == old
+    (tmp_path / "last-good.json").write_text("{}")
+    with pytest.raises(ValueError, match="changed recovery pointer"):
+        drill._last_good(tmp_path, pin)
+
+
+def test_failed_candidate_smoke_cannot_promote_or_replace_the_base_checkpoint(upgrade, monkeypatch):
+    daemon, args = upgrade
+    daemon.fault = "bad-smoke"
+    committed = []
+    publish = drill._publish
+
+    def record(work, snapshot):
+        pin = publish(work, snapshot)
+        committed.append(drill._last_good(work, pin))
+        return pin
+
+    monkeypatch.setattr(drill, "_publish", record)
+    with pytest.raises(RuntimeError, match="wrong-pin"):
+        drill.rehearse(*args, python_upgrade=True)
+    assert [p["package"]["runtime_sha256"] for p in committed] == [args[2].base_runtime_sha256]
+    assert not daemon.labels
+
+
+def test_rollback_rejects_pairing_the_head_package_with_the_base_database(upgrade, monkeypatch):
+    daemon, args = upgrade
+    read = drill._last_good
+
+    def confused(work, pin):
+        saved = read(work, pin)
+        saved["package"]["binary_sha256"] = args[-1].binding.binary_sha256
+        return saved
+
+    monkeypatch.setattr(drill, "_last_good", confused)
+    with pytest.raises(ValueError, match="last-good package"):
+        drill.rehearse(*args, python_upgrade=True)
+    assert not daemon.labels
+    assert len([cmd for cmd in daemon.created.values() if drill.bench.ERP_IMAGE in cmd]) == 2
+
+
+@pytest.mark.parametrize("failure", ["busy", "empty", "restore", "lost-order", "bad-smoke", "false-interrupt", "partial", "mount"])
 def test_incomplete_recovery_does_not_count_and_cleans_up(rehearsal, failure):
     daemon, _, args = rehearsal
     daemon.fault = failure

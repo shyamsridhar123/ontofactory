@@ -1,12 +1,15 @@
 """Cold recovery rehearsal on synthetic Sales Order sites. Not a deployment backend."""
 from __future__ import annotations
 
+import json
+import os
 import re
 import secrets
 import tempfile
 import time
 from pathlib import Path
 
+from ...lifecycle.bend_deploy import _sync_dir
 from ...pdd.bend_app_snapshot import GitInputs
 from ...pdd.bend_app_tests import _program
 from . import frappe_bench_cell as bench
@@ -14,6 +17,15 @@ from .frappe_gate import _hash, _stage, copy_reporter, runtime_digest, runtime_f
 
 _FILES = ("database.sql.gz", "public.tar", "private.tar")
 _LIMIT = 32 * 1024**2
+
+_MOUNTED_PACKAGE = """
+import hashlib, json, sys
+from pathlib import Path
+root = Path("apps", sys.argv[1])
+files = {p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+         for p in root.rglob("*") if p.is_file()}
+print(hashlib.sha256(json.dumps(files, sort_keys=True, separators=(",", ":")).encode()).hexdigest())
+"""
 
 # Runs only in the disposable ERPNext container. One committed draft, not a
 # transactional test fixture. A positive submission is always rolled back.
@@ -123,8 +135,11 @@ def _backup(d, cid, cli, folder):
             raise RuntimeError("incomplete site backup")
         with (folder / name).open("xb") as f:
             f.write(r.stdout)
+            f.flush()
+            os.fsync(f.fileno())
         (folder / name).chmod(0o644)
         hashes[name] = _hash(r.stdout)
+    _sync_dir(folder)
     return hashes
 
 
@@ -138,7 +153,46 @@ def _verify_backup(folder, hashes):
             raise ValueError("changed site checkpoint")
 
 
-def rehearse(repo, revision, profile, artifact):
+def _publish(work, snapshot):
+    """Switch the last-good pointer only after smoke, backup, witness recheck and teardown."""
+    data = json.dumps(snapshot, sort_keys=True, separators=(",", ":")).encode()
+    pending = work / "pending.json"
+    with pending.open("xb") as stream:
+        stream.write(data)
+        stream.flush()
+        os.fsync(stream.fileno())
+    pending.replace(work / "last-good.json")
+    _sync_dir(work)
+    return _hash(data)
+
+
+def _last_good(work, pin):
+    path = work / "last-good.json"
+    if (bench._linked(path.lstat()) or not path.is_file() or path.stat().st_nlink != 1
+            or path.stat().st_size > 65536):
+        raise ValueError("invalid recovery pointer")
+    data = path.read_bytes()
+    if _hash(data) != pin:
+        raise ValueError("changed recovery pointer")
+    return json.loads(data)
+
+
+def _package(git, revision, profile, work, *, legacy):
+    sources = git.tree(revision)
+    if legacy and (profile.subject in sources or profile.entry in sources):
+        raise ValueError("first upgrade requires a pre-Bend Python baseline")
+    runtime = runtime_files(git, sources, profile.app, profile.runtime_tests)
+    pin = profile.base_runtime_sha256 if legacy else profile.head_runtime_sha256
+    if runtime_digest(git, runtime) != pin:
+        raise ValueError("wrong recovery baseline" if legacy else "wrong recovery package")
+    tree = work / ("base" if legacy else "app")
+    _stage(git, runtime, tree)
+    files = {n: _hash(git.blob(runtime, n)) for n in runtime}
+    content = _hash(json.dumps(files, sort_keys=True, separators=(",", ":")).encode())
+    return tree, runtime, content
+
+
+def rehearse(repo, revision, profile, artifact, *, python_upgrade=False):
     """Restore only this invocation's checkpoint. No external site, backup path or target commands."""
     digest = artifact.binding.binary_sha256
     bench._protocol(profile.app, profile.executable_path, profile.pin_env, digest, None)
@@ -150,27 +204,49 @@ def rehearse(repo, revision, profile, artifact):
             raise ValueError("recovery staging overlaps inputs")
         git = GitInputs(repo, work, time.monotonic() + 5400)
         git.head(revision)
-        runtime = runtime_files(git, git.tree(revision), profile.app, profile.runtime_tests)
-        if runtime_digest(git, runtime) != profile.head_runtime_sha256:
-            raise ValueError("wrong recovery package")
-        tree, reporter, backup = work / "app", work / "reporter", work / "backup"
-        _stage(git, runtime, tree)
+        candidate = _package(git, revision, profile, work, legacy=False)
+        if python_upgrade:
+            if profile.base_commit == revision or profile.base_runtime_sha256 == profile.head_runtime_sha256:
+                raise ValueError("first upgrade needs a distinct Python baseline")
+            baseline = _package(git, profile.base_commit, profile, work, legacy=True)
+            phases = ("seed", "wrong-pin", "rollback", "activate", "interrupt", "recovered")
+        else:
+            phases = ("seed", "wrong-pin", "interrupt", "recovered")
+        reporter = work / "reporter"
         copy_reporter(profile.reporter, reporter, profile.reporter_sha256)
         binary = _program(work, "program", artifact.binary)
         tag = "REC-" + secrets.token_hex(10)
-        hashes, expected = None, None
+        last_good, expected = None, None
         observations = []
-        for action in ("seed", "wrong-pin", "interrupt", "recovered"):
+        for action in phases:
+            legacy = python_upgrade and action in ("seed", "rollback")
+            tree, runtime, content = baseline if legacy else candidate
+            identity = dict(revision=profile.base_commit if legacy else revision,
+                            runtime_sha256=profile.base_runtime_sha256 if legacy else profile.head_runtime_sha256,
+                            binary_sha256=None if legacy else digest)
             bench._inputs(tree, binary, reporter, digest)
             if ({p.relative_to(tree).as_posix() for p in tree.rglob("*") if p.is_file()} != runtime.keys()
                     or any((tree / n).read_bytes() != git.blob(runtime, n) for n in runtime)):
                 raise ValueError("changed staged recovery package")
-            if hashes is not None:
-                _verify_backup(backup, hashes)
+            restore = None
+            if last_good is not None:
+                saved = _last_good(work, last_good)
+                if (saved["profile"] != profile.sha256 or saved["images"] != bench.service_images()
+                        or saved["witnesses"] != expected or saved["tag"] != tag):
+                    raise ValueError("checkpoint does not belong to this rehearsal")
+                if action in ("rollback", "recovered") and saved["package"] != identity:
+                    raise ValueError("rollback does not match the last-good package")
+                restore = work / saved["package"]["runtime_sha256"]
+                _verify_backup(restore, saved["archives"])
             # Each switch waits for the preceding stack, including its database, to be removed.
             with bench._client(tree, binary, reporter, (repo,)) as d:
                 cid, cli = bench._start(d, tree, binary, reporter, profile.app, profile.executable_path,
-                                        profile.pin_env, digest, restore=backup if hashes is not None else None)
+                                        profile.pin_env, digest, restore=restore, python_baseline=legacy)
+                check = d.call("mounted package", "exec", cid, bench._PYTHON, "-I", "-S", "-c",
+                               _MOUNTED_PACKAGE, profile.app)
+                if check.stderr or check.stdout.splitlines() != [content.encode()]:
+                    raise RuntimeError("mounted package does not match the reviewed files")
+                _idle(d, cid)
 
                 def probe(what):
                     return _probe(d, cid, tag, profile.pin_env, what)
@@ -182,8 +258,9 @@ def rehearse(repo, revision, profile, artifact):
                 smoke = probe("smoke")
                 if smoke != expected:
                     raise RuntimeError("Sales Order or files did not survive recovery")
-                row = {"step": action, "smoke": smoke}
-                if action == "seed":
+                row = {"step": action, "smoke": smoke, "restored_from": last_good, **identity}
+                if action in ("seed", "activate"):
+                    backup = work / identity["runtime_sha256"]
                     hashes = _backup(d, cid, cli, backup)
                     if probe("read") != expected:
                         raise RuntimeError("site changed during checkpoint")
@@ -197,9 +274,17 @@ def rehearse(repo, revision, profile, artifact):
                     if any(a == b for a, b in zip(row["after_interruption"], expected, strict=True)):
                         raise RuntimeError("interruption did not exercise database and file recovery")
                 _idle(d, cid)
+            if action in ("seed", "activate"):
+                _verify_backup(backup, hashes)
+                snapshot = dict(package=identity, archives=hashes, witnesses=expected, tag=tag,
+                                profile=profile.sha256, images=bench.service_images())
+                last_good = _publish(work, snapshot)
+                row["published"] = last_good
+                row["checkpoint"] = hashes
             observations.append(row)
         git.head(revision)
-        return dict(scope="local synthetic cold restore, same qualified package; not deployment",
+        scope = "Python base to qualified native package" if python_upgrade else "same qualified package"
+        return dict(scope=f"local synthetic cold restore, {scope}; not deployment",
                     runtime_sha256=profile.head_runtime_sha256, binary_sha256=digest, images=bench.service_images(),
                     checkpoint=hashes, order_sha256=expected[0], public_sha256=expected[1], private_sha256=expected[2],
                     wrong_pin="submission refused", interrupted_writer_exit=73, observations=observations,
