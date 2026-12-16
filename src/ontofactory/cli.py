@@ -737,15 +737,16 @@ def cmd_shift(args, repo: Path, config) -> int:
 
 
 def cmd_metrics(args, repo: Path, config) -> int:
+    from .lifecycle import attempts
     from .lifecycle.metrics import summarize
     from .lifecycle.model import load
-    from .lifecycle.runner import RECORD_FILE
+    from .lifecycle.runner import LOG_FILE, RECORD_FILE
 
     record = repo / RECORD_FILE
     run = load(record)
     out = {
         "record": record.as_posix(),
-        "summary": summarize(run),
+        "summary": summarize(run, [rec for rec, _ in attempts.read(record.parent / LOG_FILE)]),
         "items": [{"id": i.id, "type": i.type, "lane": (i.route or {}).get("lane"), "pr_url": i.pr_url,
                    "stages": {s.name: s.status for s in i.stages}, "receipt": i.receipt, "metrics": i.metrics}
                   for i in run.items],

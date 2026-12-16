@@ -12,7 +12,7 @@ from collections.abc import Iterable, Sequence
 from datetime import datetime
 
 from ..pdd.bend_report import REQUIREMENT_STATUSES, SCHEMA as BEND_RECEIPT_SCHEMA
-from .attempts import TOKENS, hex64, number, whole
+from .attempts import APPROVER_KINDS, TOKENS, hex64, number, whole
 from .model import Item, Run
 
 RECEIPT_KEYS = ("proved", "checked", "trusted", "uncovered")
@@ -95,19 +95,24 @@ def item_metrics(item: Item) -> dict:
     return m
 
 
-def summarize(run: Run) -> dict:
+def summarize(run: Run, log: Iterable[dict] = ()) -> dict:
     """Run-level figures. Change failure rate = merged items whose PR an incident suspects,
     divided by merged items (None until something merged). Escaped defects come from the record's own
-    items only (their suspects); escaped_defects takes follow-up issues and review findings too."""
+    items only (their suspects); escaped_defects takes follow-up issues and review findings too.
+    merged_by_approver counts each merged item once, by the approver_kind of its last approval line in log, the
+    factory log's lines. A merged item with no approval line counts as unknown."""
     lanes = Counter((i.route or {}).get("lane") or "unrouted" for i in run.items)
     merged = [i for i in run.items if i.done("merge") and i.pr_url]
     suspected = {url for i in run.items for url in i.suspects}
     failed = [i.id for i in merged if i.pr_url in suspected]
+    approved = {r["item"]: r["approver_kind"] for r in log if r["kind"] == "human" and r["action"] == "approval"}
+    approvers = Counter(approved.get(i.id, "unknown") for i in merged)
     return {
         "items": len(run.items),
         "by_lane": dict(sorted(lanes.items())),
         "abstentions": sum(bool((i.route or {}).get("abstained")) for i in run.items),
         "merged": len(merged),
+        "merged_by_approver": {kind: approvers[kind] for kind in (*APPROVER_KINDS, "unknown")},
         "failed_changes": failed,
         "change_failure_rate": len(failed) / len(merged) if merged else None,
         "escaped_defects": escaped_defects(run.items),

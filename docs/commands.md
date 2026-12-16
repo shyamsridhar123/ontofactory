@@ -182,6 +182,8 @@ ontofactory receipt SALE --repo TARGET
 
 `metrics` summarizes [`factory-runs/lifecycle.json`](DESIGN.md#lifecyclejson): items by lane, abstentions, agent cost, change failure rate, escaped defects, and per item the stage results, receipt counts and lead time. `--router` adds the local router's scores on the held-out set.
 
+`merged_by_approver` counts each merged item once, by the `approver_kind` of its last approval line in the [factory log](how-it-works.md#the-factory-log): `person`, `simulated` or `agent`. A merged item with no approval line counts as `unknown`. The four counts add up to `merged`. If the factory log has a broken hash chain or a cut-off last line, `metrics` stops with exit code 2.
+
 ```bash
 ontofactory metrics --router --repo ../larkspur-erp
 ```
