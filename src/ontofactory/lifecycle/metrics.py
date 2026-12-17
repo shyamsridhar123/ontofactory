@@ -115,6 +115,18 @@ def summarize(run: Run) -> dict:
     }
 
 
+def fingerprints(lines: Iterable[dict]) -> dict:
+    """Per fingerprint on the fix lines of the factory log, most attempts first: how many fix lines name it
+    (attempts) and how many items those lines belong to (items). A verify that gave up had one more failed attempt,
+    which no fix line names; its stage evidence counts it."""
+    found: dict[str, list[str]] = {}
+    for rec in lines:
+        if rec.get("kind") == "agent" and rec.get("role") == "fix" and rec.get("fingerprint"):
+            found.setdefault(rec["fingerprint"], []).append(rec["item"])
+    return {fp: {"attempts": len(items), "items": len(set(items))}
+            for fp, items in sorted(found.items(), key=lambda kv: -len(kv[1]))}
+
+
 def escaped_defects(items: Sequence[Item], follow_ups: Iterable[dict] = (), findings: Iterable[dict] = ()) -> dict:
     """Defects found in code after it merged (gates/MISSION.md, phase 2), per merged item: incidents and follow-up
     issues that name its PR (an item whose suspects list the PR counts as an incident when its type is incident,

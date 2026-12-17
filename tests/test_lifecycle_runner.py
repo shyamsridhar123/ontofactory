@@ -797,6 +797,26 @@ def test_fix_loop_stops_after_max_fix_attempts(f):
     assert f.github.named("pr_create") == []
 
 
+def test_a_failed_proof_names_its_first_problem_in_the_fingerprint_unless_the_repository_tests_failed(f):
+    """#57: in the proof lane, a failed run of the repository tests keeps its own fingerprint. When only the prover
+    fails, the fingerprint names its first problem: a refuted clause under the spec folder, or a failing trusted test
+    by its test id. So a verify that gives up counts no repeat that did not happen."""
+    roles, orders = "tests/test_roles.py::test_get_roles_contract", "tests/test_orders.py::test_submit"
+
+    def failing(test):
+        return Proof(receipt=dict(BAD.receipt), receipt_md=BAD.receipt_md, failed_tests=[f"T1 {test}: failed"],
+                     evidence={"trusted": [{"test": test, "status": "failed"}]})
+    refuted = Proof(receipt=dict(BAD.receipt), receipt_md=BAD.receipt_md, refuted=list(BAD.refuted),
+                    evidence={"clauses": [{"clause": "C1", "status": "refuted"}]})
+    f.config.pdd.max_fix_attempts = 3
+    f.prover.proofs = [refuted, refuted, failing(roles), failing(orders)]
+    item = f.through_decide()  # implement leaves app/discount.py with >=, so the suite fails until the first fix
+    assert statuses(item)[-1] == ("verify", "failed")
+    fixes = [rec["fingerprint"] for rec, _ in log_lines(f) if rec["kind"] == "agent" and rec["role"] == "fix"]
+    assert fixes == ["repository-tests", "proof|specs/LFS-1::C1|refuted", f"proof|{roles}|failing-test"]
+    assert item.stage("verify").evidence.endswith(f"; 1 attempt(s) had fingerprint proof|{orders}|failing-test")
+
+
 # ---------------------------------------------------------------- verification fixes shared by both pilot arms
 def decisions(f, rule):
     return [r for r, _ in log_lines(f) if r["kind"] == "decision" and r["rule"] == rule]
@@ -1679,7 +1699,7 @@ def test_repo_tests_launch_the_path_resolved_program(f, monkeypatch):
 
     monkeypatch.setattr(runner_mod.subprocess, "run", fake_run)
     f.config.tests.command = "bash sandbox/test-app.sh"
-    passed, _, _, _ = f.runner()._repo_tests()
+    passed, *_ = f.runner()._repo_tests()
     assert seen["argv"][0] == "/opt/git/bin/bash" and passed
 
 
@@ -1701,6 +1721,63 @@ def test_failure_excerpt_surfaces_the_exception_buried_above_the_summary():
     assert "frappe.exceptions.ValidationError: Sales Order SAL-1 already exists against PO X" in text
     assert "FAILED (errors=1)" in text
     assert text.count("ValidationError") == 1
+
+
+def unittest_report(header, error):
+    """unittest's report of one failure under header, the way Frappe's test runner prints it."""
+    return chr(10).join(["=" * 70, header, "-" * 70, "Traceback (most recent call last):",
+                         '  File "apps/larkspur/larkspur/tests/test_orders.py", line 12, in test_submit',
+                         "    so.submit()", error, "", "-" * 70, "Ran 5 tests in 7.5s", "", "FAILED (errors=1)"])
+
+
+def test_a_fingerprint_of_a_unittest_report_takes_the_dotted_test_id_and_the_type_under_it():
+    """Frappe's test runner prints unittest's report, with no pytest summary (LFS-3). The fingerprint takes the test id
+    from the FAIL or ERROR line above the first traceback, and the type from that traceback, with no message (#57).
+    Before Python 3.11 that line leaves the method name out of the id, and Frappe's runner prints it with no colon."""
+    from ontofactory.lifecycle.runner import failure_fingerprint
+
+    error = "frappe.exceptions.ValidationError: Sales Order SAL-1 already exists against PO X"
+    submit = "repository-tests|larkspur.tests.test_orders.TestOrders.test_submit|frappe.exceptions.ValidationError"
+    for header in ("ERROR: test_submit (larkspur.tests.test_orders.TestOrders.test_submit)",
+                   "ERROR: test_submit (larkspur.tests.test_orders.TestOrders)",
+                   " ERROR  test_submit (larkspur.tests.test_orders.TestOrders.test_submit)"):
+        assert failure_fingerprint("repository-tests", unittest_report(header, error)) == submit
+    cancel = unittest_report("FAIL: test_cancel (larkspur.tests.test_orders.TestOrders.test_cancel)", error)
+    assert failure_fingerprint("repository-tests", cancel) == submit.replace("test_submit", "test_cancel")
+    crashed = chr(10).join(["Traceback (most recent call last):", "ModuleNotFoundError: No module named 'larkspur'",
+                            "KeyError: 'SO-7'"])
+    assert failure_fingerprint("repository-tests", crashed) == "repository-tests||ModuleNotFoundError"
+    assert failure_fingerprint("fail-to-pass") == "fail-to-pass"
+
+
+def test_a_fingerprint_takes_the_type_from_the_part_of_the_pytest_output_that_holds_the_named_test():
+    """pytest prints ERRORS above FAILURES, but its default short summary lists failed tests first. So the type comes
+    from the FAILURES or ERRORS part that holds the named test. A parametrized id keeps its spaces, and with --tb=short
+    only an `E` line names the type (#57)."""
+    from ontofactory.lifecycle.runner import failure_fingerprint
+
+    def banner(title):
+        return f"{'=' * 20} {title} {'=' * 20}"
+
+    def fp(*lines, summary):
+        return failure_fingerprint("repository-tests", chr(10).join(
+            [*lines, banner("short test summary info"), *summary, "1 failed, 1 error in 0.12s"]))
+
+    errors = [banner("ERRORS"), f"{'_' * 20} ERROR at setup of test_a {'_' * 20}", "",
+              '>       raise RuntimeError("setup boom")', "E       RuntimeError: setup boom", "",
+              "tests/test_orders.py:8: RuntimeError"]
+    failures = [banner("FAILURES"), f"{'_' * 20} test_x[a b] {'_' * 20}", "", ">       helper({})", "",
+                "tests/test_orders.py:14: ", "_ _ _ _ _ _ _ _", "", ">       return d['SO-7']",
+                "E       KeyError: 'SO-7'", "", "tests/test_orders.py:4: KeyError"]
+    failed, error = ("FAILED tests/test_orders.py::test_x[a b] - KeyError: 'SO-7'",
+                     "ERROR tests/test_orders.py::test_a - RuntimeError: setup boom")
+    x = "repository-tests|tests/test_orders.py::test_x[a b]|KeyError"
+    a = "repository-tests|tests/test_orders.py::test_a|RuntimeError"
+    assert fp(*errors, *failures, summary=[failed, error]) == x
+    assert fp(*errors, *failures, summary=[error, failed]) == a  # -ra lists errors first
+    short = [banner("FAILURES"), f"{'_' * 20} test_x[a b] {'_' * 20}", "tests/test_orders.py:4: in helper",
+             "    return d['SO-7']", "E   KeyError: 'SO-7'"]
+    assert fp(*short, summary=[failed]) == x
 
 
 def test_tail_strips_terminal_colour_codes():

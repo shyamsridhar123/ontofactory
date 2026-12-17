@@ -442,6 +442,14 @@ Requirements a card rewrote. `pdd.intent.rewrites` flags a requirement whose car
 
 `ontofactory check` ends verify. `lifecycle/check.py` runs seven rules on base..verified head, read from git objects the way replay reads them. B1 and R-GUARD apply in the proof lane, R-MONEY and R-ACCESS in the test lane, and B2, B3 and R-COPY in both. Changed functions are the module-level functions and methods under `graph_paths`, outside test modules, whose AST (line numbers left out) differs from the base's. What a function calls comes from the code graph; which DocTypes are submittable, which flags a field states and which typed fields a function reads and writes come from the ontology. On an empty change only R-GUARD can fire. A rule in block mode that fires fails verify and hands the fix agent its findings each time it fires, until it stops or `max_fix_attempts` run out. So no head with a failing `ontofactory/check` status is pushed. R-MONEY or R-ACCESS acting in the test lane moves the item to the proof lane, and plan starts again there.
 
+Fingerprints. Each failed attempt of the fix loop gets a fingerprint (`runner.failure_fingerprint`). It joins three parts with `|`: the check that failed, the first failing test id and the first exception type in the output of that check. The check is `repository-tests`, `proof`, `fail-to-pass` or a check rule id. Empty parts at the end are left out. A fingerprint holds no message, line number or other output text, so one failure keeps one fingerprint across attempts and items.
+
+The first failed or errored test in pytest's short test summary gives the test id. When no summary line names a test, the first `FAIL` or `ERROR` line of a unittest report gives the dotted test id. Frappe's test runner prints such a report. The type comes from the part of the output that holds that test: its section under pytest's FAILURES or ERRORS banner, or the traceback under its unittest line. In that part, pytest's `path:line: ExceptionType` line gives the type, or else the first exception line, with or without pytest's `E` marker. Output without a test id gives the first exception line of the whole output.
+
+In the proof lane, a failed run of the repository tests gives the fingerprint, also when the prover fails. When only the prover fails, the second part is the id of the first problem the prover lists, and the third part is the kind of that problem. The kind is `refuted`, `uncovered`, `vacuous`, `untested`, `failing-test` or `spec-problem`. Examples are `proof|tests/test_roles.py::test_roles|failing-test` and `proof|specs/LFS-1::C1|refuted`. A clause or requirement id gets the spec folder in front, because each spec numbers its own clauses and requirements. A spec problem has the spec folder as its id.
+
+The fix line of each attempt records the fingerprint as `fingerprint`. When verify gives up after `max_fix_attempts`, its evidence ends with `<n> attempt(s) had fingerprint <fingerprint>`. Here n counts the attempts that had the fingerprint of the last attempt, which has no fix line. A refusal by test integrity, the frozen spec hash or a frozen check fails verify at once for a person, so it gets no fix line and no fingerprint.
+
 ### lifecycle.json
 
 The acceptance gate reads this file, so do not change field names.
@@ -503,7 +511,8 @@ Agent lines carry:
 - the four token counts and `cost_usd` of the call's last accounting record;
 - the model ids and the Claude Code version its events report;
 - the reply's `RESULT` line;
-- digests of the prompt templates and of the brief and impact text the agent got.
+- digests of the prompt templates and of the brief and impact text the agent got;
+- on a fix line, the commit of the fix attempt and the `fingerprint` of the failed attempt it fixes (see [Verification](#verification)).
 
 The raw events go to `factory-runs/events/` as they arrived, with their sha256. A call that is not counted is a failed, unmetered call with its error. A counted call that stopped badly after its record keeps its counts and its error under `detail`. `survivors` names what the engine killed, or found still running, after the call.
 
@@ -587,3 +596,5 @@ The no-ontology control for the brief (random concepts at the same token budget)
 Escaped defects are defects found in code after it merged (`metrics.escaped_defects`): incidents and follow-up issues that name a merged item's pull request, and review findings on a merged pull request once confirmed, each counted once per pull request. A finding on a pull request that never merged was caught before merge, so it is no escape. `metrics` counts what the run record holds, the suspects of its own incident and follow-up items. A caller that collects follow-up issues and confirmed review findings elsewhere passes them in.
 
 Rework (fix attempts, receipts, pushed heads and CI rounds) is counted from the factory log, never from lifecycle.json, because a restart drops records and `fix_attempts` holds only the last verify loop's count.
+
+`metrics` counts the fingerprints on the fix lines of the factory log under `fingerprints`, most attempts first. For each fingerprint, `attempts` is the number of fix lines that name it, and `items` is the number of items those lines belong to. More attempts than items means that at least one item hit the failure more than once. The last attempt of a verify that gave up has no fix line, so only the stage evidence counts it. A factory log that cannot be read, such as one with a broken hash chain, leaves only an `error` under `fingerprints`.
