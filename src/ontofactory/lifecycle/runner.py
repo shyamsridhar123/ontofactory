@@ -198,6 +198,8 @@ FAIL_TO_PASS, FAIL_TO_PASS_VERSION = "fail-to-pass", 1  # verify's test that fai
 FROZEN_CHECK, FROZEN_CHECK_VERSION = "frozen-check", 1  # a change to a check frozen with the spec, reviewed
 SAME_STRENGTH = "RESULT: same strength"  # the check reviewer's only reply that accepts a change
 NO_FAIL_TO_PASS = "no test the branch adds or changes fails on the base and passes on the branch"
+# the check a failed verify attempt's fingerprint names first: these two, FAIL_TO_PASS or a check rule id
+PROOF_CHECK, TESTS_CHECK = "proof", "repository-tests"
 CHECK_CONTEXT = "ontofactory/check"  # the commit status that ends verify: what fired, a failure only when a rule acted
 D0_CARD = """## D0: Does this change alter money or access logic?
 
@@ -251,6 +253,23 @@ class Proof:
                 + [f"clause {x} untested (no mutant changed the target's behaviour)" for x in self.untested]
                 + [f"failing test {x}" for x in self.failed_tests]
                 + list(self.spec_problems))
+
+    def fingerprint(self, spec: str) -> str:
+        """proof, the id of the first problem in problems() order and the kind of that problem (failure_fingerprint).
+        A trusted test keeps its test id. A clause or requirement id gets the spec folder in front, as in
+        specs/LFS-1::C1, because each spec numbers its own, and a spec problem has the spec folder as its id. The ids
+        come from the evidence and the id lists, never from the text of a problem."""
+        evidence = self.evidence if isinstance(self.evidence, dict) else {}
+        clauses, trusted = ([r for r in evidence.get(k) or () if isinstance(r, dict)] for k in ("clauses", "trusted"))
+        kinds = (("refuted", self.refuted, [f"{spec}::{r.get('clause')}" for r in clauses
+                                            if r.get("status") in ("refuted", "error")]),
+                 ("uncovered", self.uncovered, [f"{spec}::{x}" for x in self.uncovered]),
+                 ("vacuous", self.vacuous, [f"{spec}::{x}" for x in self.vacuous]),
+                 ("untested", self.untested, [f"{spec}::{x}" for x in self.untested]),
+                 ("failing-test", self.failed_tests, [str(r.get("test")) for r in trusted
+                                                      if r.get("status") not in ("passed", "listed")]),
+                 ("spec-problem", self.spec_problems, [spec]))
+        return next((f"{PROOF_CHECK}|{next(iter(ids), '')}|{kind}" for kind, found, ids in kinds if found), PROOF_CHECK)
 
 
 class SystemClock:
@@ -316,7 +335,7 @@ class Runner:
         self.prover = prover or PddProver(self.repo, notes=_sandbox_notes(self.config), timeout_s=timeout_s,
                                           card_approvers=self.config.approval.card_approvers,
                                           trusted_command=command_argv(self.config.tests.trusted_command) or None,
-                                          cell=self.config.engine.cell)
+                                          cell=self.config.engine.cell, pass_env=self.config.tests.pass_env)
         self.clock = clock or SystemClock()
         self.record_path = Path(record_path) if record_path else self.repo / RECORD_FILE
         self.log_path = self.record_path.parent / LOG_FILE
@@ -951,7 +970,7 @@ class Runner:
         frozen = item.metrics.get("spec_hash")
         if not frozen:
             raise StageError("no frozen spec hash: decide has not passed")
-        attempts = 0
+        attempts, seen = 0, []  # seen: the fingerprint of each failed attempt
         while True:
             self._check_frozen(item, frozen)
             self._check_test_integrity(item)
@@ -961,11 +980,13 @@ class Runner:
             item.metrics["fix_attempts"] = attempts
             # The proof covers the target and the trusted tests; the rest of the repository's tests
             # run here too, so a regression outside them reaches the fix agent and not only CI.
-            suite_ok, summary, shown, detail = self._repo_tests()
+            suite_ok, summary, shown, detail, fingerprint = self._repo_tests()
             problems, findings = proof.problems() + ([] if suite_ok else [f"`{shown}` failed: {summary}"]), ""
+            if suite_ok and proof.problems():  # a failed suite keeps its fingerprint, with its test and exception type
+                fingerprint = proof.fingerprint(self._spec_rel(item))
             named, f2p = self._fail_to_pass(item) if not problems else (None, "")
             if not problems and not named:
-                problems = [NO_FAIL_TO_PASS]
+                problems, fingerprint = [NO_FAIL_TO_PASS], FAIL_TO_PASS
             if not problems:
                 (spec_dir / RECEIPT_FILE).write_text(f"{proof.receipt_md.rstrip()}\n\n{f2p}\n", encoding="utf-8",
                                                      newline="\n")
@@ -975,17 +996,19 @@ class Runner:
                 acted, said = self._check(item)
                 if not acted:
                     break
-                problems = _flagged(acted)  # a block rule fails verify while it fires
+                problems, fingerprint = _flagged(acted), next(iter(acted))  # a block rule fails verify while it fires
                 findings = "\n".join(problems)
+            seen.append(fingerprint)
             if attempts >= self.config.pdd.max_fix_attempts:
-                raise StageError(f"still failing after {attempts} fix attempt(s): " + "; ".join(problems))
+                raise StageError(_repeats(f"still failing after {attempts} fix attempt(s): " + "; ".join(problems),
+                                          seen))
             attempts += 1
             values = {**self._fix_values(item, proof), "check_findings": findings,
                       "fail_to_pass": "" if named else f2p}
             if not suite_ok:
                 suite = f"`{shown}`:" + chr(10) + (detail or summary)
                 values["failing_tests"] = chr(10).join(filter(None, [values["failing_tests"], suite]))
-            self._fix(item, values, problems, attempts)
+            self._fix(item, values, problems, attempts, fingerprint)
         item.metrics["verified_sha"] = self._git("rev-parse", "HEAD")
         counts = ", ".join(f"{v} {k}" for k, v in proof.receipt.items() if k != "requirements")
         return "passed", (f"{counts}; mutation score {proof.mutation_score}; `{shown}` passed ({summary}); "
@@ -993,7 +1016,8 @@ class Runner:
                           f"{sha}; {said}")
 
     def _check_test_integrity(self, item: Item) -> None:
-        """Refuse a branch that deleted tests, removed test functions or added skip markers."""
+        """Refuse a branch that deleted tests, removed test functions or assertions, added skip markers, or changed a
+        conftest.py or a pytest setting (integrity_problems). A person decides."""
         try:
             problems = integrity_problems(self.repo, self.config.project.default_branch)
         except RuntimeError as exc:
@@ -1084,7 +1108,7 @@ class Runner:
         try:
             proc = subprocess.run(test_argv(template, test), cwd=self.repo, capture_output=True, encoding="utf-8",
                                   errors="replace", timeout=self.timeout_s, stdin=subprocess.DEVNULL,
-                                  env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+                                  env={**command_env(self.config.tests.pass_env), "PYTHONDONTWRITEBYTECODE": "1"})
         except (OSError, subprocess.TimeoutExpired):
             return "not run"
         return run_outcome(proc.stdout + "\n" + proc.stderr, proc.returncode)
@@ -1104,7 +1128,7 @@ class Runner:
                              f"({_clip(dirty, 300)})")
         overlay = [path for status, path in diff(self.repo, base, head) if status != "D" and test_side(path)]
         if reset:
-            self._shell(reset, item)
+            self._shell(reset, item, self.config.tests.pass_env)
         try:
             self._git("checkout", "-q", "--detach", base)
             if overlay:
@@ -1113,21 +1137,21 @@ class Runner:
         finally:
             self._git("checkout", "-q", "-f", f"factory/{item.id}")
             if reset:
-                self._shell(reset, item)
+                self._shell(reset, item, self.config.tests.pass_env)
 
     def _verify_tests(self, item: Item) -> tuple[str, str]:
         """Test lane: the repository tests, with the fix loop; the receipt says no proof was attempted. R-MONEY or
         R-ACCESS acting here moves the item to the proof lane (_check_escalate) instead of calling the fix agent."""
-        attempts = 0
+        attempts, seen = 0, []  # seen: the fingerprint of each failed attempt
         while True:
             self._check_test_integrity(item)
             self._check_frozen_checks(item)
-            passed, summary, shown, detail = self._repo_tests()
+            passed, summary, shown, detail, fingerprint = self._repo_tests()
             item.metrics["fix_attempts"] = attempts
             problems, findings = ([] if passed else [f"`{shown}` failed: {summary}"]), ""
             named, f2p = self._fail_to_pass(item) if passed else (None, "")
             if passed and not named:
-                problems = [NO_FAIL_TO_PASS]
+                problems, fingerprint = [NO_FAIL_TO_PASS], FAIL_TO_PASS
             if not problems:
                 receipt = "\n".join(["## Receipt", "", *_sandbox_notes(self.config), "",
                                      "Test lane: the router judged this an ordinary change, so the factory attempted "
@@ -1141,18 +1165,19 @@ class Runner:
                     break
                 if moved := [rule for rule in LANE_RULES if rule in acted]:
                     return self._check_escalate(item, moved, said)
-                problems = _flagged(acted)  # a block rule fails verify while it fires
+                problems, fingerprint = _flagged(acted), next(iter(acted))  # a block rule fails verify while it fires
                 findings = "\n".join(problems)
+            seen.append(fingerprint)
             if attempts >= self.config.pdd.max_fix_attempts:
-                raise StageError((f"still failing after {attempts} fix attempt(s): " + "; ".join(problems)) if passed
-                                 else f"repository tests still failing after {attempts} fix attempt(s): `{shown}`: "
-                                      f"{summary}")
+                raise StageError(_repeats((f"still failing after {attempts} fix attempt(s): " + "; ".join(problems))
+                                          if passed else f"repository tests still failing after {attempts} fix "
+                                                         f"attempt(s): `{shown}`: {summary}", seen))
             attempts += 1
             values = {**self._values(item), "counterexamples": "", "surviving_mutants": "",
                       "failing_tests": "" if passed else f"`{shown}`:" + chr(10) + (detail or summary),
                       "uncovered_requirements": "", "vacuous_clauses": "", "check_findings": findings,
                       "fail_to_pass": "" if named else f2p}
-            self._fix(item, values, problems, attempts)
+            self._fix(item, values, problems, attempts, fingerprint)
         item.receipt = dict.fromkeys(("proved", "checked", "trusted", "uncovered"), 0)
         item.metrics["mutation_score"] = None
         item.metrics["verified_sha"] = self._git("rev-parse", "HEAD")
@@ -1257,26 +1282,27 @@ class Runner:
         self._git("checkout", branch)
         self._git("pull", "--ff-only", "origin", branch)
         sha = self._git("rev-parse", "--short", "HEAD")
-        return "passed", f"deployed {branch} at {sha} with `{command}`: {self._shell(command, item)}"
+        said = self._shell(command, item, self.config.deploy.pass_env)
+        return "passed", f"deployed {branch} at {sha} with `{command}`: {said}"
 
     def _smoke(self, item: Item) -> tuple[str, str]:
         command = self.config.smoke.command
         if not command:
             return "skipped", "no [smoke] command configured"
         try:
-            said = self._shell(command, item)
+            said = self._shell(command, item, self.config.smoke.pass_env)
         except StageError as exc:
             if not (rollback := self.config.deploy.rollback_command):
                 raise
             try:  # the release guard: the last good release goes back, and smoke checks it
-                back = self._shell(rollback, item)
-                self._shell(command, item)
+                back = self._shell(rollback, item, self.config.deploy.pass_env)
+                self._shell(command, item, self.config.smoke.pass_env)
             except StageError as again:
                 raise StageError(f"{exc}; the rollback to the last good release failed: {again}") from exc
             raise StageError(f"{exc}; rolled back with `{rollback}`, and smoke passes on the last good release: "
                              f"{back}") from exc
         if good := self.config.deploy.good_command:
-            said += f"; marked the last good release: {self._shell(good, item)}"
+            said += f"; marked the last good release: {self._shell(good, item, self.config.deploy.pass_env)}"
         return "passed", f"`{command}`: {said}"
 
     # ------------------------------------------------------------ verify helpers
@@ -1317,7 +1343,9 @@ class Runner:
         return "skipped", (f"{said}; {', '.join(rules)} acted in the test lane, so the item moved to the proof lane "
                            "and plans again there")
 
-    def _fix(self, item: Item, values: dict, problems: list[str], attempt: int) -> None:
+    def _fix(self, item: Item, values: dict, problems: list[str], attempt: int, fingerprint: str) -> None:
+        """One fix agent call for a failed verify attempt. Its fix line names the attempt's commit and the
+        fingerprint of the failure it fixes (failure_fingerprint)."""
         prompt, brief = self._render("fix", values, FIX_REQUIRED)
         cards = self._cards_bytes(item)
         before, upstream = self._snapshot(), upstream_digest(self.repo)
@@ -1334,7 +1362,7 @@ class Runner:
             guard = exc
         finally:  # the fix line names the attempt's commit, so it comes after the commit
             if result is not None:
-                self._agent_line(item, "fix", brief, result, commit=commit)
+                self._agent_line(item, "fix", brief, result, commit=commit, fingerprint=fingerprint)
                 self._anchor()
         self._raise_stop(guard)
         _require_ok(result)
@@ -1366,10 +1394,11 @@ class Runner:
             raise StageError(f"refused: {self._spec_rel(item)} changed after decide (frozen {frozen[:12]}, now "
                              f"{current[:12]}{moved}); restore it, or answer the new cards and restart from plan")
 
-    def _repo_tests(self) -> tuple[bool, str, str, str]:
-        """(passed, output tail, command as shown, failure detail) for the repository tests ([tests] command).
-        The detail adds the distinct exception lines from the whole output, which a verbose traceback
-        pushes far above the tail (LFS-3: the fix agent saw only the summary and guessed)."""
+    def _repo_tests(self) -> tuple[bool, str, str, str, str]:
+        """(passed, output tail, command as shown, failure detail, fingerprint) for the repository tests ([tests]
+        command). The detail adds the distinct exception lines from the whole output, which a verbose traceback
+        pushes far above the tail (LFS-3: the fix agent saw only the summary and guessed). A failed run's fingerprint
+        names its first failing test and exception type (failure_fingerprint); a passed run's is empty."""
         from ..pdd.verify import summary_counts
 
         command = self.config.tests.command
@@ -1377,15 +1406,16 @@ class Runner:
         shown = command or "python " + " ".join(SUITE)
         try:
             proc = subprocess.run(argv, cwd=self.repo, capture_output=True, encoding="utf-8", errors="replace",
-                                  timeout=self.timeout_s)
+                                  timeout=self.timeout_s, env=command_env(self.config.tests.pass_env))
         except subprocess.TimeoutExpired:
-            return False, f"timed out after {self.timeout_s:g} s", shown, ""
+            return False, f"timed out after {self.timeout_s:g} s", shown, "", TESTS_CHECK
         except OSError as exc:
-            return False, f"could not start: {exc}", shown, ""
+            return False, f"could not start: {exc}", shown, "", TESTS_CHECK
         output = proc.stdout + "\n" + proc.stderr
         counts = summary_counts(output)
-        passed = proc.returncode == 0 and (counts is None or counts.get("passed", 0) > 0)
-        return passed, _tail(output), shown, ("" if passed else failure_excerpt(output))
+        if proc.returncode == 0 and (counts is None or counts.get("passed", 0) > 0):
+            return True, _tail(output), shown, "", ""
+        return False, _tail(output), shown, failure_excerpt(output), failure_fingerprint(TESTS_CHECK, output)
 
     # ------------------------------------------------------------ guards around agent runs
     def _snapshot(self) -> dict[str, bytes | None]:
@@ -2090,11 +2120,13 @@ class Runner:
             raise StageError("origin pushes over SSH with the operator's key: the App pushes over https only")
         self._git("push", "origin", refspec, env=env)
 
-    def _shell(self, command: str, item: Item) -> str:
-        """Run a configured command (no shell; {item} becomes the item id); returns its output tail."""
+    def _shell(self, command: str, item: Item, pass_env: Sequence[str]) -> str:
+        """Run a configured command (no shell; {item} becomes the item id) with command_env(pass_env), where pass_env is
+        the list of the section that configures it; returns its output tail."""
         try:
             proc = subprocess.run(command_argv(command.replace("{item}", item.id)), cwd=self.repo,
-                                  capture_output=True, encoding="utf-8", errors="replace", timeout=self.timeout_s)
+                                  capture_output=True, encoding="utf-8", errors="replace", timeout=self.timeout_s,
+                                  env=command_env(pass_env))
         except subprocess.TimeoutExpired as exc:
             raise StageError(f"`{command}` timed out after {self.timeout_s:g} s") from exc
         except OSError as exc:  # no such program, say; the callers, the release guard among them, catch StageError
@@ -2160,6 +2192,16 @@ def command_argv(command: str) -> list[str]:
     Every place that runs a configured command uses this (the repository tests, trusted-boundary
     tests, deploy and smoke), so none can fall back to CreateProcess's System32-first search."""
     return resolve_program(split_command(command))
+
+
+def command_env(pass_env: Sequence[str]) -> dict[str, str]:
+    """The environment of a configured command: host_env() (engine/claude.py), each name of pass_env that the factory's
+    environment sets, and NoDefaultCurrentDirectoryInExePath, which importing ontofactory sets for the processes the
+    factory starts. pass_env is the list of the section that configures the command, so a token in the operator's
+    environment reaches a repository's script only when that list names it."""
+    from ..engine.claude import host_env
+
+    return host_env([*pass_env, "NoDefaultCurrentDirectoryInExePath"])
 
 
 def resolve_program(argv: list[str]) -> list[str]:
@@ -2292,6 +2334,49 @@ def failure_excerpt(output: str, limit: int = 10) -> str:
     lines = [_clip(x, 400) for x in found[-limit:]]
     tail = _tail(output, lines=8)
     return chr(10).join(["Exception lines:", *lines, "", f"Output tail: {tail}"]) if lines else tail
+
+
+_FAILED_TEST = re.compile(r"(FAILED|ERROR) (\S+?\.py(?:::.*?)?)(?= - |$)")  # a test id in pytest's short test summary
+# unittest's line above the traceback of a failure, `ERROR: test_x (module.Class.test_x)`; some runners print no colon
+_UNITTEST_TEST = re.compile(r"(?:FAIL|ERROR):?\s+(\w+) \(([\w.]+)\)")
+_CRASH_LINE = re.compile(r"\S+\.py:\d+: ([A-Za-z_][\w.]*)")  # pytest's `path:line: ExceptionType` under a failure
+_RULE = re.compile(r"={3,}(?: (.+?) =+)?")  # a pytest banner such as `=== FAILURES ===`, or unittest's line of =
+
+
+def failure_fingerprint(check: str, output: str = "") -> str:
+    """The fingerprint of a failed verify attempt: the check that failed, the first failing test id and the first
+    exception type in the check's output, joined by |, without empty parts at the end. The test id is the first one
+    in pytest's short test summary, or else the dotted id on unittest's first FAIL or ERROR line. The type comes from
+    the part of the output that holds that test: pytest's `path:line: ExceptionType` line, or else the first exception
+    line that failure_excerpt keeps, with pytest's `E` marker taken off. Without a test id, the whole output gives the
+    type. No message, line number or other output text goes in, so one failure keeps one fingerprint across attempts
+    and items."""
+    lines = [line.strip() for line in _ANSI.sub("", output).splitlines()]
+    test, part = "", lines
+    if found := next(filter(None, map(_FAILED_TEST.match, lines)), None):
+        # the FAILURES or ERRORS part of the output holds its tests in the order of the summary
+        test, banner = found[2], "FAILURES" if found[1] == "FAILED" else "ERRORS"
+        start = next((n for n, line in enumerate(lines) if (rule := _RULE.fullmatch(line)) and rule[1] == banner), None)
+        part = lines if start is None else _until_rule(lines[start + 1:])
+    elif found := next(filter(None, map(_UNITTEST_TEST.match, lines)), None):
+        name, test = found[1], found[2]
+        test = test if test.endswith(f".{name}") else f"{test}.{name}"  # before Python 3.11 the id has no method name
+        part = _until_rule(lines[lines.index(found.string) + 1:])
+    error = (next((m[1] for m in map(_CRASH_LINE.fullmatch, part) if m), "")
+             or next((m[0] for m in (_EXCEPTION_LINE.match(re.sub(r"^E\s+", "", x)) for x in part) if m), ""))
+    return "|".join((check, test, error)).rstrip("|")
+
+
+def _until_rule(lines: list[str]) -> list[str]:
+    """lines up to the next pytest banner or unittest line of =, where the next part of a test run's output starts."""
+    return lines[:next((n for n, line in enumerate(lines) if _RULE.fullmatch(line)), len(lines))]
+
+
+def _repeats(evidence: str, seen: list[str]) -> str:
+    """The evidence of a verify that gave up, then how many of its failed attempts had the last one's fingerprint.
+    The evidence is clipped first, so the count stays inside a stage's 2,000 characters."""
+    count = f"; {seen.count(seen[-1])} attempt(s) had fingerprint {seen[-1]}"
+    return _clip(evidence, 2000 - len(count)) + count
 
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -2499,15 +2584,19 @@ class PddProver:
     interpreter (python -I, working directory outside the repo), so code the fix prompt changed is
     imported again, a mutant that hangs can be timed out, and no file in the repo can stand in for
     ontofactory or the standard library at startup. With cell set ([engine] cell) that interpreter runs in
-    the prove cell instead of on the host (_prove_in_cell)."""
+    the prove cell instead of on the host (_prove_in_cell). pass_env is [tests] pass_env, because prove runs [tests]
+    trusted_command for the trusted tests. On the host that interpreter gets command_env(pass_env). In cell mode the
+    trusted tests run on the host with it."""
 
     def __init__(self, repo: str | Path, notes: Sequence[str] = (), timeout_s: float = 3600.0,
                  python: str = sys.executable, *, card_approvers: Sequence[str] = (),
-                 trusted_command: Sequence[str] | None = None, cell: bool = False) -> None:
+                 trusted_command: Sequence[str] | None = None, cell: bool = False,
+                 pass_env: Sequence[str] = ()) -> None:
         self.repo, self.notes, self.timeout_s, self.python = Path(repo), list(notes), timeout_s, python
         self.card_approvers = [a.strip() for a in card_approvers if a.strip()]
         self.trusted_command = list(trusted_command) if trusted_command else None
         self.cell = cell
+        self.pass_env = list(pass_env)
 
     def validate_cards(self, spec_dir: str | Path) -> list[str]:
         """Everything that keeps decide waiting. It fails closed: a card heading the parser cannot
@@ -2546,7 +2635,7 @@ class PddProver:
         argv = [self.python, "-I", "-c", code, str(Path(spec_dir).resolve()), str(self.repo.resolve()), options]
         try:
             proc = subprocess.run(argv, cwd=tempfile.gettempdir(), capture_output=True, encoding="utf-8",
-                                  errors="replace", timeout=self.timeout_s)
+                                  errors="replace", timeout=self.timeout_s, env=command_env(self.pass_env))
         except subprocess.TimeoutExpired as exc:
             raise StageError(f"prove timed out after {self.timeout_s:g} s") from exc
         if proc.returncode != 0:
@@ -2563,7 +2652,7 @@ class PddProver:
         what the cell printed about them, because agent code in the cell can print anything (2026-12-06 review).
         Without a trusted_command the cell runs them with its own pytest."""
         from ..engine import claude
-        from ..pdd.verify import _run_test, command_argv as test_argv
+        from ..pdd.verify import command_argv as test_argv
 
         docker = claude.docker_cli()
         if not docker:
@@ -2585,8 +2674,9 @@ class PddProver:
                 if (listed := self._in_cell(docker, work, spec, {"list_trusted": True})) != tests:
                     raise StageError(f"the prove cell listed other trusted tests than the frozen contracts.py names: "
                                      f"{listed!r:.300}")
-                options["trusted_results"] = {t: list(_run_test(test_argv(self.trusted_command, t), self.repo,
-                                                                600.0, pytest=False)) for t in tests}
+                env = command_env(self.pass_env)  # [tests] pass_env, as for the other [tests] commands (#35)
+                options["trusted_results"] = {t: _host_test(test_argv(self.trusted_command, t), self.repo, env)
+                                              for t in tests}
             proof = Proof(**self._in_cell(docker, work, spec, options))
             if entries:
                 results = options["trusted_results"]
@@ -2618,6 +2708,24 @@ class PddProver:
         if proc.returncode != 0:
             raise StageError(f"prove could not run in the prove cell: {_tail(proc.stderr, lines=8)}")
         return json.loads(_last_line(proc.stdout))
+
+
+def _host_test(argv: list[str], cwd: Path, env: Mapping[str, str]) -> list[str]:
+    """[status, detail] of one trusted test that the prove cell's host runs, as pdd.verify._run_test reports it, with
+    env for its environment. _run_test has no env argument, and tools/bend_eval_python.py pins the bytes of
+    pdd/verify.py for its measurement, so the runner keeps this copy."""
+    from ..pdd.verify import _err, outcome
+
+    try:  # stdin=DEVNULL: a trusted test reads nothing
+        proc = subprocess.run(argv, cwd=cwd, capture_output=True, encoding="utf-8", errors="replace", timeout=600.0,
+                              stdin=subprocess.DEVNULL, env=env)
+    except subprocess.TimeoutExpired:
+        return ["failed", "timed out after 600 s"]
+    except OSError as exc:
+        return ["not run", _err(exc)]
+    output = (proc.stdout + "\n" + proc.stderr).strip()
+    tail = (output.splitlines() or [f"exit code {proc.returncode}"])[-1]
+    return [outcome(output, proc.returncode, pytest=False), tail]
 
 
 _TEST_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./\\-]*\.py(::[A-Za-z_][A-Za-z0-9_]*)+")

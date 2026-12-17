@@ -177,7 +177,8 @@ def parser() -> argparse.ArgumentParser:
     command("shift", cmd_shift, "one scheduled pass: run at most one ready factory:go issue, unless STOP is set, "
                                 "the day cap is reached or another shift holds the lease")
 
-    p = command("metrics", cmd_metrics, "summarize factory-runs/lifecycle.json")
+    p = command("metrics", cmd_metrics, "summarize factory-runs/lifecycle.json, and count the fingerprints of failed "
+                                        "verify attempts in the factory log")
     p.add_argument("--router", action="store_true", help="also evaluate the local router on the held-out set")
 
     p = command("replay", cmd_replay, "recompute an item's decision lines in the factory log from the recorded "
@@ -577,7 +578,7 @@ def _prove(repo: Path, config, item: str, method: str, run_trusted: bool = True,
     notes = [f"Approvals in this sandbox are simulated: {approver}."] if approver else []
     trusted = command_argv(config.tests.trusted_command) or None
     if cell:  # contracts.py and the code it checks are agent-written: they run in the prove cell, not here
-        prover = PddProver(repo, notes, trusted_command=trusted, cell=True)
+        prover = PddProver(repo, notes, trusted_command=trusted, cell=True, pass_env=config.tests.pass_env)
         return prover.prove(_spec_dir(repo, config, item), method, run_trusted)
     return prove_spec(_spec_dir(repo, config, item), repo, notes, method=method, crosshair=_crosshair(config),
                       trusted_command=trusted, run_trusted=run_trusted)
@@ -737,15 +738,21 @@ def cmd_shift(args, repo: Path, config) -> int:
 
 
 def cmd_metrics(args, repo: Path, config) -> int:
-    from .lifecycle.metrics import summarize
+    from .lifecycle import attempts
+    from .lifecycle.metrics import fingerprints, summarize
     from .lifecycle.model import load
-    from .lifecycle.runner import RECORD_FILE
+    from .lifecycle.runner import LOG_FILE, RECORD_FILE
 
     record = repo / RECORD_FILE
     run = load(record)
+    try:
+        found = fingerprints(rec for rec, _ in attempts.read(record.with_name(LOG_FILE)))
+    except ValueError as exc:  # a broken factory log costs the fingerprints only, not the summary of the record
+        found = {"error": str(exc)}
     out = {
         "record": record.as_posix(),
         "summary": summarize(run),
+        "fingerprints": found,
         "items": [{"id": i.id, "type": i.type, "lane": (i.route or {}).get("lane"), "pr_url": i.pr_url,
                    "stages": {s.name: s.status for s in i.stages}, "receipt": i.receipt, "metrics": i.metrics}
                   for i in run.items],
