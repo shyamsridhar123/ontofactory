@@ -84,7 +84,7 @@ The factory CI job is regression evidence, not the protected `ontofactory-bend-c
 - Check the named implementation, not a parallel model. Keep negative controls for missing tools, unfinished proofs, changed source, broken Python callers and stale or substituted evidence.
 - Preserve the distinction between `bend-proved` and `runtime-tested`. Compilation, the Python adapter and deployment are outside the source theorem.
 - Keep the factory regression build separate from the reviewed release image. Do not change a release pin merely to accept a rebuilt image.
-- Do not replace current human review, App identity, branch protection, exact-artifact checks or smoke recovery with a green local test or copied receipt.
+- Do not replace current human review, App identity, the operator's [branch policy](docs/bend-release.md#branch-policy), exact-artifact checks or smoke recovery with a green local test or copied receipt.
 
 Read [the manifest contract](docs/bend-manifest.md), [release runbook](docs/bend-release.md) and [local acceptance report](docs/evaluations/2026-12-08-bend-pdd-local-acceptance.md) before changing these controls. A live pilot needs separate authorization for the repository, model budget, human reviewer and disposable destination.
 

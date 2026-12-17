@@ -52,6 +52,7 @@ class ReleasePolicy:
     app_id: int
     destination: Path
     sha256: str
+    private_pilot_repository_id: int | None = None
 
 
 def _outside_git(path: Path) -> None:
@@ -104,7 +105,8 @@ def bend_release_policy(repo: str | Path) -> ReleasePolicy | None:
     """Read ~/.ontofactory/bend-release.json, never project TOML or a path supplied by a caller.
 
     One JSON object: checkout, repository, base_branch, reviewers (positive integer IDs),
-    app_id and destination (an existing private directory). sha256 pins the exact file bytes.
+    app_id and destination (an existing private directory). The optional private_pilot_repository_id
+    selects factory-only enforcement on a dedicated private branch. sha256 pins the exact file bytes.
     No file or another bound checkout means no grant; malformed/unsafe policy fails closed.
     """
     from .engine.github import _positive_id, _release_branch, _release_repo
@@ -132,9 +134,12 @@ def bend_release_policy(repo: str | Path) -> ReleasePolicy | None:
     if len(raw) > 65536:
         raise ConfigError("release policy exceeds 64 KiB")
     data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_pairs)
-    if not isinstance(data, dict) or set(data) != {
+    if not isinstance(data, dict) or set(data) - {"private_pilot_repository_id"} != {
             "checkout", "repository", "base_branch", "reviewers", "app_id", "destination"}:
         raise ConfigError("unexpected or missing Bend release policy fields")
+    pilot = data.get("private_pilot_repository_id")
+    if "private_pilot_repository_id" in data and not _positive_id(pilot):
+        raise ConfigError("private_pilot_repository_id requires a positive numeric GitHub repository ID")
     bound = _release_path(data["checkout"])
     if bound != checkout or not bound.samefile(checkout):
         return None
@@ -150,7 +155,7 @@ def bend_release_policy(repo: str | Path) -> ReleasePolicy | None:
         raise ConfigError("release destination cannot contain the checkout")
     _operator_owned(dest, dest.stat())
     return ReleasePolicy(_release_repo(data["repository"]), _release_branch(data["base_branch"]),
-                         frozenset(reviewers), data["app_id"], dest, hashlib.sha256(raw).hexdigest())
+                         frozenset(reviewers), data["app_id"], dest, hashlib.sha256(raw).hexdigest(), pilot)
 
 
 @dataclass
