@@ -133,6 +133,9 @@ def _reservation(request):
     """Standard global Messages only. No server tools, premium speeds or extended caching."""
     allowed = {"model", "messages", "system", "max_tokens", "stream", "tools", "tool_choice", "metadata",
                "thinking", "output_config", "stop_sequences", "temperature", "top_k", "top_p", "cache_control"}
+    # The pinned CLI always sends this non-compacting edit. Do not enable paid server compaction.
+    if request.get("context_management") == {"edits": [{"type": "clear_thinking_20251015", "keep": "all"}]}:
+        allowed.add("context_management")
     limit, tools = request.get("max_tokens"), request.get("tools", [])
     if (request.keys() - allowed or type(limit) is not int or not 1 <= limit <= 128_000
             or not isinstance(tools, list) or any(not isinstance(t, dict) or "input_schema" not in t
@@ -205,9 +208,10 @@ def _accounting(reply: bytes, *, campaign=False) -> tuple[dict[str, int], str | 
                 continue
             if campaign:
                 cache = found.get("cache_creation") or {}
+                tools = found.get("server_tool_use") or {}
                 if (any(k in found and (type(found[k]) is not int or found[k] < 0) for k in KINDS)
                         or not isinstance(cache, dict) or cache.get("ephemeral_1h_input_tokens")
-                        or found.get("server_tool_use") or found.get("iterations")
+                        or not isinstance(tools, dict) or any(tools.values()) or found.get("iterations")
                         or found.get("service_tier", "standard") != "standard"
                         or found.get("speed", "standard") != "standard"):
                     ambiguous = True

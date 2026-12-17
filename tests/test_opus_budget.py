@@ -107,6 +107,18 @@ def test_too_many_reported_output_tokens_freeze_the_campaign(campaign):
     assert call(url, messages())[0] == 402 and len(upstream.requests) == 1
 
 
+def test_pinned_cli_context_edit_is_not_a_paid_compaction(campaign):
+    url, upstream, gw, ledger = campaign
+    edit = {"type": "clear_thinking_20251015", "keep": "all"}
+    request = dict(messages(), max_tokens=64_000, context_management={"edits": [edit]})
+    upstream.body = None
+    upstream.chunks = [METERED[0].replace(b'"message":{', b'"message":{"id":"msg_cli",'), *METERED[1:]]
+    assert call(url, request)[0] == 200
+    assert ledger.balance() == (20_000_000, 42_500, 0)
+    edit["type"] = "compact_20260112"
+    assert call(url, request)[0] == 400 and len(upstream.requests) == 1
+
+
 @pytest.mark.parametrize("change", [
     {"max_tokens": True}, {"max_tokens": 0}, {"max_tokens": 200_000},
     {"speed": "fast"}, {"inference_geo": "us"}, {"tools": [{"type": "web_search_20250305"}]},
