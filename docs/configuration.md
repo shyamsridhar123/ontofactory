@@ -90,6 +90,7 @@ crosshair = "../ontofactory/.tools/verify/Scripts/crosshair.exe"
 | `[tests]` | `command` | this interpreter's pytest | Repository tests on the Python path. The default runs this interpreter with `-m pytest -q -p no:cacheprovider --color=no -o xfail_strict=true`. `-o xfail_strict=true` overrides the repository's own setting, so a test marked xfail that passes fails the run, unless its marker sets `strict=False`. For Bend, leave all three `[tests]` commands unset; the gate runs isolated pytest itself. |
 | | `trusted_command` | this interpreter's pytest | One trusted-boundary test: `{test}` is its id, `{module}` the dotted module of its file and `{name}` its last `::` part. The default is the `command` default with the test id at the end |
 | | `reset_command` | empty | Runs before and after a test run at the base, so the base gets a fresh test environment |
+| | `pass_env` | empty | The names of variables from the factory's environment that the three `[tests]` commands also get when the runner starts them. Prove with `[engine] cell` off gets them too. Without a name here, these commands get only the system variables that the engine keeps, such as `PATH`, `TEMP` and the home folder. See [the commands' environment](DESIGN.md#where-agent-written-code-runs) |
 | `[engine]` | `command` | `claude` | The pinned Claude Code binary |
 | | `model` | empty | The Foundry deployment; the engine needs it |
 | | `max_turns` | 60 | Turns per agent call |
@@ -100,7 +101,9 @@ crosshair = "../ontofactory/.tools/verify/Scripts/crosshair.exe"
 | `[deploy]` | `command` | empty (skipped) | The deploy command |
 | | `good_command` | empty | The [release guard](DESIGN.md#guards-for-runs-with-no-person). After smoke passes, it marks the running release as the last good one |
 | | `rollback_command` | empty (no guard) | The release guard. After smoke fails, it deploys the last good release again, and smoke runs on it. The smoke stage still fails |
+| | `pass_env` | empty | As `[tests] pass_env`, for the three `[deploy]` commands. A name here does not reach the tests or the smoke command |
 | `[smoke]` | `command` | empty (skipped) | The smoke command |
+| | `pass_env` | empty | As `[tests] pass_env`, for the smoke command |
 | `[approval]` | `approver` | empty (a person approves) | A simulated approver for a sandbox |
 | | `card_approvers` | empty (any name) | Names an `Approved by:` line must start with |
 | `[intake]` | `allow` | empty (no filter) | GitHub logins. The runner takes an issue only when it has the `factory:go` label, and logins in this list opened it and put the label on. The shift needs it |
@@ -200,10 +203,10 @@ The operator's files are in `~/.ontofactory/`, outside every repository. Do not 
 | File | What it holds |
 | --- | --- |
 | `operator.env` | `NAME=value` lines for the variables above. A process that did not start from the operator's shell, such as a [scheduled shift](commands.md#shift), gets its variables from this file. A variable that the environment sets wins |
-| `STOP` | The kill switch. While it exists, the shift starts nothing, a run starts no stage, and no agent call starts. A stage whose agent call it refused waits, and the next run after you remove `STOP` resumes that stage. A smoke stage that already runs still rolls back |
+| `STOP` | The kill switch. While it exists, the shift starts nothing, a run starts no stage, no agent call starts, and the drill runner, `tools/drill_runner.py`, runs no drill. A stage whose agent call it refused waits, and the next run after you remove `STOP` resumes that stage. A smoke stage that already runs still rolls back. When a live drill fails, the drill runner adds the drill's output to `STOP`, and makes the file when it does not exist. Read the output and fix the cause before you remove `STOP`. The drill runner runs that drill again on its first turn after you remove `STOP` |
 | `github-app/` | The App's `app.json` and its private key, which `tools/github_app.py` saves |
 | `cell/` | The [model gateway](DESIGN.md#guards-for-runs-with-no-person)'s log, `log/gateway.jsonl`, and its token while an agent call runs. Each line of the log holds the token counts and the cost of one reply. The day cap reads the log, so do not edit or delete it |
-| `shift.log`, `shift.lease` | One line for each shift pass, and the lock that lets one shift run at a time |
+| `shift.log`, `drill.log`, `shift.lease` | `shift.log` has one line for each shift pass. `drill.log` has one line for each drill that the drill runner runs or skips for its config key. It also has one line for each turn that has a drill due but runs none, because `STOP` exists, a shift holds the lease or an agent call runs. `shift.lease` is the lock that lets one shift or drill runner turn run at a time |
 
 ## Commits and commands
 

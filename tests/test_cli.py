@@ -100,6 +100,17 @@ def test_a_bad_config_is_a_usage_error(tmp_path, capsys):
     assert code == 2 and "unknown section [tool]" in err
 
 
+def test_metrics_keeps_its_summary_when_the_factory_log_is_broken(tmp_path, capsys):
+    """#57: the fingerprints come from the factory log, so a log whose hash chain is broken costs only them."""
+    write_config(tmp_path, '[project]\ngithub = "o/r"\n')
+    (tmp_path / "factory-runs").mkdir()
+    (tmp_path / "factory-runs" / "attempts.jsonl").write_text('{"seq": 2}\n', encoding="utf-8")
+    code, out, _ = cli(capsys, "metrics", "--repo", tmp_path)
+    report = json.loads(out)
+    assert code == 0 and report["summary"]["items"] == 0
+    assert list(report["fingerprints"]) == ["error"] and "hash chain is broken" in report["fingerprints"]["error"]
+
+
 # ---------------------------------------------------------------- code graph and ontology
 def test_index_uses_the_configured_graphify_path_then_falls_back_to_pyast(app_repo, capsys):
     code, out, _ = cli(capsys, "index", "--repo", app_repo)
