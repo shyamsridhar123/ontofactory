@@ -69,9 +69,20 @@ def _accounting(reply: bytes) -> tuple[dict[str, int], str | None]:
     """A JSON message or SSE stream. Ambiguous IDs must not change how much the budget meter counts."""
     counts: dict[str, int] = {}
     identifiers = []
+    ambiguous = False
+
+    def decode_object(pairs):
+        # Keep the meter's existing last-value semantics, but never join a reply
+        # with duplicate JSON fields to an item's authoring evidence.
+        nonlocal ambiguous
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            ambiguous = True
+        return obj
+
     for data in [line[5:] for line in reply.splitlines() if line.startswith(b"data:")] or [reply]:
         try:
-            event = json.loads(data)
+            event = json.loads(data, object_pairs_hook=decode_object)
         except ValueError:
             continue
         if not isinstance(event, dict):
@@ -87,7 +98,7 @@ def _accounting(reply: bytes) -> tuple[dict[str, int], str | None]:
             for kind in KINDS:
                 if isinstance(value := found.get(kind), int) and not isinstance(value, bool):
                     counts[kind] = max(counts.get(kind, 0), value)
-    return counts, identifiers[0] if len(identifiers) == 1 else None
+    return counts, identifiers[0] if not ambiguous and len(identifiers) == 1 else None
 
 
 def usage(reply: bytes) -> dict[str, int]:
