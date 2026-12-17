@@ -303,6 +303,8 @@ class Delivery:
             bend_transport.push_head(self.repo, self.p, self.gh, self.branch, self.head, expected_head=previous)
 
     def require_branch_policy(self):
+        if self.p.base_branch == self.branch:
+            raise ValueError("the release base must differ from the factory item branch")
         if require_private_pilot(self.gh, self.p):
             return
         if self.gh.bend_branch_protected(self.p.base_branch, self.p.app_id) is not True:

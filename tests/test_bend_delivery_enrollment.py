@@ -167,6 +167,23 @@ def test_merge_rechecks_inventory_after_reading_the_human_review(delivery):
     assert not d.lease.delivery_checkpoint().get("check")
 
 
+def test_pilot_refuses_item_branch_as_base_before_publication(delivery, monkeypatch):
+    from ontofactory.lifecycle.bend_gate import base_commit
+
+    d, _, events = delivery
+    d.p.private_pilot_repository_id = 321
+    d.p.base_branch = d.r.config.project.default_branch = d.branch
+    monkeypatch.setenv("ONTOFACTORY_BEND_BASE", d.base)
+    assert base_commit(d.repo, d.r.config, d.head) == d.base
+    d.gh.bend_private_pilot = lambda *_: True
+    d.journal = {"context": d.context, "pr": None}
+    monkeypatch.setattr(bend_release.bend_transport, "push_head", lambda *_: pytest.fail("pushed to the base"))
+    d.gh.pr_create = lambda *_: pytest.fail("attempted a same-branch PR")
+    with pytest.raises(ValueError, match="item branch"):
+        d.pr()
+    assert not events
+
+
 def test_protection_lookup_failure_never_selects_pilot_mode(delivery):
     from ontofactory.engine.github import GhError
 
