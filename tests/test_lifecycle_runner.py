@@ -1608,8 +1608,60 @@ def test_shell_runs_the_path_resolved_program(f, monkeypatch):
 
     monkeypatch.setattr(runner_mod.subprocess, "run", fake_run)
     item = Item(id="LFS-9", type="feature", title="t", issue_url="https://github.com/o/r/issues/9")
-    f.runner()._shell("bash sandbox/test-app.sh {item}", item)
+    f.runner()._shell("bash sandbox/test-app.sh {item}", item, [])
     assert seen["argv"] == ["/opt/git/bin/bash", "sandbox/test-app.sh", "LFS-9"]
+
+
+def test_the_repositorys_commands_keep_the_variable_that_stops_the_working_folder_search(f, monkeypatch):
+    """The repository's commands get a narrowed environment (#35). It still holds NoDefaultCurrentDirectoryInExePath,
+    which importing ontofactory sets for the processes the factory starts (DESIGN.md, "Programs from PATH")."""
+    from ontofactory.lifecycle.model import Item
+
+    monkeypatch.setenv("NoDefaultCurrentDirectoryInExePath", "1")
+    runner, envs = f.runner(), []
+
+    def fake_run(argv, **kw):
+        envs.append({k.upper(): v for k, v in kw["env"].items()})
+        out = json.dumps({"receipt": {}, "receipt_md": ""}) if argv[1:2] == ["-I"] else "1 passed in 0.01s"
+        return subprocess.CompletedProcess(argv, 0, out, "")
+
+    monkeypatch.setattr(runner_mod.subprocess, "run", fake_run)
+    runner._one_test("tests/test_a.py::test_a")
+    runner._repo_tests()
+    runner._smoke(Item(id="LFS-9", type="feature", title="t", issue_url="https://github.com/o/r/issues/9"))
+    PddProver(f.repo).prove(f.repo / "specs" / "LFS-0")  # the host branch
+    assert [env.get("NODEFAULTCURRENTDIRECTORYINEXEPATH") for env in envs] == ["1"] * 4
+
+
+def test_each_configured_command_gets_the_pass_env_of_its_own_section(f, monkeypatch):
+    """#35: deploy, the release guard's rollback and smoke run, and the reset around a base run each get the pass_env
+    list of the section that configures them. A name in another section's list does not reach them."""
+    from ontofactory.lifecycle.model import Item
+
+    names = {section: f"ONTOFACTORY_{section.upper()}_SENTINEL" for section in ("tests", "deploy", "smoke")}
+    for section, name in names.items():
+        monkeypatch.setenv(name, "1")
+        getattr(f.config, section).pass_env = [name]
+    py = posix(sys.executable)
+    f.config.deploy.command, f.config.deploy.rollback_command = f'"{py}" deploy', f'"{py}" rollback'
+    f.config.smoke.command, f.config.tests.reset_command = f'"{py}" smoke', f'"{py}" reset'
+    runner, seen = f.runner(), []
+
+    def fake_run(argv, **kw):  # the first smoke run fails, so the release guard rolls back and runs smoke again
+        seen.append((argv[-1], sorted(s for s, name in names.items() if name in kw["env"])))
+        failed = argv[-1] == "smoke" and [command for command, _ in seen].count("smoke") == 1
+        return subprocess.CompletedProcess(argv, 1 if failed else 0, "1 passed in 0.01s", "")
+
+    monkeypatch.setattr(runner_mod.subprocess, "run", fake_run)
+    monkeypatch.setattr(Runner, "_git", lambda self, *args, **kw: "")
+    monkeypatch.setattr(runner_mod, "diff", lambda repo, base, head: [])
+    item = Item(id="LFS-9", type="feature", title="t", issue_url="https://github.com/o/r/issues/9")
+    runner._deploy(item)
+    with pytest.raises(runner_mod.StageError, match="rolled back"):
+        runner._smoke(item)
+    runner._at_base(item, "base", "head", "tests/test_a.py::test_a")
+    assert seen == [("deploy", ["deploy"]), ("smoke", ["smoke"]), ("rollback", ["deploy"]), ("smoke", ["smoke"]),
+                    ("reset", ["tests"]), ("tests/test_a.py::test_a", ["tests"]), ("reset", ["tests"])]
 
 
 def test_repo_tests_launch_the_path_resolved_program(f, monkeypatch):
