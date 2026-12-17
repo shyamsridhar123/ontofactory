@@ -230,6 +230,27 @@ def test_ambiguous_ids_do_not_change_usage_or_identify_a_reply():
         assert gateway._accounting(data + b"".join(METERED[1:])) == (COUNTS, None)
 
 
+@pytest.mark.parametrize("stream", [False, True])
+def test_duplicate_identity_fields_still_charge_the_budget_without_attributing_a_reply(metered, stream):
+    base, upstream, gw = metered
+    ids = b'"id":"first","\\u0069d":"second",'
+    if stream:
+        upstream.chunks = [METERED[0].replace(b'"message":{', b'"message":{' + ids), *METERED[1:]]
+    else:
+        upstream.body = b'{"type":"message",' + ids + b'"usage":' + json.dumps(COUNTS).encode() + b'}'
+    assert call(f"{base}/anthropic/v1/messages", messages())[0] == 200
+    row, = logged(gw)
+    assert row.get("message_id_sha256") is None
+    assert row["usage"] == COUNTS and row["cost_usd"] == pytest.approx(COST)
+
+
+def test_duplicate_message_envelopes_and_event_types_do_not_select_an_identity():
+    start = METERED[0].replace(b'"message":{', b'"message":{"id":"first",')
+    for prefix in (b'"message":{"id":"other"},', b'"type":"message_delta",'):
+        reply = start.replace(b'"message":{', prefix + b'"message":{') + b"".join(METERED[1:])
+        assert gateway._accounting(reply) == (COUNTS, None)
+
+
 def test_the_token_counts_of_a_reply_are_read_from_a_stream_or_from_one_json_object():
     assert gateway.usage(b"".join(METERED)) == COUNTS
     assert gateway.usage(json.dumps({"type": "message", "usage": COUNTS}).encode()) == COUNTS
