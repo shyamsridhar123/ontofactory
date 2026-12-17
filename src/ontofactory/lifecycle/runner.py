@@ -2295,7 +2295,7 @@ def failure_excerpt(output: str, limit: int = 10) -> str:
 
 
 _FAILED_TEST = re.compile(r"(FAILED|ERROR) (\S+?\.py(?:::.*?)?)(?= - |$)")  # a test id in pytest's short test summary
-# unittest's line above the traceback of a failure, `ERROR: test_x (module.Class.test_x)`; Frappe's prints no colon
+# unittest's line above the traceback of a failure, `ERROR: test_x (module.Class.test_x)`; some runners print no colon
 _UNITTEST_TEST = re.compile(r"(?:FAIL|ERROR):?\s+(\w+) \(([\w.]+)\)")
 _CRASH_LINE = re.compile(r"\S+\.py:\d+: ([A-Za-z_][\w.]*)")  # pytest's `path:line: ExceptionType` under a failure
 _RULE = re.compile(r"={3,}(?: (.+?) =+)?")  # a pytest banner such as `=== FAILURES ===`, or unittest's line of =
