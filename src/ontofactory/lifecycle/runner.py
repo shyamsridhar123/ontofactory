@@ -985,7 +985,8 @@ class Runner:
                           f"{sha}; {said}")
 
     def _check_test_integrity(self, item: Item) -> None:
-        """Refuse a branch that deleted tests, removed test functions or added skip markers."""
+        """Refuse a branch that deleted tests, removed test functions or assertions, added skip markers, or changed a
+        conftest.py or a pytest setting (integrity_problems). A person decides."""
         try:
             problems = integrity_problems(self.repo, self.config.project.default_branch)
         except RuntimeError as exc:
