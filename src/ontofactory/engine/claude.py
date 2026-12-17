@@ -461,9 +461,12 @@ def az_tenant(env: Mapping[str, str]) -> str | None:
     return (proc.stdout.strip() or None) if proc.returncode == 0 else None
 
 
-def host_env() -> dict[str, str]:
-    """The factory's environment cut to the KEEP names: what the docker and az CLIs get on the host in cell mode."""
-    return {k: v for k, v in os.environ.items() if k.upper() in KEEP}
+def host_env(names: Sequence[str] = ()) -> dict[str, str]:
+    """The factory's environment cut to the KEEP names: what the docker and az CLIs get on the host in cell mode. Each
+    name in names that the environment sets is kept too. A repository's command adds the pass_env list of its section
+    (command_env in lifecycle/runner.py)."""
+    keep = KEEP.union(name.upper() for name in names)
+    return {k: v for k, v in os.environ.items() if k.upper() in keep}
 
 
 def cell_env(model: str) -> dict[str, str]:
@@ -483,11 +486,13 @@ def cell_env(model: str) -> dict[str, str]:
 def cell_argv(name: str, work: str | Path, env: Mapping[str, str], command: Sequence[str]) -> list[str]:
     """`docker run` for one agent call, with the bare name docker first (run() puts docker_cli() there): a container
     removed when it exits, on the internal network, with a read-only root file system, no capabilities, no new
-    privileges, uid 1000 and at most 1024 processes. work, the copy of the checkout that copy_checkout made, is at
-    /work, and an empty in-memory folder covers /tmp. Each variable of env goes in as --env; none holds a secret."""
+    privileges, uid 1000, and at most 1024 processes, 2 CPUs and 4 GiB of memory, with no swap. work, the copy of
+    the checkout that copy_checkout made, is at /work, and an empty in-memory folder covers /tmp. Each variable of env
+    goes in as --env; none holds a secret. ponytail: the CPU and memory values here and in check_argv are first
+    estimates; resize them from docker stats once a real item runs."""
     argv = ["docker", "run", "--rm", "-i", "--name", name, "--network", CELL_NETWORK, "--read-only",
             "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", "1000:1000", "--pids-limit", "1024",
-            "--tmpfs", "/tmp:exec", "--workdir", "/work",
+            "--cpus", "2", "--memory", "4g", "--memory-swap", "4g", "--tmpfs", "/tmp:exec", "--workdir", "/work",
             "--mount", f"type=bind,source={Path(os.path.abspath(work))},target=/work"]
     for key, value in env.items():
         argv += ["--env", f"{key}={value}"]
@@ -496,12 +501,13 @@ def cell_argv(name: str, work: str | Path, env: Mapping[str, str], command: Sequ
 
 def check_argv(work: str | Path, command: Sequence[str]) -> list[str]:
     """`docker run` for the prove cell, with the bare name docker first: a container removed when it exits, with
-    no network at all, a read-only root file system, no capabilities, no new privileges, uid 1000 and at most 1024
-    processes. work, a copy of the checkout (copy_checkout), is read-only at /work, the factory's ontofactory package
-    is read-only at /factory/ontofactory, and the working folder /tmp is in memory. No variable holds a secret."""
+    no network at all, a read-only root file system, no capabilities, no new privileges, uid 1000, and at most 1024
+    processes, 2 CPUs and 2 GiB of memory, with no swap. work, a copy of the checkout (copy_checkout), is
+    read-only at /work, the factory's ontofactory package is read-only at /factory/ontofactory, and the working
+    folder /tmp is in memory. No variable holds a secret."""
     return ["docker", "run", "--rm", "--network", "none", "--read-only", "--cap-drop", "ALL",
             "--security-opt", "no-new-privileges", "--user", "1000:1000", "--pids-limit", "1024",
-            "--tmpfs", "/tmp", "--workdir", "/tmp",
+            "--cpus", "2", "--memory", "2g", "--memory-swap", "2g", "--tmpfs", "/tmp", "--workdir", "/tmp",
             "--mount", f"type=bind,source={Path(os.path.abspath(work))},target=/work,readonly",
             "--mount", f"type=bind,source={PACKAGE},target=/factory/ontofactory,readonly",
             "--env", "HOME=/tmp", "--env", "PYTHONDONTWRITEBYTECODE=1", CHECK_IMAGE, *command]

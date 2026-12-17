@@ -6,7 +6,9 @@ import pytest
 
 from ontofactory.engine.claude import parse_stream
 from ontofactory.lifecycle import runner
-from ontofactory.lifecycle.metrics import add_engine_result, counted, escaped_defects, failed_call, item_metrics, summarize
+from ontofactory.lifecycle.metrics import (
+    add_engine_result, counted, escaped_defects, failed_call, fingerprints, item_metrics, summarize,
+)
 from ontofactory.lifecycle.model import Item, Run, Stage
 
 ENGINE_FIXTURES = Path(__file__).parent / "fixtures" / "engine"
@@ -179,3 +181,14 @@ def test_escaped_defects_count_incidents_follow_up_issues_and_confirmed_review_f
                   "LFS-3": [{"source": "incident", "ref": issue(9)}]}}
     assert summarize(Run(items=items))["escaped_defects"]["defects"] == 2  # the run record holds suspects only
     assert escaped_defects([]) == {"merged": 0, "defects": 0, "with_defects": 0, "rate": None, "items": {}}
+
+
+def test_fingerprints_count_the_fix_lines_and_items_of_each_most_attempts_first():
+    """#57: a fix line written before fingerprints existed has none and counts nowhere."""
+    fix = {"kind": "agent", "role": "fix"}
+    tests, f2p = "repository-tests|tests/a.py::t|KeyError", "fail-to-pass"
+    lines = [{**fix, "item": "LFS-1", "fingerprint": tests}, {**fix, "item": "LFS-2", "fingerprint": f2p},
+             {**fix, "item": "LFS-3", "fingerprint": f2p}, {**fix, "item": "LFS-3", "fingerprint": f2p},
+             {**fix, "item": "LFS-4", "commit": None}, {"kind": "stage", "item": "LFS-4", "stage": "verify"}]
+    assert list(fingerprints(lines).items()) == [(f2p, {"attempts": 3, "items": 2}),
+                                                 (tests, {"attempts": 1, "items": 1})]

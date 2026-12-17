@@ -131,18 +131,16 @@ def test_a_trusted_test_id_may_use_backslashes_but_never_leave_the_checkout():
 def test_the_prove_cell_cannot_drop_a_trusted_test_or_report_it_passed(tmp_path, monkeypatch):
     """The prove cell runs agent code, which can print any JSON line last (2026-12-06 review). So the host reads the
     trusted tests from the frozen contracts.py with ast, runs exactly those, and its results stand."""
-    import importlib
-
     from ontofactory.engine import claude
+    from ontofactory.lifecycle import runner
     from ontofactory.lifecycle.runner import StageError
 
-    verify = importlib.import_module("ontofactory.pdd.verify")  # ontofactory.pdd.verify is also a function
     test =r"tests\test_roles.py::test_roles"
     spec = toy_repo(tmp_path, ">")
     (spec / "contracts.py").write_text(CONTRACTS + f'\nspec.trusted("T1", guards="g", assumes="a", test={test!r})\n')
     monkeypatch.setattr(claude, "docker_cli", lambda: "docker")
     monkeypatch.setattr(claude, "copy_checkout", lambda repo, dest: {})
-    monkeypatch.setattr(verify, "_run_test", lambda argv, cwd, timeout, pytest=True: ("failed", "1 failed"))
+    monkeypatch.setattr(runner, "_host_test", lambda argv, cwd, env: ["failed", "1 failed"])
     listed = []
 
     def cell(self, docker, work, spec_rel, options):  # a cell whose agent code lies about the trusted tests
@@ -157,3 +155,25 @@ def test_the_prove_cell_cannot_drop_a_trusted_test_or_report_it_passed(tmp_path,
     proof = prover.prove(spec)
     assert proof.failed_tests == [f"T1 {test}: failed 1 failed"]
     assert proof.evidence["trusted"] == [{"test": test, "status": "failed"}]
+
+
+def test_in_cell_mode_the_trusted_tests_see_a_factory_variable_only_when_tests_pass_env_names_it(tmp_path, monkeypatch):
+    """With [engine] cell on, the host runs [tests] trusted_command for the trusted tests. Like the other [tests]
+    commands, it gets command_env([tests] pass_env), not the factory's whole environment (#35)."""
+    from ontofactory.engine import claude
+
+    sentinel, test = "ONTOFACTORY_TEST_SENTINEL", "tests/test_roles.py::test_roles"
+    spec = toy_repo(tmp_path, ">")
+    (spec / "contracts.py").write_text(CONTRACTS + f'\nspec.trusted("T1", guards="g", assumes="a", test={test!r})\n')
+    see, seen = tmp_path / "see.py", tmp_path / "seen.txt"  # see.py writes what it sees of the sentinel to seen.txt
+    see.write_text("import os, pathlib, sys\n"
+                   f"pathlib.Path(sys.argv[1]).write_text(os.environ.get({sentinel!r}, '-'))\n")
+    monkeypatch.setenv(sentinel, "operator-only-value")
+    monkeypatch.setattr(claude, "docker_cli", lambda: "docker")
+    monkeypatch.setattr(claude, "copy_checkout", lambda repo, dest: {})
+    monkeypatch.setattr(PddProver, "_in_cell", lambda self, docker, work, spec_rel, options:
+                        [test] if options.get("list_trusted") else {"receipt": {}, "receipt_md": ""})
+    for pass_env, value in (([], "-"), ([sentinel], "operator-only-value")):
+        PddProver(tmp_path, trusted_command=[sys.executable, str(see), str(seen)], cell=True,
+                  pass_env=pass_env).prove(spec)
+        assert seen.read_text() == value

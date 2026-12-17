@@ -25,9 +25,10 @@ Repository conventions:
 2. Work through the tasks in build-plan.md in order. Change only what the tasks name.
 3. Write each test the plan names, at the named path. It fails without the change and passes with it.
 4. Never weaken anything to get a pass: no skipped tests, no xfail, no removed or loosened assertions, no special cases for particular inputs.
-5. Do not add dependencies. Follow the repository's formatting and lint rules.
-6. Run the fast checks from build-plan.md and the repository conventions, and fix what they report in the code you wrote. Name each check you could not run and say why.
-7. Do not commit, push, open pull requests or deploy. The factory does that after verification.
+5. Put each new fixture in the test module that uses it, not in a conftest.py. Verify refuses a branch that changes a conftest.py or a pytest setting, and a person must then decide.
+6. Do not add dependencies. Follow the repository's formatting and lint rules.
+7. Run the fast checks from build-plan.md and the repository conventions, and fix what they report in the code you wrote. Name each check you could not run and say why.
+8. Do not commit, push, open pull requests or deploy. The factory does that after verification.
 
 Run every shell command as its own Bash call, from the folder you start in, written only as `python -m pytest <args>`, `pytest <args>`, `python -m py_compile <files>` or `python -m ruff <args>`. Do not add cd, &&, ;, ||, a pipe, a redirection or a $ variable such as $?. Other forms and other programs may be denied without running, and the Bash result already shows the output and whether the command failed.
 

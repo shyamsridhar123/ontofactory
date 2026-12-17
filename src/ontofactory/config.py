@@ -210,6 +210,9 @@ class RepoTestsConfig:
     # run before verify runs tests at the base and again after, so the base gets a fresh test environment and the
     # head does not inherit it (for example bash sandbox/test-app.sh --drop); empty: nothing is reset
     reset_command: str = ""
+    # names of variables from the factory's environment that these commands get on top of host_env() when the runner
+    # starts them, as does prove with [engine] cell off (lifecycle/runner.py command_env)
+    pass_env: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -242,11 +245,13 @@ class DeployConfig:
     # good one; after smoke fails, rollback_command deploys that release again and smoke runs on it. Empty: no guard.
     good_command: str = ""
     rollback_command: str = ""
+    pass_env: list[str] = field(default_factory=list)  # as [tests] pass_env, for the three commands above
 
 
 @dataclass
 class SmokeConfig:
     command: str = ""  # empty: the smoke stage is skipped
+    pass_env: list[str] = field(default_factory=list)  # as [tests] pass_env, for the smoke command
 
 
 @dataclass

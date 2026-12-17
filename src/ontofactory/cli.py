@@ -178,7 +178,8 @@ def parser() -> argparse.ArgumentParser:
                                 "the day cap is reached or another shift holds the lease")
 
     p = command("metrics", cmd_metrics, "summarize factory-runs/lifecycle.json and the approval lines in the "
-                                        "factory log, factory-runs/attempts.jsonl")
+                                        "factory log, factory-runs/attempts.jsonl, and count the fingerprints of "
+                                        "failed verify attempts in that log")
     p.add_argument("--router", action="store_true", help="also evaluate the local router on the held-out set")
 
     p = command("replay", cmd_replay, "recompute an item's decision lines in the factory log from the recorded "
@@ -578,7 +579,7 @@ def _prove(repo: Path, config, item: str, method: str, run_trusted: bool = True,
     notes = [f"Approvals in this sandbox are simulated: {approver}."] if approver else []
     trusted = command_argv(config.tests.trusted_command) or None
     if cell:  # contracts.py and the code it checks are agent-written: they run in the prove cell, not here
-        prover = PddProver(repo, notes, trusted_command=trusted, cell=True)
+        prover = PddProver(repo, notes, trusted_command=trusted, cell=True, pass_env=config.tests.pass_env)
         return prover.prove(_spec_dir(repo, config, item), method, run_trusted)
     return prove_spec(_spec_dir(repo, config, item), repo, notes, method=method, crosshair=_crosshair(config),
                       trusted_command=trusted, run_trusted=run_trusted)
@@ -739,7 +740,7 @@ def cmd_shift(args, repo: Path, config) -> int:
 
 def cmd_metrics(args, repo: Path, config) -> int:
     from .lifecycle import attempts
-    from .lifecycle.metrics import summarize
+    from .lifecycle.metrics import fingerprints, summarize
     from .lifecycle.model import load
     from .lifecycle.runner import LOG_FILE, RECORD_FILE
 
@@ -747,11 +748,12 @@ def cmd_metrics(args, repo: Path, config) -> int:
     run = load(record)
     try:
         log, log_error = [rec for rec, _ in attempts.read(record.parent / LOG_FILE)], None
-    except ValueError as exc:  # the other figures stay; every merged item counts as unknown
+    except ValueError as exc:  # the other figures stay; merged items count as unknown, fingerprints give the error
         log, log_error = [], str(exc)
     out = {
         "record": record.as_posix(),
         "summary": {**summarize(run, log), "factory_log_error": log_error},
+        "fingerprints": fingerprints(log) if log_error is None else {"error": log_error},
         "items": [{"id": i.id, "type": i.type, "lane": (i.route or {}).get("lane"), "pr_url": i.pr_url,
                    "stages": {s.name: s.status for s in i.stages}, "receipt": i.receipt, "metrics": i.metrics}
                   for i in run.items],

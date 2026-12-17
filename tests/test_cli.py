@@ -105,8 +105,8 @@ def test_a_bad_config_is_a_usage_error(tmp_path, capsys):
                                            (lambda raw: raw.replace(b'"seq":1,', b'"seq":2,'), "hash chain is broken")],
                          ids=["cut-off-line", "wrong-seq"])
 def test_metrics_counts_merged_items_as_unknown_when_it_cannot_read_the_factory_log(tmp_path, capsys, damage, error):
-    """A factory log that attempts.read refuses changes no other figure. Every merged item counts as unknown, and
-    factory_log_error gives the reason."""
+    """A factory log that attempts.read refuses changes no other figure in the summary. Every merged item counts as
+    unknown, and factory_log_error gives the reason."""
     record = tmp_path / runner_mod.RECORD_FILE
     save_items(record, [Item(id="LFS-1", pr_url="https://github.com/o/r/pull/3", stages=[Stage("merge", "passed")],
                              metrics={"agent_cost_usd": 1.25})])
@@ -126,6 +126,18 @@ def test_metrics_counts_merged_items_as_unknown_when_it_cannot_read_the_factory_
     assert broken.pop("merged_by_approver") == {"person": 0, "simulated": 0, "agent": 0, "unknown": 1}
     assert error in broken.pop("factory_log_error")
     assert broken == {k: v for k, v in intact.items() if k not in ("merged_by_approver", "factory_log_error")}
+
+
+def test_metrics_keeps_its_summary_when_the_factory_log_is_broken(tmp_path, capsys):
+    """#57: the fingerprints come from the factory log. A log whose hash chain is broken leaves only an error under
+    fingerprints, and metrics still prints the summary of the record."""
+    write_config(tmp_path, '[project]\ngithub = "o/r"\n')
+    (tmp_path / "factory-runs").mkdir()
+    (tmp_path / "factory-runs" / "attempts.jsonl").write_text('{"seq": 2}\n', encoding="utf-8")
+    code, out, _ = cli(capsys, "metrics", "--repo", tmp_path)
+    report = json.loads(out)
+    assert code == 0 and report["summary"]["items"] == 0
+    assert list(report["fingerprints"]) == ["error"] and "hash chain is broken" in report["fingerprints"]["error"]
 
 
 # ---------------------------------------------------------------- code graph and ontology
