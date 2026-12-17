@@ -6,6 +6,11 @@ from .frappe_gate import _hash
 from .qualification import package_record_key
 
 
+def _reason(exc):
+    # Runner retains the top-level message only. Never include arbitrary paths or cell output.
+    return str(exc) if isinstance(exc, site.RestoreFailure) else "checkpoint validation or stack cleanup"
+
+
 def _validate_generation(store, generation):
     pin, saved, files = generation
     for digest in set(files.values()):
@@ -135,15 +140,19 @@ class ColdSite:
                     report = site.restore(store, self.profile, pending=rid)
                 except Exception as exc:
                     store.decide(rid, "failed")
+                    failure = f"site smoke failed at {_reason(exc)}"
                     # Recheck authority before starting a separate rollback stack.
-                    d.recheck_site(merged)
-                    self._require_baseline(store)
                     try:
+                        d.recheck_site(merged)
+                    except Exception as revoked:
+                        raise RuntimeError(f"{failure}; rollback authorization unconfirmed") from revoked
+                    try:
+                        self._require_baseline(store)
                         rollback = site.restore(store, self.profile)
                     except Exception as recovery:
-                        raise RuntimeError("site smoke failed; baseline selected but recovery unverified") from recovery
+                        raise RuntimeError(f"{failure}; recovery unverified at {_reason(recovery)}") from recovery
                     d.save(site_rollback=rollback["checkpoint_sha256"], rollback_witnesses=rollback["smoke"])
-                    raise RuntimeError("site smoke failed; verified Python baseline restored") from exc
+                    raise RuntimeError(f"{failure}; verified Python baseline restored") from exc
                 d.recheck_site(merged)
                 if report["checkpoint_sha256"] != store.delivery()[1]:
                     raise ValueError("smoke observation belongs to another generation")

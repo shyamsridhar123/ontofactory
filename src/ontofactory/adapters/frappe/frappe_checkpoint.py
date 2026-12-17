@@ -192,6 +192,18 @@ class Journal:
                                 (pin, self._read(pin, 2 * 1024**2)))
 
 
+class RestoreFailure(RuntimeError):
+    """A host-defined step name safe to retain without private Bench output."""
+
+
+@contextmanager
+def _step(label):
+    try:
+        yield
+    except Exception as exc:
+        raise RestoreFailure(label) from exc
+
+
 def restore(store, profile, *, pending=None, upgrade=None):
     """Boot a retained generation. Only a separately authenticated upgrade stages new CI bytes."""
     pin, saved, files = store.active() if pending is None else store.generation(pending)
@@ -244,14 +256,20 @@ def restore(store, profile, *, pending=None, upgrade=None):
         bench._inputs(tree, binary, reporter, digest)
         with bench._client(tree, binary, reporter, (repo,)) as d:
             interrupted = store.begin(d)
-            cid, cli = bench._start(d, tree, binary, reporter, profile.app, profile.executable_path,
-                                    profile.pin_env, digest, restore=backup, python_baseline=legacy)
-            _mounted(d, cid, profile.app, _hash(_wire(files)))
-            witnesses = _probe(d, cid, saved["tag"], profile.pin_env, "smoke")
+            with _step("site restore and migration"):
+                cid, cli = bench._start(d, tree, binary, reporter, profile.app, profile.executable_path,
+                                        profile.pin_env, digest, restore=backup, python_baseline=legacy)
+            with _step("mounted package verification"):
+                _mounted(d, cid, profile.app, _hash(_wire(files)))
+            with _step("Sales Order submission"):
+                witnesses = _probe(d, cid, saved["tag"], profile.pin_env, "smoke")
             if witnesses != saved["witnesses"]:
-                raise RuntimeError("restored Sales Order or files did not match the checkpoint")
-            if pending is not None and _probe(d, cid, saved["tag"], profile.pin_env, "wrong-pin") != witnesses:
-                raise RuntimeError("rejected submission changed the deployed site")
+                raise RestoreFailure("restored Sales Order or files did not match the checkpoint")
+            if pending is not None:
+                with _step("wrong-pin rejection"):
+                    refused = _probe(d, cid, saved["tag"], profile.pin_env, "wrong-pin")
+                if refused != witnesses:
+                    raise RestoreFailure("wrong-pin submission changed the deployed site")
             if upgrade is not None:
                 archives = _backup(d, cid, cli, work / "upgraded")
                 if _probe(d, cid, saved["tag"], profile.pin_env, "read") != witnesses:

@@ -6,6 +6,8 @@ import pytest
 
 from ontofactory.adapters.frappe import frappe_checkpoint as checkpoint, frappe_delivery, frappe_recovery
 from ontofactory.lifecycle import bend_release as release
+from ontofactory.lifecycle.model import Item
+from ontofactory.lifecycle.runner import Runner
 from test_frappe_checkpoint import cold, rehearsal, upgrade
 
 
@@ -209,3 +211,34 @@ def test_site_requires_the_deployed_hook_to_refuse_a_wrong_binary_pin(delivery):
     assert not d.journal.get("smoked") and not daemon.labels
     with checkpoint.journal(*args, create=False) as store:
         assert store.active()[0] == d.p.site_baseline_sha256 and store.delivery()[2] == "failed"
+
+
+@pytest.mark.parametrize("rollback_fails", [False, True])
+def test_runner_retains_both_failed_steps_without_private_probe_text(delivery, monkeypatch, rollback_fails):
+    d, args, daemon, _ = delivery
+    advance(d)
+    real_probe = checkpoint._probe
+
+    def probe(client, cid, tag, pin, action):
+        if action == "wrong-pin" or rollback_fails and action == "smoke" and not any(
+                "target=/opt/orders/discount," in value for value in daemon.created[cid]):
+            raise RuntimeError("private diagnostic")
+        return real_probe(client, cid, tag, pin, action)
+
+    monkeypatch.setattr(checkpoint, "_probe", probe)
+    monkeypatch.setattr(release.gates, "refresh_stage", lambda *a, **kw: None)
+    monkeypatch.setattr(release, "assert_current_issue", lambda *a: None)
+    monkeypatch.setattr("ontofactory.config.bend_release_policy", lambda repo: d.p)
+    monkeypatch.setattr(release, "Delivery", lambda *a: d)
+    d.i = Item(d.i.id)
+    runner = Mock(repo=d.repo, _bend_lease=d.lease, _git_seen=None, _stop=None)
+    assert not Runner._run_stage(runner, d.i, "smoke")
+    stage = d.i.stage("smoke")
+    assert stage.status == "failed" and "wrong-pin" in stage.evidence
+    assert "private diagnostic" not in stage.evidence
+    if rollback_fails:
+        assert "recovery unverified" in stage.evidence and "submission" in stage.evidence
+        assert not d.journal.get("site_rollback")
+    else:
+        assert "verified Python baseline restored" in stage.evidence
+        assert d.journal["site_rollback"] == d.p.site_baseline_sha256
