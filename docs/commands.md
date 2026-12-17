@@ -201,6 +201,24 @@ ontofactory metrics --router --repo ../larkspur-erp
 
 For the local Python/Bend comparison, use the [campaign driver](getting-started.md#try-bend-in-a-dedicated-sandbox) from the trusted factory checkout, not `metrics`. The guide explains the output directory and optional RDF interpreter.
 
+### Reconcile Bend authoring time and usage
+
+The campaign driver uses a scripted writer. To measure a separate run, keep the item's complete attempt log, the raw event files and a private, isolated export of the gateway log for that item. Run this **read-only** tool from the trusted factory checkout after the run has stopped:
+
+```sh
+python -I -B tools/bend_authoring.py --repo TARGET --item ITEM --source operator-run --gateway-log PRIVATE_EXPORT
+```
+
+Use `--source scripted` for fixtures, including a scripted upstream behind a real gateway. `--source` is a declaration, not verification. Omit `--gateway-log` to inspect attempts without a meter. Keep the export outside Git. Do not trim out unmatched requests, edit a shared meter or use a time window to guess which calls belonged to a role.
+
+The tool checks the attempt chain and the selected item's event digests, then recounts the CLI's token totals. The gateway logs the SHA256 of a single upstream message ID, never its raw value or the message body. Each reply must match exactly one call across all items, and the four token counts must reconcile. Repeated content blocks in one call count once. A shared ID remains ambiguous even if the event files differ. Missing or unreadable event files for other items, older gateway logs without these digests, missing prices, duplicate replies, uncounted calls and unrelated requests leave the item meter total `null`. A changed event file for the selected item or a broken log fails the report.
+
+- `engine_elapsed_s` and `repair_elapsed_s` sum recorded engine calls, not human work or time waiting for approval. Missing or zero durations are unknown.
+- `cli_estimate_usd` is the engine's estimate. `matched_meter_usd` and `repair_meter_usd` use the gateway's configured rates. **Neither is an invoice.** `billed_usd` remains `null`; reconcile actual cost independently with the authorized provider record.
+- `approval_events` describes what the log says, including simulated and agent approvals. Even a `person` entry with a review reference can come from a fixture. Verify the exact PR head, App check and human review on GitHub separately.
+
+This report never starts an agent, grants approval or sets `live_acceptance` to true. Before any paid campaign, obtain authorization for the model, budget and destination. Retain the provider record, operator cost decision and [delivery evidence](bend-release.md) separately.
+
 ## replay
 
 `replay` recomputes an item's decision lines in the [factory log](how-it-works.md#the-factory-log) and prints `<seq> match` or `<seq> MISMATCH <detail>` for each line. It reads the log, repository Git objects and the untracked `.ontofactory/upstream/` snapshot. A Bend verification decision also needs the archived operator evidence and receipt commit. Replay never calls GitHub, Decision-1.1 or the kernel, and leaves the working tree as it found it. Run it from the factory commit given as `--at`. In normal replay mode it exits 0 only when every line matches. A match verifies that historical decision, not the current candidate.
