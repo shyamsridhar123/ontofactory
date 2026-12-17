@@ -80,24 +80,25 @@ def rehearsal(tmp_path, monkeypatch):
     return daemon, observations, (repo, rev, profile, artifact)
 
 
-def test_three_fresh_restores_use_the_same_read_only_checkpoint(rehearsal):
+def test_four_fresh_restores_use_the_same_read_only_checkpoint(rehearsal):
     daemon, observations, args = rehearsal
     result = drill.rehearse(*args)
-    assert result["restores"] == 3 and result["final_smoke"] == "passed"
+    assert result["restores"] == 4 and result["final_smoke"] == "passed"
     assert result["binary_sha256"] == args[-1].binding.binary_sha256
     first, failed, interrupted, restored = result["observations"]
+    assert first["backup_smoke"] == first["smoke"]
     assert first["smoke"] == failed["after_refusal"] == interrupted["smoke"] == restored["smoke"]
     assert interrupted["after_interruption"] != restored["smoke"]
     assert [step for _, step in observations] == [
-        "seed", "smoke", "read", "smoke", "wrong-pin", "smoke", "interrupt", "interrupted-state", "smoke"]
-    assert len({cid for cid, _ in observations}) == 4 and not daemon.labels
+        "seed", "smoke", "read", "smoke", "smoke", "wrong-pin", "smoke", "interrupt", "interrupted-state", "smoke"]
+    assert len({cid for cid, _ in observations}) == 5 and not daemon.labels
     restores = [a for a in daemon.calls if "restore" in a]
-    assert len(restores) == 3
+    assert len(restores) == 4
     for args in restores:
         assert {"/checkpoint/" + n for n in drill._FILES} <= set(args)
         assert "--force" not in args
     mounts = [s for cmd in daemon.created.values() for s in cmd if "target=/checkpoint," in s]
-    assert len(mounts) == 3 and len(set(mounts)) == 1 and ",readonly," in mounts[0]
+    assert len(mounts) == 4 and len(set(mounts)) == 1 and ",readonly," in mounts[0]
 
 
 @pytest.fixture
@@ -138,15 +139,18 @@ def test_first_upgrade_switches_apps_and_rolls_back_data_and_package_together(up
     assert all("published" not in r for r in (rows[1], rows[2], rows[4], rows[5]))
     assert all(r["smoke"] == rows[0]["smoke"] for r in rows)
     apps = [cmd for cmd in daemon.created.values() if drill.bench.ERP_IMAGE in cmd]
-    assert len(apps) == len(rows) and not daemon.labels
+    assert result["restores"] == 7 and len(apps) == 8 and not daemon.labels
+    assert rows[0]["backup_smoke"] == rows[3]["backup_smoke"] == rows[0]["smoke"]
     for i, cmd in enumerate(apps):
-        native = i not in (0, 2)
+        native = i not in (0, 1, 3)
         assert ("ORDERS_BEND_SHA256=" + binary in cmd) == native
         assert any("target=/opt/orders/discount," in v for v in cmd) == native
     sources = [next(v for v in a if "target=/home/frappe/frappe-bench/apps/orders," in v) for a in apps]
-    assert sources[0] == sources[2] != sources[1] == sources[3] == sources[4] == sources[5]
+    assert sources[0] == sources[1] == sources[3] != sources[2]
+    assert sources[4:] == [sources[2]] * 4
     backups = [next(v for v in a if "target=/checkpoint," in v) for a in apps[1:]]
-    assert backups[0] == backups[1] == backups[2] != backups[3] == backups[4]
+    assert backups[0] != backups[4]
+    assert backups == [backups[0]] * 4 + [backups[4]] * 3
 
 
 @pytest.mark.parametrize("bad_pin", ["0"*64, "same"])
@@ -215,7 +219,7 @@ def test_rollback_rejects_pairing_the_head_package_with_the_base_database(upgrad
     with pytest.raises(ValueError, match="last-good package"):
         drill.rehearse(*args, python_upgrade=True)
     assert not daemon.labels
-    assert len([cmd for cmd in daemon.created.values() if drill.bench.ERP_IMAGE in cmd]) == 2
+    assert len([cmd for cmd in daemon.created.values() if drill.bench.ERP_IMAGE in cmd]) == 3
 
 
 @pytest.mark.parametrize("failure", ["busy", "empty", "restore", "lost-order", "bad-smoke", "false-interrupt", "partial", "mount"])

@@ -66,6 +66,52 @@ def test_failed_upgrade_does_not_supersede_python_baseline(cold):
     assert not daemon.labels
 
 
+@pytest.mark.parametrize("failure", ["restore", "smoke", "witness"])
+def test_unrestorable_native_backup_keeps_the_verified_python_checkpoint(cold, monkeypatch, failure):
+    daemon, args, inputs = cold
+    profile = args[1]
+    start, probe = drill.bench._start, drill._probe
+    candidate_sites = set()
+
+    def open_site(client, *a, **kw):
+        backup = kw.get("restore")
+        if backup and backup.name == profile.head_runtime_sha256:
+            if failure == "restore":
+                raise RuntimeError("fixture: archive refused")
+            candidate_sites.add(client.owner)
+        return start(client, *a, **kw)
+
+    def smoke(client, cid, tag, pin, action):
+        if client.owner in candidate_sites and action == "smoke":
+            if failure == "smoke":
+                raise RuntimeError("fixture: submission failed")
+            return ["0"*64]*3
+        return probe(client, cid, tag, pin, action)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(drill.bench, "_start", open_site)
+        patch.setattr(drill, "_probe", smoke)
+        with site.journal(*args, create=True) as store, pytest.raises(RuntimeError, match="fixture:|survive"):
+            drill.rehearse(*inputs, python_upgrade=True, store=store)
+    assert not daemon.labels
+    with site.journal(*args, create=False) as store:
+        pin, saved, _ = store.active()
+        assert saved["package"]["runtime_sha256"] == profile.base_runtime_sha256
+        recovered = site.restore(store, profile)
+    assert recovered["checkpoint_sha256"] == pin and recovered["package"]["binary_sha256"] is None
+    assert recovered["smoke"] == saved["witnesses"] and not daemon.labels
+
+
+def test_failed_first_restore_leaves_no_checkpoint(cold):
+    daemon, args, inputs = cold
+    daemon.fault = "restore"
+    with site.journal(*args, create=True) as store, pytest.raises(RuntimeError, match="restore"):
+        drill.rehearse(*inputs, store=store)
+    with site.journal(*args, create=False) as store, pytest.raises(ValueError, match="no intact"):
+        store.active()
+    assert not daemon.labels
+
+
 def test_process_loss_before_pointer_commit_restores_previous_generation(cold):
     daemon, args, inputs = cold
     with site.journal(*args, create=True) as store:

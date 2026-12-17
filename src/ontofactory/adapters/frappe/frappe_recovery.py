@@ -281,6 +281,22 @@ def rehearse(repo, revision, profile, artifact, *, python_upgrade=False, store=N
                         raise RuntimeError("interruption did not exercise database and file recovery")
                 _idle(d, cid)
             if action in ("seed", "activate"):
+                # Source smoke cannot prove that Bench can restore the archive it just wrote.
+                if store is not None:
+                    store.finish(d.owner)
+                _verify_backup(backup, hashes)
+                bench._inputs(tree, binary, reporter, digest)
+                with bench._client(tree, binary, reporter, (repo,)) as verifier:
+                    if store is not None:
+                        store.begin(verifier)
+                    restored, _ = bench._start(verifier, tree, binary, reporter, profile.app,
+                                               profile.executable_path, profile.pin_env, digest,
+                                               restore=backup, python_baseline=legacy)
+                    _mounted(verifier, restored, profile.app, content)
+                    row["backup_smoke"] = _probe(verifier, restored, tag, profile.pin_env, "smoke")
+                    if row["backup_smoke"] != expected:
+                        raise RuntimeError("Sales Order or files did not survive backup validation")
+                    _idle(verifier, restored)
                 _verify_backup(backup, hashes)
                 snapshot = dict(package=identity, archives=hashes, witnesses=expected, tag=tag,
                                 profile=profile.sha256, images=bench.service_images())
@@ -289,7 +305,7 @@ def rehearse(repo, revision, profile, artifact, *, python_upgrade=False, store=N
                 row["checkpoint"] = hashes
                 if store is not None:
                     files = {n: git.blob(runtime, n) for n in runtime}
-                    row["durable_sha256"] = store.publish(d.owner, snapshot, files, artifact.binary, backup)
+                    row["durable_sha256"] = store.publish(verifier.owner, snapshot, files, artifact.binary, backup)
             elif store is not None:
                 store.finish(d.owner)
             observations.append(row)
@@ -299,4 +315,5 @@ def rehearse(repo, revision, profile, artifact, *, python_upgrade=False, store=N
                     runtime_sha256=profile.head_runtime_sha256, binary_sha256=digest, images=bench.service_images(),
                     checkpoint=hashes, order_sha256=expected[0], public_sha256=expected[1], private_sha256=expected[2],
                     wrong_pin="submission refused", interrupted_writer_exit=73, observations=observations,
-                    restores=len(observations) - 1, final_smoke="passed")
+                    restores=len(observations) - 1 + sum("backup_smoke" in row for row in observations),
+                    final_smoke="passed")
