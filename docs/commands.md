@@ -158,6 +158,17 @@ ontofactory prove SALE --repo TARGET
 ontofactory prove --ci --repo TARGET
 ```
 
+## qualify-frappe and restore-frappe
+
+`qualify-frappe` checks the candidate, compiles the native policy and tests the application on isolated Bench sites. Add `--rehearse-python-upgrade` for a Python-only baseline, or `--rehearse-recovery` to stay on the candidate package. With either drill, `--checkpoint-dir` retains the last good synthetic site for a later process.
+
+```sh
+ontofactory qualify-frappe ITEM --repo TARGET --profile PROFILE --native-sha256 NATIVE --spec-sha256 FROZEN --rehearse-python-upgrade --checkpoint-dir PRIVATE_DIR
+ontofactory restore-frappe ITEM --repo TARGET --profile PROFILE --native-sha256 NATIVE --spec-sha256 FROZEN --checkpoint-dir PRIVATE_DIR --binary-sha256 EXPECTED_ELF
+```
+
+`restore-frappe` checks the same contract and candidate, then tests the retained package and site without rebuilding. Its output is recovery evidence only, not fresh qualification, human approval or permission to deploy. See [private checkpoint requirements](bend-frappe.md#recover-after-a-runner-restart).
+
 ## bend-approval
 
 On the item branch after `plan`, a person answers each decision card and inspects the proposed laws, assumptions, subject and frozen tests. The first command only displays the digests. Run the second as the local operator **only after review**, substituting the exact displayed values:

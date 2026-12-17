@@ -278,7 +278,7 @@ def test_image_reader_uses_one_bounded_regular_file_without_following_links(tmp_
     os.mkfifo(fifo)
 
     def read(path, size):
-        return subprocess.run([sys.executable, "-I", "-S", "-c", runner._READ_JUNIT, str(path), str(size)],
+        return subprocess.run([sys.executable, "-I", "-S", "-c", runner._READ_FILE, str(path), str(size)],
                               stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
 
     ok = read(report, 12)

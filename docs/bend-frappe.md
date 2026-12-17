@@ -29,6 +29,43 @@ The host builds the **candidate executable once** and mounts it read-only at `/o
 
 The frozen Python adapter tests then run with the same executable in a separate offline cell. This comparison tests the app packages with a fixed executable. It does **not** show whether the original base product would fail with its own executable. JUnit reports test outcomes; it cannot attest that arbitrary test code is honest. Check the source, approve the exact pinned runtime, and do not enroll a secret-bearing application.
 
+## Rehearse a cold restore with a synthetic Sales Order
+
+For the ERPNext discount pilot, add **one** of these flags to `qualify-frappe`. Both require the normal qualification to pass first. The application cannot enable a drill from TOML or supply a site, destination, backup path or script.
+
+| Flag | Additional sites | What it checks |
+| --- | --- | --- |
+| `--rehearse-recovery` | Five | Recover a site using the same reviewed candidate package and executable throughout. |
+| `--rehearse-python-upgrade` | Eight | Switch from a reviewed Python-only base to the Bend candidate, roll back to Python after failed smoke, then switch again and recover the native version after a writer exits. |
+
+Select the first-upgrade drill only for a base that has no native component. It rejects identical runtime pins and bases containing the candidate's subject or IO source. It stages the **unmodified** pinned base package, without a witness overlay, executable or pin variable. This is different from the red qualification site above. A failed Bend check never selects a Python fallback.
+
+1. **Seed.** Commit a synthetic draft Sales Order with one item and a 5% discount. Write distinct public and private file markers. In another process submit the order through the app hook, check its database status, then roll back the submission. Hash the stored order, item and both files.
+2. **Checkpoint.** Keep the site offline. There are no published ports, workers, scheduler or web process. Refuse a checkpoint if another application process remains. Run Bench backup with files, recheck the witnesses and tear down the source. Restore each new backup on a fresh stack with the same package and repeat submission. Only after the three `backup_smoke` hashes match, teardown succeeds and archive hashes still match can the new generation replace the last good one. These validation restores count toward `restores`. If validation fails the previous checkpoint remains selected, or none if this was the first.
+3. **Refuse a bad pin.** Restore the database and both archives onto a new stack with the candidate package. Migrate, verify the mounted package, check the witnesses and repeat submission. Present a wrong executable fingerprint for one submission. Require a pin rejection with no persisted change. Do not update the checkpoint.
+4. **First upgrade only.** Restore the exact Python package and its original site checkpoint together, with no candidate executable, and recheck submission. Repeat the upgrade with the correct pin. Require the original witnesses and successful native smoke before making a separate native checkpoint.
+5. **Interrupt and recover.** Restore the last-good native package and site. Interrupt a writer after it commits a database change and modifies both files. Verify the new values and all three changed hashes. Discard the interrupted stack, cold restore once more and require the original witnesses and successful smoke.
+
+The `recovery` section records service images and observations only after all restores and cleanup succeed. Each row identifies the package, executable, restored checkpoint (`restored_from`) and any new last-good pointer (`published`). Compare the `smoke` hashes in order: the order with its line item, the public file, the private file. The factory reads at most 32 MiB per archive, never unpacks them on the host, and mounts only those three backup files read-only for restore. No site configuration is transferred. By default temporary backups disappear at the end of the invocation. A failure or cancellation is not a recovery result.
+
+**Do not use this procedure on a writable site.** Only the fault injector writes after the checkpoint, and its changes are deliberately discarded. This does not test durable recovery after loss of the host, encryption-key restoration, incompatible schema changes or concurrent user writes. A live release still needs a reviewed write barrier or replay mechanism, a durable last-good package and site checkpoint, a restartable activation journal, and separately authorized smoke and rollback. The normal Frappe release path remains stopped at CI.
+
+## Recover after a runner restart
+
+For a rehearsal that must survive process exit, provision an **empty, private, operator-owned local directory** outside Git, the reporter, temporary storage and `~/.ontofactory`. Give its absolute path to `qualify-frappe` as `--checkpoint-dir PRIVATE_DIR` together with one of the rehearsal flags. Use a fresh directory per run. Do not use a live site directory or a shared or network volume.
+
+The journal contains private app code, the candidate executable and synthetic database and file backups. Keep it off Git and out of support logs. The application never mounts the journal. After successful smoke, witness checks and teardown, one SQLite transaction saves the package bytes, archive hashes and data, and the last-good selector. `durable_sha256` identifies that generation. An interruption before commit leaves the previous generation selected. An interruption before the **first** commit leaves nothing to recover.
+
+From a trusted installation in a new process, use the same checkout, revision, profile, law and frozen-spec pins. Supply the independently recorded candidate executable SHA256, even if the last successful generation was the Python baseline. Do not infer it from a damaged journal.
+
+```sh
+ontofactory restore-frappe ITEM --repo TARGET --profile PROFILE --native-sha256 NATIVE --spec-sha256 FROZEN --checkpoint-dir PRIVATE_DIR --binary-sha256 EXPECTED_ELF
+```
+
+The command reruns the kernel and verifies the saved inputs. It restores the selected generation to a new isolated site, checks the mounted package and submits the order in a rolled-back transaction. A Python baseline gets no executable mount. The three smoke hashes must match the original witnesses. Compare `checkpoint_sha256` with the last successful `durable_sha256` where available. This command does not recompile, update the last-good selector, run the full qualification suite, issue a receipt or contact GitHub.
+
+One process holds the directory lease at a time. After an interruption, the factory checks the recorded Docker owner before starting another site. If a labeled resource remains, reconcile that specific stack on the original daemon first. Do not delete unrelated resources or edit the journal. Changed pins, corrupted data or a missing checkpoint require investigation, not fallback to a different release. This is process recovery on the same operator host, not disaster recovery or live deployment.
+
 ## Connecting the approved factory commands
 
 The lifecycle does not push an unpublished qualification commit just to post a log status. The log stays local, in order, until GitHub confirms the commit is already on the selected repository's default or item branch. Removing the profile does not turn a pending log entry into permission to push. For connected CI, the operator publishes the exact receipt head and opens its PR.
