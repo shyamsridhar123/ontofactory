@@ -48,10 +48,11 @@ def _gateway(path):
     return records, attempts.sha256(raw)
 
 
-def _events(repo, rec):
+def _event_bytes(repo, rec):
     """Only open the fixed runner-generated name, never a path chosen by the log."""
     if rec["events"] is None:
-        return set()
+        return b""
+    validate_items([rec["item"]])
     digest = rec["events_sha256"]
     name = f"factory-runs/events/{rec['item']}/{digest[:16]}.jsonl"
     if rec["events"] != name:
@@ -59,24 +60,41 @@ def _events(repo, rec):
     data = _checked_path(repo, name).read_bytes()
     if attempts.sha256(data) != digest:
         raise ValueError("changed event file")
-    if rec.get("error"):
-        return set()  # may include partial output, not enough to attribute a call
-    parsed = claude.parse_stream(data, 0, "")
-    if (rec["tokens"] != parsed.usage or rec["cost_usd"] != parsed.cost_usd
-            or rec["model"] != parsed.model or not _amount(rec["cost_usd"])
-            or any(n < 0 for n in parsed.usage.values())):
-        raise ValueError("agent accounting differs from its event stream")
+    return data
+
+
+def _message_ids(data):
+    """Count a reply once per call, including known IDs in otherwise unpriceable streams."""
     ids = set()
+    complete = True
     for event in _rows(data):
-        if event.get("type") == "assistant":
-            message = event.get("message")
-            if not isinstance(message, dict) or message.get("model") == claude.SYNTHETIC:
-                return set()
-            pin = gateway.message_digest(message.get("id"))
-            if not pin:
-                return set()
-            ids.add(pin)  # multiple content blocks can share one upstream message
-    return ids
+        if event.get("type") != "assistant":
+            continue
+        message = event.get("message")
+        if not isinstance(message, dict):
+            complete = False
+            continue
+        pin = gateway.message_digest(message.get("id"))
+        if pin:
+            ids.add(pin)
+        if not pin or message.get("model") == claude.SYNTHETIC:
+            complete = False
+    return ids, complete
+
+
+def _other_owners(repo, lines, item, selected_ids, owners):
+    """The export is item-specific, but ownership is global across the attempt chain."""
+    for rec, _ in lines:
+        if rec.get("kind") != "agent" or rec.get("item") == item:
+            continue
+        if attempts.problems(rec):
+            return False
+        try:
+            ids, _ = _message_ids(_event_bytes(repo, rec))
+        except (OSError, ValueError):
+            return False  # Missing or partial evidence cannot establish exclusive ownership.
+        owners.update(ids & selected_ids)
+    return True
 
 
 def _meter(pins, owners, records, tokens):
@@ -117,6 +135,7 @@ def report(repo, item, source, gateway_log=None):
     lines = attempts.read(log)
     records, export = _gateway(gateway_log)
     calls, approvals, owners = [], [], Counter()
+    ownership_known = bool(records)
     for rec, _ in lines:
         if rec.get("item") != item:
             continue
@@ -130,8 +149,24 @@ def report(repo, item, source, gateway_log=None):
             continue
         if rec["role"] not in ROLES:
             raise ValueError("unrecognized or mixed authoring history for Bend item")
-        ids = _events(repo, rec)
-        owners.update(ids)
+        data = _event_bytes(repo, rec)
+        ids = set()
+        if rec.get("error"):
+            # Failed calls can still share upstream replies with a counted attempt.
+            try:
+                owners.update(_message_ids(data)[0])
+            except ValueError:
+                ownership_known = False
+        else:
+            parsed = claude.parse_stream(data, 0, "")
+            if (rec["tokens"] != parsed.usage or rec["cost_usd"] != parsed.cost_usd
+                    or rec["model"] != parsed.model or not _amount(rec["cost_usd"])
+                    or any(n < 0 for n in parsed.usage.values())):
+                raise ValueError("agent accounting differs from its event stream")
+            seen, complete = _message_ids(data)
+            owners.update(seen)
+            if complete:
+                ids = seen
         duration = rec.get("duration_s")
         calls.append(dict(seq=rec["seq"], role=rec["role"], ids=ids, tokens=rec["tokens"],
                           events_sha256=rec["events_sha256"],
@@ -139,14 +174,14 @@ def report(repo, item, source, gateway_log=None):
                           cli_estimate_usd=rec["cost_usd"], uncounted=bool(rec.get("error"))))
     if not calls:
         raise ValueError("no Bend authoring calls for this item")
-    other_events = {rec["events_sha256"] for rec, _ in lines if rec.get("item") != item
-                    and rec.get("kind") == "agent" and attempts.hex64(rec.get("events_sha256"))}
+    selected_ids = set().union(*(call["ids"] for call in calls))
+    if ownership_known:
+        ownership_known = _other_owners(repo, lines, item, selected_ids, owners)
     for call in calls:
         ids = call.pop("ids")
         call["messages"] = len(ids)
-        call["matched_meter_usd"] = (None if call["events_sha256"] in other_events
-                                     else _meter(ids, owners, records, call["tokens"]))
-    extra = sum(len(rows) for pin, rows in records.items() if pin not in owners)
+        call["matched_meter_usd"] = _meter(ids, owners, records, call["tokens"]) if ownership_known else None
+    extra = sum(len(rows) for pin, rows in records.items() if pin not in selected_ids)
     total = None if extra else _total(calls, "matched_meter_usd")
     if attempts.read(log) != lines:
         raise ValueError("factory log changed during the report")

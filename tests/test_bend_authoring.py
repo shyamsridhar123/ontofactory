@@ -27,18 +27,20 @@ def driver(monkeypatch):
     return module
 
 
-def add_call(repo, message, *, role="implement_bend", seconds=7.25, failed=False, change=None):
+def add_call(repo, message, *, item="ORDER", role="implement_bend", seconds=7.25, failed=False, change=None):
     data = dict(type="assistant", message=dict(id=message, model=DEPLOYMENT,
                                               content=[dict(type="text", text=PRIVATE)]))
     totals = {key: TOKENS[k] for k, key in claude.TOKENS.items()}
     result = dict(type="result", total_cost_usd=0.05, subtype="success", is_error=False,
                   modelUsage={DEPLOYMENT: totals})
     raw = b"".join(json.dumps(event).encode() + b"\n" for event in (data, data, result))
+    if item != "ORDER":
+        raw = b'{"type":"system","subtype":"init","session_id":"other-session"}\n' + raw
     pin = attempts.sha256(raw)
-    name = f"factory-runs/events/ORDER/{pin[:16]}.jsonl"
+    name = f"factory-runs/events/{item}/{pin[:16]}.jsonl"
     (repo / name).parent.mkdir(parents=True, exist_ok=True)
     (repo / name).write_bytes(raw)
-    rec = dict(kind="agent", item="ORDER", ts="2026-12-16T10:00:00Z", sha="1"*40, ontofactory_commit="2"*40,
+    rec = dict(kind="agent", item=item, ts="2026-12-16T10:00:00Z", sha="1"*40, ontofactory_commit="2"*40,
                role=role, stage="verify" if role == "fix_bend" else "implement", duration_s=seconds, tokens=TOKENS,
                cost_usd=0.05, model=DEPLOYMENT, claude_cli="fixture", events=name, events_sha256=pin,
                prompts_sha256="3"*64, brief_sha256="4"*64)
@@ -105,6 +107,52 @@ def test_multiple_messages_count_once_each_and_reused_events_cannot_bill_two_ite
     other = {k: v for k, v in row.items() if k not in ("prev", "seq")}
     attempts.append(log, {**other, "item": "SECOND"})
     assert driver.report(repo, "ORDER", "scripted", meter)["matched_meter_usd"] is None
+
+
+def test_shared_response_in_different_event_files_prices_neither_item(driver, tmp_path):
+    repo = tmp_path / "repo"
+    first = add_call(repo, "shared")
+    second = add_call(repo, "shared", item="SECOND", role="fix_bend")
+    assert first.read_bytes() != second.read_bytes()
+    meter = export(tmp_path, meter_row("shared"))
+    for item in ("ORDER", "SECOND"):
+        result = driver.report(repo, item, "scripted", meter)
+        assert result["matched_meter_usd"] is None and result["repair_meter_usd"] is None
+        assert result["calls"][0]["matched_meter_usd"] is None
+
+
+def test_other_item_does_not_claim_an_unrelated_meter_row(driver, tmp_path):
+    repo = tmp_path / "repo"
+    add_call(repo, "first")
+    add_call(repo, "other", item="SECOND")
+    meter = export(tmp_path, meter_row("first"))
+    assert driver.report(repo, "ORDER", "scripted", meter)["matched_meter_usd"] == COST
+    mixed = export(tmp_path, meter_row("first"), meter_row("other"))
+    result = driver.report(repo, "ORDER", "scripted", mixed)
+    assert result["unattributed_gateway_rows"] == 1 and result["matched_meter_usd"] is None
+
+
+@pytest.mark.parametrize("other", ["failed", "partial", "missing"])
+def test_unresolved_other_stream_cannot_make_a_shared_response_unique(driver, tmp_path, other):
+    repo = tmp_path / "repo"
+    add_call(repo, "shared")
+    path = add_call(repo, "shared", item="SECOND")
+    log = repo / "factory-runs/attempts.jsonl"
+    first, last = log.read_bytes().splitlines()
+    row = json.loads(last)
+    row.update(error="not counted", tokens=None, cost_usd=None, model=None, claude_cli=None)
+    if other == "partial":
+        data = path.read_bytes() + b'{"type":'
+        row["events_sha256"] = attempts.sha256(data)
+        path = path.with_name(row["events_sha256"][:16] + ".jsonl")
+        path.write_bytes(data)
+        row["events"] = path.relative_to(repo).as_posix()
+    elif other == "missing":
+        path.unlink()
+    log.write_bytes(first + b"\n" + json.dumps(row).encode() + b"\n")
+    result = driver.report(repo, "ORDER", "scripted", export(tmp_path, meter_row("shared")))
+    assert result["matched_meter_usd"] is result["calls"][0]["matched_meter_usd"] is None
+    assert result["cli_estimate_usd"] == 0.05
 
 
 def test_real_loopback_gateway_and_scripted_upstream_match(driver, tmp_path, metered):
