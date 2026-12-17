@@ -80,6 +80,23 @@ def test_only_a_bound_operator_policy_can_select_a_private_pilot(paths, monkeypa
         config.from_dict({"project": {"private_pilot_repository_id": 321}})
 
 
+def test_cold_site_requires_explicit_private_pilot_and_exact_baseline(paths):
+    repo = paths[0]
+    write(paths, private_pilot_repository_id=321)
+    old = config.bend_release_policy(repo)
+    assert old.site_baseline_sha256 is None
+    for invalid in (None, True, "", "x"*64, "1"*63):
+        write(paths, private_pilot_repository_id=321, site_baseline_sha256=invalid)
+        with pytest.raises(config.ConfigError):
+            config.bend_release_policy(repo)
+    write(paths, site_baseline_sha256="1"*64)
+    with pytest.raises(config.ConfigError):
+        config.bend_release_policy(repo)
+    write(paths, private_pilot_repository_id=321, site_baseline_sha256="1"*64)
+    policy = config.bend_release_policy(repo)
+    assert policy.site_baseline_sha256 == "1"*64 and policy.sha256 != old.sha256
+
+
 @pytest.mark.parametrize("changes", [
     {"repository": "../bad"}, {"repository": "org/.."}, {"repository": "org/name?other"},
     {"base_branch": "--help"}, {"base_branch": "refs/heads/main"}, {"base_branch": "a..b"},

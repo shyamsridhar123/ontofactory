@@ -279,7 +279,7 @@ def _start(d, tree, binary, reporter, app, executable_path, pin_env, digest, *, 
                       ["redis-server", "--save", "", "--appendonly", "no"])
     app_root = _BENCH + "/apps/" + app
     mounts = [(tree, app_root), (reporter, "/test-support")]
-    # Only the explicit first-upgrade drill can request the unmodified pre-Bend
+    # Only the explicit baseline and recovery paths can request the pre-Bend
     # package. Missing or rejected native bytes never select a Python fallback.
     pin = []
     if not python_baseline:

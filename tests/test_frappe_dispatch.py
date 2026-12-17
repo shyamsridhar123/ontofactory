@@ -200,7 +200,8 @@ def test_qualification_builds_the_reviewed_entry_among_multiple_sources(tmp_path
     report = json.loads(capsys.readouterr().out)
     if recovery:
         drill.assert_called_once_with(tmp_path, "b" * 40, profile, build.return_value,
-                                      python_upgrade=recovery == "rehearse_python_upgrade", store=None)
+                                      python_upgrade=recovery == "rehearse_python_upgrade", store=None,
+                                      baseline_only=False)
         assert report["recovery"] == drill.return_value
     else:
         drill.assert_not_called()

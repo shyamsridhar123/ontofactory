@@ -2,13 +2,13 @@
 
 The factory stays in Python. For an enrolled item, passing `prove` only answers whether this candidate met its laws and application tests. Shipping it requires a second check of the actual pushed branch, a human's current GitHub review, a matching merge, and a successful smoke test.
 
-[Frappe package CI](bend-frappe.md) can rehearse the application witness on a disposable site. It does not activate a Frappe release or use the reference rollback journal.
+[Frappe package CI](bend-frappe.md) stops at CI by default. For a separately authorized [first upgrade of a private cold site](bend-frappe.md#first-upgrade-of-a-private-cold-site), use its site journal and operator-published receipt PR, not the two-file reference deployment described below.
 
 ## Before enabling a sandbox
 
 Use a dedicated operator-approved target repository and **disposable local deployment destination**. Do not use the upstream factory or its author's test bed as a writable acceptance target. Review the target's existing workflows and permissions: untrusted application code must not receive repository secrets, deployment credentials, a Docker socket, or access to the operator's state. Do not use a privileged shared runner for untrusted PR workflows.
 
-The pilot supports the discount app's `permit` interface, root `bridge.py`, pinned Linux/amd64 compiler and Python image. Its release destination is an operator-owned directory containing the exact executable, adapter and active release pointer. It does not publish to a registry, start a web service, or deploy arbitrary workloads to a cloud.
+The reference pilot supports the discount app's `permit` interface, root `bridge.py`, pinned Linux/amd64 compiler and Python image. Its release destination is an operator-owned directory containing the exact executable, adapter and active release pointer. It does not publish to a registry, start a web service, or deploy arbitrary workloads to a cloud.
 
 Delivery is limited to one enrolled item per checkout. Additional operator or candidate enrollments block release, including a missing second manifest; `prove --ci` can still check multiple items. Do not remove enrollment to work around this restriction. Aggregate multi-item delivery requires a separate complete verification design. The compiled IO entry must also match the factory's reviewed delegation-only discount adapter, so an unused proved policy cannot stand in for the code making the runtime decision.
 
@@ -37,9 +37,11 @@ Delivery is limited to one enrolled item per checkout. Additional operator or ca
 
 **Private pilot.** For a disposable sandbox only, set `base_branch` and the checkout's `[project] default_branch` to the same dedicated pilot branch, **not** the repository's GitHub default branch. Add `"private_pilot_repository_id": 123456789` to the operator JSON above, substituting the actual numeric ID from `gh api repos/OWNER/REPO --jq .id`. This is not an App or reviewer ID. Never put this option in the application checkout. The factory verifies that the exact repository name and ID still identify an active private repository and the selected branch is still non-default. Changing the policy invalidates the previous delivery binding.
 
-In both modes the factory requires the approved laws, exact-head App check, independent human review, head-pinned squash, matching parent and tree, and the tested artifact. **The pilot exception applies only to the factory's own decisions.** Without GitHub enforcement, another writer can push or merge outside the factory, or the base can move between a check and a merge. A mismatched merge stops delivery but cannot undo a remote write. Use an isolated branch without other writers or automatic deployments. No GitHub setting is changed. The pilot option neither authorizes spending nor enables site deployment for the CI-only Frappe backend.
+In both modes the factory requires the approved laws, exact-head App check, independent human review, head-pinned squash, matching parent and tree, and the tested artifact. **The pilot exception applies only to the factory's own decisions.** Without GitHub enforcement, another writer can push or merge outside the factory, or the base can move between a check and a merge. A mismatched merge stops delivery but cannot undo a remote write. Use an isolated branch without other writers or automatic deployments. No GitHub setting is changed. The pilot option alone authorizes neither spending nor site deployment. Only a private pilot may add `site_baseline_sha256`, the explicit, one-use [cold-site grant](bend-frappe.md#first-upgrade-of-a-private-cold-site).
 
 ## What each stage checks
+
+The table describes the reference app. A cold site shares the same approval, CI and squash checks but uses the operator's existing PR, a pending migration and a separate backup restore for smoke.
 
 | Stage | What must be true |
 |---|---|

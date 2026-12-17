@@ -200,8 +200,10 @@ def _mounted(d, cid, app, content):
     _idle(d, cid)
 
 
-def rehearse(repo, revision, profile, artifact, *, python_upgrade=False, store=None):
+def rehearse(repo, revision, profile, artifact, *, python_upgrade=False, store=None, baseline_only=False):
     """Restore only this invocation's checkpoint. No external site, backup path or target commands."""
+    if baseline_only and (not python_upgrade or store is None):
+        raise ValueError("preparing a Python baseline requires a separate private journal")
     digest = artifact.binding.binary_sha256
     bench._protocol(profile.app, profile.executable_path, profile.pin_env, digest, None)
     if artifact.binding.revision != revision or _hash(artifact.binary) != digest:
@@ -217,7 +219,7 @@ def rehearse(repo, revision, profile, artifact, *, python_upgrade=False, store=N
             if profile.base_commit == revision or profile.base_runtime_sha256 == profile.head_runtime_sha256:
                 raise ValueError("first upgrade needs a distinct Python baseline")
             baseline = _package(git, profile.base_commit, profile, work, legacy=True)
-            phases = ("seed", "wrong-pin", "rollback", "activate", "interrupt", "recovered")
+            phases = ("seed",) if baseline_only else ("seed", "wrong-pin", "rollback", "activate", "interrupt", "recovered")
         else:
             phases = ("seed", "wrong-pin", "interrupt", "recovered")
         reporter = work / "reporter"
@@ -300,6 +302,8 @@ def rehearse(repo, revision, profile, artifact, *, python_upgrade=False, store=N
                 _verify_backup(backup, hashes)
                 snapshot = dict(package=identity, archives=hashes, witnesses=expected, tag=tag,
                                 profile=profile.sha256, images=bench.service_images())
+                if baseline_only:
+                    snapshot["purpose"] = "python-site-baseline/v1"
                 last_good = _publish(work, snapshot)
                 row["published"] = last_good
                 row["checkpoint"] = hashes
@@ -310,6 +314,9 @@ def rehearse(repo, revision, profile, artifact, *, python_upgrade=False, store=N
                 store.finish(d.owner)
             observations.append(row)
         git.head(revision)
+        if baseline_only:
+            return dict(scope="verified synthetic Python baseline only; not release authorization",
+                        site_baseline_sha256=observations[0]["durable_sha256"], observations=observations)
         scope = "Python base to qualified native package" if python_upgrade else "same qualified package"
         return dict(scope=f"local synthetic cold restore, {scope}; not deployment",
                     runtime_sha256=profile.head_runtime_sha256, binary_sha256=digest, images=bench.service_images(),
