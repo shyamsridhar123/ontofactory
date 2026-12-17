@@ -1,4 +1,4 @@
-"""Host-only discount delivery and profile-bound Profile-bound CI; checkout commands never decide release."""
+"""Host-only reference and opt-in cold-site delivery; checkout commands never decide release."""
 from __future__ import annotations
 
 import hashlib
@@ -8,7 +8,7 @@ import re
 import time
 from pathlib import Path
 
-from ..adapters import backend_for_profile
+from ..adapters import backend_for_id, backend_for_profile
 from ..config import load_config
 from ..pdd.bend import check_bend
 from ..pdd.bend_app_snapshot import GitInputs
@@ -188,7 +188,8 @@ class Delivery:
             "binary_sha256": self.gate["binary_sha256"],
             "branch_policy": ("private-pilot" if getattr(self.p, "private_pilot_repository_id", None) is not None
                               else "github-protected"),
-            **{k: self.journal[k] for k in ("pr", "ci", "check", "review", "merged", "release", "smoked")
+            **{k: self.journal[k] for k in ("pr", "ci", "check", "review", "merged", "release", "smoked",
+                                             "site_checkpoint", "site_witnesses", "site_rollback", "rollback_witnesses")
                if self.journal.get(k) is not None}}
 
     def active(self):
@@ -237,6 +238,8 @@ class Delivery:
             raise ValueError("default branch moved before publication")
         m = load_manifest(self.repo, self.r.config.pdd.specs_dir, self.i.id)
         profile = self.profile(m.item)
+        if getattr(self.p, "site_baseline_sha256", None) is not None:
+            self._site().ready()
         _glue_paths(self.repo, m, profile)
         guard_controls(self.repo, self.base, self.head)
         self.revoke_check()
@@ -322,6 +325,8 @@ class Delivery:
         try:
             self.revoke_check()
             self.view(merged=False)
+            if getattr(self.p, "site_baseline_sha256", None) is not None:
+                self._site().ready()
             run = self.gh.start_bend_check(self.head, self.p.app_id)
             # Keep the confirmed withdrawal recoverable until replacement CI actually starts.
             self.journal = {"context": self.context, "pr": number}
@@ -382,7 +387,7 @@ class Delivery:
                 self.r._log(self.i, "ci", head=self.head, passed=False)
             raise
         self.r._log(self.i, "ci", head=self.head, passed=True)
-        detail = "; disposable Bench witness passed (CI only)" if profile is not None else ""
+        detail = "; disposable Bench witness passed" if profile is not None else ""
         return "passed", f"independent kernel + {fresh['suite']}; App check {run}, ELF {fresh['binary_sha256']}{detail}"
 
     def checked(self):
@@ -422,10 +427,36 @@ class Delivery:
                             by=review["login"], review_id=review["id"], head=self.head)
         return review
 
+    def _site(self):
+        policy = getattr(self, "p", None)
+        if getattr(policy, "site_baseline_sha256", None) is None:
+            require_reference_gate(self.gate)
+            return None
+        if not policy.private_pilot_repository_id or self.gate.get("version") != 2:
+            raise ValueError("cold-site policy requires a private pilot with profile-bound CI")
+        profile = self.profile(self.i.id)
+        if profile is None:
+            raise ValueError("missing authorized application profile")
+        return backend_for_profile(profile).site_delivery().ColdSite(self, profile)
+
+    def recheck_authority(self):
+        from ..config import bend_release_policy
+        if bend_release_policy(self.repo) != self.p or gates.refresh_stage(self.r, self.i, reset=False):
+            raise ValueError("site authorization or verification changed")
+        assert_current_issue(self.r, self.i)
+
+    def recheck_site(self, merged):
+        """A cold start can take minutes. Re-read authority before selecting its result."""
+        self.recheck_authority()
+        if self.merged()[0] != merged:
+            raise ValueError("site merge changed during activation")
+
     def approve(self):
-        require_reference_gate(self.gate)
+        site = self._site()
         self.view(merged=False)
-        self.checked()
+        ci = self.checked()
+        if site:
+            site.ready(ci)
         review = self.current_review()
         if not review:
             return "waiting", f"awaiting an allowlisted human review of {self.head[:12]} on {self.i.pr_url}"
@@ -434,7 +465,7 @@ class Delivery:
     def merge(self):
         from ..engine.github import GhMergeRejected
 
-        require_reference_gate(self.gate)
+        site = self._site()
         if self.journal.get("rejected"):
             reset = reconciled_rejection(self.gh, self.p, self.journal)
             if not reset:
@@ -447,11 +478,17 @@ class Delivery:
             if self.journal.get("intent"):
                 return "waiting", "merge response is uncertain; reconcile the PR, or close it unmerged before restarting"
             self.require_branch_policy()
+            if site:
+                site.ready(ci)
             review = self.current_review()
             if not review:
                 self.save(intent=None)
                 return "waiting", f"current-head review is missing or dismissed on {self.i.pr_url}"
+            if site:
+                self.recheck_authority()
             number = self.view(merged=False)["number"]
+            # Review lookup may span several pages. Do not reserve a superseded App run.
+            self.checked()
             self.save(intent={"review": review["id"], "check": self.journal["check"], "ci": self.journal["ci"]})
             try:
                 require_single_enrollment(self.repo, self.r.config, self.i.id)
@@ -499,8 +536,10 @@ class Delivery:
 
     def deploy(self):
         from . import bend_deploy
-        require_reference_gate(self.gate)
+        site = self._site()
         merged, ci = self.merged()
+        if site:
+            return site.deploy(merged, ci)
         args = dict(repository=self.p.repository, item=self.i.id,
                     merge_sha=merged, receipt_head=self.head, gate_sha256=self.pin, ci_sha256=self.journal["ci"],
                     python_image=ci["gate"]["python_image"], binary_sha256=ci["gate"]["binary_sha256"],
@@ -527,7 +566,9 @@ class Delivery:
 
     def smoke(self):
         from . import bend_deploy
-        require_reference_gate(self.gate)
+        site = self._site()
+        if site:
+            return site.smoke(*self.merged())
         release = self.journal.get("release")
         if not release:
             raise ValueError("no protected deployment to smoke")
@@ -551,6 +592,9 @@ def abort_pending(lease):
     activation = j.get("activation")
     if activation and not j.get("smoked"):
         dest, rid = Path(activation["destination"]), activation["id"]
+        if "backend" in activation:
+            backend_for_id(activation["backend"]).site_delivery().abort_if_pending(lease._repo, dest, rid)
+            return
         bend_deploy.abort_if_pending(dest, rid, reason="Bend release prerequisites no longer hold")
 
 
@@ -640,8 +684,16 @@ def audit_progress(runner, item):
     if item.done("smoke"):
         from . import bend_deploy
         activation = journal.get("activation")
-        if (not activation or journal["smoked"] != activation["id"]
-                or bend_deploy.release_status(Path(activation["destination"]), journal["smoked"]) != "passed"):
+        if not activation or journal["smoked"] != activation["id"]:
+            raise ValueError("no matching confirmed smoke result at the deployment destination")
+        dest = Path(activation["destination"])
+        if "backend" in activation:
+            backend = backend_for_id(activation["backend"]).site_delivery()
+            status = backend.release_status(runner.repo, dest, journal["smoked"],
+                                            journal["site_checkpoint"], journal["site_witnesses"])
+        else:
+            status = bend_deploy.release_status(dest, journal["smoked"])
+        if status != "passed":
             raise ValueError("no matching confirmed smoke result at the deployment destination")
 
 

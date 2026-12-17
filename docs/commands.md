@@ -169,6 +169,8 @@ ontofactory restore-frappe ITEM --repo TARGET --profile PROFILE --native-sha256 
 
 `restore-frappe` checks the same contract and candidate, then tests the retained package and site without rebuilding. Its output is recovery evidence only, not fresh qualification, human approval or permission to deploy. See [private checkpoint requirements](bend-frappe.md#recover-after-a-runner-restart).
 
+For a [private cold-site upgrade](bend-frappe.md#first-upgrade-of-a-private-cold-site), use `--prepare-python-baseline --checkpoint-dir PRIVATE_DIR` **instead of** either drill on the factory-issued receipt commit. The returned `recovery.site_baseline_sha256` identifies a verified synthetic baseline for operator review. It does not enable delivery.
+
 ## bend-approval
 
 On the item branch after `plan`, a person answers each decision card and inspects the proposed laws, assumptions, subject and frozen tests. The first command only displays the digests. Run the second as the local operator **only after review**, substituting the exact displayed values:

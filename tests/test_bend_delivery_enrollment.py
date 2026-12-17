@@ -234,6 +234,24 @@ def test_private_repository_must_still_match_after_the_review(delivery):
     assert not any(kind == "merge" for kind, _ in events)
 
 
+def test_superseded_app_check_during_review_cannot_reserve_a_merge(delivery):
+    d, _, events = delivery
+    d.p.private_pilot_repository_id = 321
+    d.gh.bend_private_pilot = lambda *_: True
+    issued_ci(d)
+    original = d.gh.release_review
+
+    def reviewed(*args, **kwargs):
+        d.gh.bend_check_matches = lambda *_: False
+        return original(*args, **kwargs)
+
+    d.gh.release_review = reviewed
+    with pytest.raises(ValueError, match="App check"):
+        d.merge()
+    assert not d.lease.delivery_checkpoint().get("intent")
+    assert not any(kind == "merge" for kind, _ in events)
+
+
 def test_switching_to_pilot_policy_cannot_reuse_a_protected_delivery(delivery):
     d, _, events = delivery
     issued_ci(d)

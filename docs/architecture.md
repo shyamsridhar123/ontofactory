@@ -13,7 +13,7 @@ The sketch shows the factory's twelve-step flow. Its green notes follow the enro
 
 ## One issue, step by step
 
-Both paths use the same lifecycle. The Python column describes Larkspur's sandbox configuration; the Bend column describes the discount reference pilot. The sketch column gives the matching step. The [Frappe qualification path in PR #30](https://github.com/shyamsridhar123/ontofactory/pull/30) is different: its connected CI checks an exact head that the operator has already published in a PR. It stops at CI; it does not merge, deploy or roll back a Frappe site.
+Both paths use the same lifecycle. The Python column describes Larkspur's sandbox configuration; the Bend column describes the discount reference pilot. The sketch column gives the matching step. [Frappe qualification](bend-frappe.md) checks a receipt head the operator has already published in a PR. It stops at CI unless the operator also authorizes a [first upgrade of a private cold site](bend-frappe.md#first-upgrade-of-a-private-cold-site).
 
 | Stage | Larkspur Python path | Bend discount reference pilot | Sketch |
 | --- | --- | --- | --- |

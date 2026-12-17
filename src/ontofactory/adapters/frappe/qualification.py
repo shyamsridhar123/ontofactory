@@ -29,6 +29,11 @@ def service_images():
     return pins()
 
 
+def site_delivery():
+    from . import frappe_delivery
+    return frappe_delivery
+
+
 def validate_checkout(checkout, profile):
     frappe_profile._require_bound_checkout(checkout, profile.checkout)
 
@@ -82,6 +87,8 @@ def register_commands(command):
                        help="after qualification, rehearse cold restore of a synthetic ERPNext Sales Order site")
     drill.add_argument("--rehearse-python-upgrade", action="store_true",
                        help="also rehearse the first switch from a reviewed Python-only base and rollback")
+    drill.add_argument("--prepare-python-baseline", action="store_true",
+                       help="prepare a verified disposable Python site for separate operator review")
 
 
 def cmd_qualify_frappe(args, repo: Path, config) -> int:
@@ -97,7 +104,10 @@ def cmd_qualify_frappe(args, repo: Path, config) -> int:
     # Qualification pins are supplied out of band. Do not initialize an approval epoch or issue a receipt.
     profile = load_profile(args.profile, repo)
     restoring = args.command == "restore-frappe"
-    if not restoring and args.checkpoint_dir and not (args.rehearse_recovery or args.rehearse_python_upgrade):
+    preparing = not restoring and args.prepare_python_baseline
+    if preparing and not args.checkpoint_dir:
+        raise ValueError("--prepare-python-baseline requires --checkpoint-dir")
+    if not restoring and args.checkpoint_dir and not (args.rehearse_recovery or args.rehearse_python_upgrade or preparing):
         raise ValueError("--checkpoint-dir requires a recovery rehearsal")
     if (
         profile.item != args.item
@@ -172,12 +182,13 @@ def cmd_qualify_frappe(args, repo: Path, config) -> int:
                 profile=profile,
             )
             extra = {}
-            if args.rehearse_recovery or args.rehearse_python_upgrade:
+            if args.rehearse_recovery or args.rehearse_python_upgrade or preparing:
                 from .frappe_recovery import rehearse
                 check_inputs()
                 with checkpoint(built.binding.binary_sha256) if args.checkpoint_dir else nullcontext() as store:
-                    extra["recovery"] = rehearse(repo, revision, profile, built,
-                                                 python_upgrade=args.rehearse_python_upgrade, store=store)
+                    extra["recovery"] = rehearse(repo, revision, profile, built, store=store,
+                                                 python_upgrade=args.rehearse_python_upgrade or preparing,
+                                                 baseline_only=preparing)
         except (RuntimeError, OSError) as exc:
             raise ValueError(str(exc)) from exc
         check_inputs()

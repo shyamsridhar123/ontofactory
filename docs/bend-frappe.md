@@ -48,7 +48,7 @@ Select the first-upgrade drill only for a base that has no native component. It 
 
 The `recovery` section records service images and observations only after all restores and cleanup succeed. Each row identifies the package, executable, restored checkpoint (`restored_from`) and any new last-good pointer (`published`). Compare the `smoke` hashes in order: the order with its line item, the public file, the private file. The factory reads at most 32 MiB per archive, never unpacks them on the host, and mounts only those three backup files read-only for restore. No site configuration is transferred. By default temporary backups disappear at the end of the invocation. A failure or cancellation is not a recovery result.
 
-**Do not use this procedure on a writable site.** Only the fault injector writes after the checkpoint, and its changes are deliberately discarded. This does not test durable recovery after loss of the host, encryption-key restoration, incompatible schema changes or concurrent user writes. A live release still needs a reviewed write barrier or replay mechanism, a durable last-good package and site checkpoint, a restartable activation journal, and separately authorized smoke and rollback. The normal Frappe release path remains stopped at CI.
+**Do not use this procedure on a writable site.** Only the fault injector writes after the checkpoint, and its changes are deliberately discarded. This does not test durable recovery after loss of the host, encryption-key restoration, incompatible schema changes or concurrent user writes. Neither rehearsal prepares a release destination.
 
 ## Recover after a runner restart
 
@@ -78,4 +78,22 @@ In receipt JSON, `gate.version: 2` with `application_backend: "frappe-bench-v1"`
 
 Rechecking a receipt commit under a different gate version or profile reports the new check, not the previously published one. Historical replay can still recognize the exact original v2 Markdown. That older wording represents the same package comparison, not a test of a base executable.
 
-Frappe CI can recheck and retain the exact approved package and executable and replay the selected witness in a new disposable site. **This is CI qualification, not site deployment.** The reference release journal manages one two-file `bridge.py` / `permit` bundle. It cannot safely switch a live Frappe application, reverse schema changes, preserve a database, or recover an interrupted site upgrade. The Frappe path therefore stops rather than using reference smoke or rollback as a substitute. A separate destination/activation/recovery protocol is required before Frappe release can pass.
+Frappe CI rechecks and retains the approved package and executable and replays the selected witness in a new disposable site. **The default path stops at CI.** A profile does not authorize a merge or deployment. Do not point the two-file reference release journal at an application or its database.
+
+## First upgrade of a private cold site
+
+This option is for **one** synthetic, offline Sales Order sandbox. The destination is a private journal with a selected package, database and file backups, not a running service. It has no users, web process or background writers. Never use an existing business site. A production upgrade would need its own write barrier or replay plan and disaster recovery.
+
+1. Obtain operator authorization for the pilot and its disposable destination. With no release policy for this checkout, complete enrollment, law review and verification. Keep the local `factory/ITEM` branch at the exact factory-issued **receipt commit**. Pin the original reviewed base with `ONTOFACTORY_BEND_BASE`. Use the same profile and installed factory throughout.
+2. Prepare a new, empty directory meeting the [private checkpoint requirements](#recover-after-a-runner-restart). On the receipt commit, run:
+
+   ```sh
+   ontofactory qualify-frappe ITEM --repo TARGET --profile PROFILE --native-sha256 NATIVE --spec-sha256 FROZEN --prepare-python-baseline --checkpoint-dir PRIVATE_DIR
+   ```
+
+   This runs qualification, seeds the original Python package without the candidate executable, then validates its backup on another stack. Review `revision`, `base`, `profile_sha256`, `binary_sha256`, the three witness hashes and `recovery.site_baseline_sha256`. The command grants no permissions. A previous rehearsal or a baseline from the pre-receipt commit cannot substitute.
+3. Only after that review, configure the [private pilot policy](bend-release.md#branch-policy) with `destination` set to that directory and `site_baseline_sha256` set to the reviewed 64-character lowercase digest. This is an explicit release grant for that checkout, App, repository, branch and baseline. Do not put it in application TOML. Publish the exact receipt branch and open its same-repository PR as the operator. The factory will not publish this application for you.
+4. Resume with `ontofactory run ITEM --repo TARGET`. Wait for the independent App check and an allowlisted human's approval on the current PR head. Resume again. The factory checks the review and exact squash. Deploy uses the retained CI bytes, migrates the synthetic site, verifies the order and file hashes and saves a **pending** backup. The Python baseline remains selected.
+5. Smoke restores the pending backup in a fresh stack. It checks submission, rejects a wrong executable pin and compares the order, item and both file markers. Only after teardown and fresh authorization checks does the journal select the native generation. Compare `bend_delivery.site_checkpoint` and `site_witnesses` with an independent `restore-frappe` run on the same pins.
+
+If smoke fails, the item fails. The journal keeps the original Python generation selected. While still authorized, the runner restores it on a fresh stack and records `site_rollback` and `rollback_witnesses` only if that succeeds. A selected baseline alone is **not** verified recovery. Revocation cancels a pending switch without running the app. After a process exit, resume the same item with the original pins; do not edit the journal. A failed or canceled destination cannot be reused for another upgrade.
