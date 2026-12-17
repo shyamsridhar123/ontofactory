@@ -1,6 +1,5 @@
-// chars.js: the cast of "One Map", all original and drawn for this film.
-// Ledger (a ledger book in an accountant's visor), Tappy (a desk typewriter), the Map (a folded paper map that opens
-// into a chart of the business), the note (the issue, with its GO tag), the tin bots (wind-up agents) and the signpost (the router).
+// chars.js: the cast of "One Map", all original and drawn for this film. This site keeps four of them: the Map (a folded
+// paper map that opens into a chart of the business), the note (the issue, with its tag), the tin bots (wind-up agents) and the signpost (the router).
 // Local coordinates: origin = the ground between the feet, y grows downwards.
 import * as T from './toon.js';
 import { clamp, lerp, TAU, hash, ss, back } from './lib.js';
@@ -63,99 +62,6 @@ export function drawBox(B, cols, deco, o = {}) {
 }
 const face2 = (E, cx, cy, dx, rx, ry, lidCol, o = {}) => { pieEye(cx - dx, cy, rx, ry, { ...E, lidCol, side: 1, lwk: o.lwk }); pieEye(cx + dx, cy, rx, ry, { ...E, lidCol, side: -1, lwk: o.lwk }); };
 
-// ──────────────────── Ledger (the business) ────────────────────
-export const LEDGER = { w: 150, h: 196, d: 44, leg: 46 };
-// p: x,y,k,sx,sy,lean,turn, armL/armR, legL/legR, eyes, mouth, brows, tail: 'wag'|'curl'|'droop'|'q', t, blush
-export function ledger(p) {
-  const { w, h, d, leg } = LEDGER, t = p.t || 0;
-  begin(p);
-  const B = box3(w, h, d, { e: .2, turn: p.turn ?? 16, lift: leg });
-  // ribbon bookmark: a tail out of the bottom of the page block, behind the body
-  const tail = p.tail || 'wag', base = B.pr(w * .36, 6, -d * .2), wg = Math.sin(t * 9) * (tail === 'wag' ? 1 : 0);
-  const tc = tail === 'droop' ? [base, [base[0] + 26, base[1] + 6], [base[0] + 44, base[1] + 2]]
-    : tail === 'curl' ? [base, [base[0] + 34, base[1] - 8], [base[0] + 50, base[1] - 40], [base[0] + 32, base[1] - 60], [base[0] + 18, base[1] - 44]]
-      : [base, [base[0] + 30, base[1] - 4 + wg * 6], [base[0] + 56, base[1] - 24 + wg * 14], [base[0] + 66, base[1] - 50 + wg * 10]];
-  shape(ribbon(spline(tc, false, 6), 15, 11), { fill: P.dark, lw: S.lw * .8 });
-  legs(p, -leg + 6, 28, 34, 12, .92);
-  const shY = -leg - h * .52;
-  arms(p, false, [B.minX + 10, shY], [B.maxX - 10, shY], 12, .86);
-  drawBox(B, { front: P.white, left: P.dark, right: P.pale, top: P.pale, back: P.white }, (n, fw, fh) => {
-    if (n === 'front') {
-      fillLocal([[fw * .7, -fh], [fw, -fh], [fw, fh], [fw * .7, fh]], P.light);              // form shadow (away from the upper-left light)
-      for (const [sx, sy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) fillLocal([[sx * fw, sy * fh], [sx * (fw - 40), sy * fh], [sx * fw, sy * (fh - 40)]], P.dark);   // leather corners
-      stroke([[-fw * .82, fh * .62], [fw * .62, fh * .62]], S.lw * .5, { line: P.mid });
-      stroke([[-fw * .82, fh * .74], [fw * .62, fh * .74]], S.lw * .5, { line: P.mid });
-    }
-    if (n === 'left') for (const yy of [-.74, -.42, .42, .74]) fillLocal(rect(-fw, yy * fh - 6, fw * 2, 12), P.ink);   // spine bands
-    if (n === 'top') for (let i = -4; i <= 4; i++) stroke([[-fw * .9, i * fh * .19], [fw * .86, i * fh * .19]], S.lw * .28, { line: P.mid, boil: .3 });
-    if (n === 'right') for (let i = -4; i <= 4; i++) stroke([[i * fw * .19, -fh * .92], [i * fw * .19, fh * .92]], S.lw * .28, { line: P.mid, boil: .3 });   // page edges
-  });
-  // face on the cover
-  const fr = B.face('front');
-  if (fr) onFace(B, fr, (fw, fh) => {
-    const E = p.eyes || {};
-    face2(E, -4, -fh * .2, 25, 19, 27, P.white);
-    if (p.brows) { brow(-29, -fh * .2 - 38, 26, p.brows, -1); brow(21, -fh * .2 - 38, 26, p.brows, 1); }
-    const M = p.mouth || { type: 'smile' };
-    mouth(-4, fh * .22, M.w || 54, M.type, M);
-    if (p.blush) { shape(ell(-46, fh * .14, 10, 6), { fill: P.light, stroke: false, boil: .3 }); shape(ell(38, fh * .14, 10, 6), { fill: P.light, stroke: false, boil: .3 }); }
-    // the accountant's visor: a translucent brim over the brow, with its band
-    const vy = -fh * .2 - 38;
-    fillLocal(rect(-fw, vy - 12, fw * 2, 7), P.dark);   // the band round the cover
-    shape([[-fw * .78, vy - 6], [fw * .78, vy - 6], [fw * .98, vy + 14], [-fw * .98, vy + 14]], { fill: 'rgba(110,108,102,.5)', lw: S.lw * .7 });
-  });
-  arms(p, true, [B.minX + 10, shY], [B.maxX - 10, shY], 12, .86);
-  pop();
-}
-
-// ──────────────────── Tappy (tech): a desk typewriter ────────────────────
-// p: x,y,k,sx,sy,lean,turn(−30..30, faces left when negative), armL/armR, legL/legR, eyes, mouth, brows,
-//    sheet: { h (height above the roller), curl (−1..1), lines (0..1 typed), text: fn(x,y,w,h) }, bell (0..1 ring), keys: fn(i) → key press 0..1, t
-export function tappy(p) {
-  const t = p.t || 0, turn = clamp(p.turn ?? -12, -30, 30), fx = turn * 1.1;
-  begin(p);
-  legs(p, -44, 46, 54, 13, .96);
-  arms(p, false, [-120, -126], [120, -126], 13, .9);
-  // carriage-return lever (behind, at the left end of the roller)
-  shape(ribbon(spline([[-136, -214], [-162, -236], [-170, -258], [-156, -270]], false, 6), 9, 8), { fill: P.light, lw: S.lw * .7 });
-  // the sheet of paper, rising from the roller
-  const SH = p.sheet || { h: 70 }, shH = SH.h ?? 70, cu = SH.curl || 0, sw = SH.w ?? 116;
-  if (shH > 2) {
-    const top = -218 - shH;
-    const pts = [[-sw / 2, -214], [-sw / 2, top + 10], ...quad([-sw / 2, top + 10], [-sw / 4, top - 6 + cu * 12], [0, top + cu * 18], 6).slice(1), ...quad([0, top + cu * 18], [sw / 4, top + 20 + cu * 22], [sw / 2, top + 4 + cu * 30], 6).slice(1), [sw / 2, -214]];
-    shape(pts, { fill: P.white, shade: () => { fillLocal([[sw * .3, -214], [sw / 2, -214], [sw / 2, top - 10], [sw * .3, top - 10]], P.pale); if (SH.text) SH.text(-sw / 2, top, sw, shH); else { const n = Math.floor((SH.lines ?? 0) * 6); for (let i = 0; i < n; i++) stroke([[-sw * .36, top + 22 + i * 11], [sw * (.36 - (i % 3) * .08), top + 22 + i * 11]], S.lw * .45, { line: P.dmid }); } } });
-  }
-  // keyboard deck
-  shape(roundPoly([[-132, -42], [132, -42], [114, -124], [-114, -124]], 10), { fill: P.dark, shade: () => fillLocal([[64, -42], [132, -42], [114, -124], [74, -124]], P.ink) });
-  let ki = 0;
-  for (const [ry, n, kw] of [[-60, 9, 22], [-82, 8, 21], [-104, 7, 20]]) for (let i = 0; i < n; i++, ki++) {
-    const press = p.keys ? p.keys(ki) : 0, x = (i - (n - 1) / 2) * (kw + 3);
-    shape(ell(x + fx * .15, ry + press * 4, kw * .42, kw * .3 * (1 - press * .3), 14), { fill: P.white, lw: S.lw * .5, boil: .5 });
-  }
-  // body
-  shape(roundPoly([[-116, -122], [116, -122], [104, -204], [-104, -204]], 16), {
-    fill: P.dmid, shade: () => { fillLocal([[62, -122], [116, -122], [104, -204], [56, -204]], P.dark); fillLocal([[-104, -204], [-70, -204], [-84, -122], [-116, -122]], P.mid); }
-  });
-  // face plate
-  shape(rr(-80 + fx, -198, 160, 72, 24), { fill: P.light, lw: S.lw * .8, shade: () => fillLocal(rect(40 + fx, -200, 50, 80), P.mid) });
-  const E = p.eyes || {};
-  face2(E, fx - 2, -170, 24, 18, 23, P.light, { lwk: .8 });
-  if (p.brows) { brow(fx - 26, -204, 24, p.brows, -1); brow(fx + 22, -204, 24, p.brows, 1); }
-  const M = p.mouth || { type: 'smile' };
-  mouth(fx, -142, M.w || 46, M.type, M);
-  // ribbon spools on the top deck
-  for (const s of [-1, 1]) shape(ell(s * 64, -208, 24, 7, 18), { fill: P.light, lw: S.lw * .7 });
-  // roller (platen) with knobs
-  shape(rr(-140, -224, 280, 22, 11), { fill: P.ink, lw: S.lw * .8, shade: () => stroke([[-128, -218], [128, -218]], S.lw * .35, { line: P.mid, boil: .3 }) });
-  for (const s of [-1, 1]) shape(ell(s * 146, -213, 13, 17, 18), { fill: P.white, lw: S.lw * .7 });
-  // bell (rings)
-  const rg = p.bell || 0, bj = rg ? Math.sin(t * 90) * 4 * rg : 0;
-  shape(arc(98 + bj, -202, 14, 12, Math.PI, TAU, 12), { fill: P.white, lw: S.lw * .7 });
-  if (rg > .2) for (const a of [-.9, -.5, -.1]) stroke([[98 + Math.cos(a - 1.5) * 24, -210 + Math.sin(a - 1.5) * 24], [98 + Math.cos(a - 1.5) * 34, -210 + Math.sin(a - 1.5) * 34]], S.lw * .7);
-  arms(p, true, [-120, -126], [120, -126], 13, .9);
-  pop();
-}
-
 // ──────────────────── the Map (the ontology) ────────────────────
 // p: x,y,k,sx,sy,lean, open (0 folded … 1 side panels open … 2 top panel open), armL/armR (when folded), eyes, mouth, t,
 //    chart(W, H, x0, y0): draws the chart content in sheet coordinates (only when open ≥ 2), holdOpen (arms hold the sheet's sides)
@@ -211,7 +117,7 @@ export function compass(cx, cy, r, a = 1) {
 }
 
 // ──────────────────── the note (the issue) ────────────────────
-// p: x,y,k,..., armL/armR, legL/legR, eyes, mouth, tag ('GO' or null), tagSwing, lines (fn drawing text on the paper), t
+// p: x,y,k,..., armL/armR, legL/legR, eyes, mouth, tag ('GO', a lane name, or null), tagSwing, lines (fn drawing text on the paper), t
 export const NOTE = { w: 74, h: 92, leg: 22 };
 export function note(p) {
   const { w, h, leg } = NOTE, t = p.t || 0;
@@ -219,15 +125,15 @@ export function note(p) {
   const x0 = -w / 2, y1 = -leg, y0 = y1 - h;
   legs(p, y1 + 2, 14, 18, 8, .52);
   arms(p, false, [x0 + 4, y1 - h * .45], [-x0 - 4, y1 - h * .45], 8, .5);
-  // GO tag on a string from the top-left corner
+  // the tag on a string from the top-left corner; it grows to the left for a word longer than GO
   if (p.tag) {
-    const sw = (p.tagSwing ?? Math.sin(t * 6)) * .35, ax = x0 + 6, ay = y0 + 6, tl = 34;
+    const sw = (p.tagSwing ?? Math.sin(t * 6)) * .35, ax = x0 + 6, ay = y0 + 6, tl = 34, ex = Math.max(0, p.tag.length - 2) * 10;
     const tx_ = ax - 22 + Math.sin(sw) * 8, ty_ = ay - tl * Math.cos(sw) * .4 + 10;
     stroke(quad([ax, ay], [ax - 12, ay - 16], [tx_ + 10, ty_ - 10]), S.lw * .4);
     push(); translate(tx_, ty_); rotate(-.5 + sw);
-    shape([[-20, -12], [12, -12], [22, 0], [12, 12], [-20, 12]], { fill: P.white, lw: S.lw * .6 });
+    shape([[-20 - ex, -12], [12, -12], [22, 0], [12, 12], [-20 - ex, 12]], { fill: P.white, lw: S.lw * .6 });
     shape(ell(13, 0, 3, 3, 8), { fill: P.ink, stroke: false });
-    T.text(p.tag, -4, 1, { font: '15px Limelight', fill: P.ink });
+    T.text(p.tag, -4 - ex / 2, 1, { font: '15px Limelight', fill: P.ink });
     pop();
   }
   shape([[x0, y0], [-x0 - 16, y0], [-x0, y0 + 16], [-x0, y1], [x0, y1]], {

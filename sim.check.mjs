@@ -1,6 +1,6 @@
 // Checks the town's simulation: the keyword lane rule and the stage flow. Run: node site/sim.check.mjs
 import assert from 'node:assert/strict';
-import { STAGES, PRESETS, keywordLane, createFactory } from './sim.js';
+import { STAGES, PRESETS, LEVELS, keywordLane, createFactory } from './sim.js';
 
 // The keyword rule matches router/policy.py keyword_lane: human for a question title, proof for money or access words, test otherwise.
 const lane = (t, b = '') => keywordLane(t, b).lane;
@@ -84,5 +84,11 @@ f = createFactory({ seed: 9, auto: true });
 for (const p of PRESETS) f.file(p.title, p.body);
 for (let i = 0; i < 6000; i++) f.tick(0.25);
 assert.ok(f.items.every(i => ['done', 'failed'].includes(i.state)), f.items.map(i => `${i.id} ${i.state} ${i.stage}`).join(', '));
+
+// A level's stopAt parks each issue after that stage, so a level ends before the machines it has not shown yet.
+f = createFactory({ seed: 4, stopAt: 'plan' });
+it = run(f, f.file('Fix the typo in the delivery note footer', '', { fate: sure }));
+assert.deepEqual([it.state, it.stage, it.path], ['parked', 'plan', ['intake', 'route', 'plan']]);
+assert.ok(LEVELS[0].won(f) && !LEVELS[1].won(f), 'one test-lane issue with a brief wins level 1 but not level 2');
 
 console.log('sim check: ok');

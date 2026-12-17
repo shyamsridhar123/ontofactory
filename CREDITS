@@ -1,19 +1,26 @@
-ontofactory: the night shift, two factories you can run in the browser (Lemo-Opuscar, style rubber-hose)
+ontofactory, a software factory you can play in the browser: five levels and a free shift (Lemo-Opuscar, style rubber-hose)
 Made in code with Claude Code (Claude Opus 5.5).
 
 Content
 - The stage names and order, the three lanes, the keyword rule and its word lists, the fix agent's three tries
-  and the hash-chained log follow the ontofactory docs and src/ontofactory/router. Card D1 of the first issue
-  is shortened from larkspur-erp specs/LFS-1/decision-cards.md.
-- The ten facts on the Cedar Ridge Mill Map come from the NVIDIA Auto Ontology snapshot in
+  and the R-MONEY check rule follow the ontofactory docs, src/ontofactory/router and the check rules. Card D1
+  of the discount issue is shortened from larkspur-erp specs/LFS-1/decision-cards.md.
+- The two Maps hold slices of real ontologies. Larkspur's comes from the Frappe adapter, and Cedar Ridge's comes
+  from the SQL adapter. The ten facts on the Cedar Ridge Map come from the NVIDIA Auto Ontology snapshot in
   tests/fixtures/cedar_ridge/repo/.ontofactory/inferred/autoontology.json, which holds 73.
-- The timings, the pass and fail odds, the agent spend and the cards on the other issues are made up.
+- Where this game is simpler than the real factory: its brief matcher matches whole phrases, and ontofactory's
+  concepts_for_text also scores labels, field names and synonyms. The game runs the check rules in block mode.
+  The real factory starts in shadow mode, where a rule only logs. The real factory can also route with
+  Microsoft Decision-1.1.
+- The timings, the pass and fail odds and the cards on the other issues are made up.
 - Larkspur Field Supply Co. and Cedar Ridge are fictitious. Their approvals are simulated. Nothing is sent to GitHub.
 
 Picture
-- The factory halls, their machines and the film damage are drawn in code (Canvas2D) for this site.
-- Ledger, Tappy, the Map, the note, the tin bots and the signpost are the original characters of the film
-  "One Map" (engine/chars.js, unchanged).
+- The town, its mill and its workshops are drawn in code (Canvas2D) for this site. The grain, the vignette and
+  the rounded gate over the picture are CSS.
+- The Map, the note, the tin bots and the signpost are original characters of the film "One Map"
+  (engine/chars.js). This site leaves out the film's other two characters and widens the note's tag to fit a
+  lane name.
 - engine/toon.js, engine/parts.js and engine/lib.js are taken from the Lemo-Opuscar rubber-hose demo.
   See the MIT notice below.
 
@@ -24,7 +31,8 @@ Film (media/rubber-hose-explainer.mp4, the same file as docs/assets/rubber-hose-
 - Voice: Kokoro TTS v1.0 (Apache-2.0), voice af_heart, run offline.
 
 Fonts (SIL Open Font License 1.1, license files in fonts/)
-- Shrikhand (Jonny Pinhorn), Limelight (Nicole Fally, Sorkin Type), IM Fell English SC (Igino Marini)
+- Shrikhand (Jonny Pinhorn), Limelight (Nicole Fally, Sorkin Type). The reading text uses Georgia or another
+  serif already on your system.
 
 Code taken from the Lemo-Opuscar rubber-hose demo is under this notice:
 

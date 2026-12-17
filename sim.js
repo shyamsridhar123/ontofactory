@@ -3,8 +3,8 @@
 import { mulberry } from './engine/lib.js';
 
 export const STAGES = ['intake', 'route', 'plan', 'decide', 'implement', 'verify', 'pr', 'ci', 'approve', 'merge', 'deploy', 'smoke'];
-export const TRAVEL = 1.4; // seconds on the belt between two stations
-const TIME = { intake: 1, route: 1.6, plan: 2.4, decide: 1, implement: 2.8, verify: 2.2, pr: 1.2, ci: 2, approve: 1, merge: 1.2, deploy: 1.6, smoke: 1.6 };
+export const TRAVEL = 1.4; // seconds an issue takes to move from one stage to the next
+export const TIME = { intake: 1, route: 1.6, plan: 2.4, decide: 1, implement: 2.8, verify: 2.2, pr: 1.2, ci: 2, approve: 1, merge: 1.2, deploy: 1.6, smoke: 1.6 };
 const FIX_TRIES = 3;
 export const WHY = { cards: 'Its decision cards need an answer.', approve: 'Its pull request needs an approval.', human: 'A person decides first.', failed: 'The stage failed.' };
 
@@ -128,9 +128,39 @@ export const CEDAR_PRESETS = [
 const GENERIC_CARD = { id: 'D1', q: 'The issue leaves a case open. What should the code do when it is unsure?', rec: 0,
   options: ['Refuse, and ask a person.', 'Allow it, and log it.', 'Apply the stricter rule.'] };
 
-export function createFactory({ seed = 1, approver = false, auto = false, app = 'larkspur' } = {}) {
+// The tutorial. Each level teaches one decision and shows only the stages it needs. An issue parks after the stopAt
+// stage, so a level ends before the stages it has not shown yet.
+const SHOW1 = ['intake', 'plan'], SHOW2 = [...SHOW1, 'route', 'office'], SHOW3 = [...SHOW2, 'decide', 'implement', 'verify'], ALL = [...STAGES, 'office'];
+const parkedWithBrief = f => f.items.some(i => i.state === 'parked' && i.stage === 'plan' && i.brief.length > 0);
+export const LEVELS = [
+  { id: 'brief', title: 'The brief', works: 'larkspur', show: SHOW1, stopAt: 'plan', goal: 'Write an issue the Map understands',
+    intro: "I'm the Map of Larkspur's business: its orders, fields and roles. Click the outlined lot and write an issue. I'll pick out what it's about, and the plan agent gets that as its brief.",
+    examples: ["Big discounts on Sales Orders need a Sales Manager's OK", 'Fix the typo in the delivery note footer', 'Add a search box to the item list'],
+    done: 'The plan agent had its brief from the Map before any code existed. Every agent in the factory starts that way.',
+    won: parkedWithBrief },
+  { id: 'lanes', title: 'Three lanes', works: 'larkspur', show: SHOW2, stopAt: 'plan', goal: 'Send an issue down each lane',
+    intro: 'Meet the router. It reads the issue, never the code, and picks one of three lanes. Send one issue down each.',
+    examples: ['Fix the typo in the delivery note footer', 'Round invoice totals to the nearest cent', 'Who can see supplier prices?'],
+    done: 'Money or access words take the proof lane. A question goes to a person first. Everything else takes the test lane.',
+    won: f => ['test', 'proof', 'human'].every(l => f.items.some(i => i.lane && i.route.lane === l)) },
+  { id: 'card', title: 'The card', works: 'larkspur', show: SHOW3, stopAt: 'verify', goal: 'Settle the case the issue left open',
+    intro: "This issue says big discounts need a manager's OK. It doesn't say what happens when an approved order changes. A person settles that before any code is written.",
+    done: 'Your answer went into the spec, the agents built to it, and verify passed with a receipt.',
+    won: f => f.items.some(i => i.state === 'parked' && i.stage === 'verify' && i.cards.length > 0) },
+  { id: 'ship', title: 'Ship it', works: 'larkspur', show: ALL, stopAt: null, goal: 'Approve the pull request and ship it',
+    intro: 'Your discount change passed verify. Next it becomes a pull request, CI runs, and a person approves it. Then it merges, deploys and meets the smoke test.',
+    done: 'White smoke. The smoke test passed, and the change shipped.',
+    won: f => f.items.some(i => i.state === 'done') },
+  { id: 'auto', title: 'Auto Ontology', works: 'cedar', show: ALL, stopAt: 'plan', goal: 'Get the credit limit issue a brief',
+    intro: 'Next door, Cedar Ridge Mill runs an old order database. Its Map knows only column names like CREDIT_LMT, so business words find nothing. NVIDIA Auto Ontology proposed some. Open the Map and certify the right ones.',
+    examples: CEDAR_PRESETS.slice(0, 3).map(p => p.title),
+    done: 'Auto Ontology proposed the words, you certified them, and the plan agent got a brief from a database that had none.',
+    won: parkedWithBrief },
+];
+
+export function createFactory({ seed = 1, approver = false, auto = false, app = 'larkspur', stopAt = null } = {}) {
   const rnd = mulberry(seed);
-  const f = { items: [], log: [], stopped: false, approver, auto, spend: 0, t: 0,
+  const f = { items: [], log: [], stopped: false, approver, auto, stopAt, spend: 0, t: 0,
     facts: FACTS.map(x => ({ ...x })), cedar: CEDAR.map(c => ({ ...c, names: [...c.names] })) };
   f.app = app; f.onto = app === 'cedar' ? f.cedar : ONTO; f.presets = app === 'cedar' ? CEDAR_PRESETS : PRESETS;
   const note = (it, kind, text) => f.log.push({ t: f.t, item: it.id, kind, text: `${it.id} ${text}` });
@@ -139,7 +169,10 @@ export function createFactory({ seed = 1, approver = false, auto = false, app = 
   const agent = (it, what) => { it.brief = brief(`${it.title} ${it.body}`, f.onto); const usd = Math.round((2 + rnd() * 6) * 100) / 100; f.spend += usd; it.spend += usd; note(it, 'agent', `${what}: agent call, ${usd.toFixed(2)} USD. Brief: ${it.brief.map(label).join(', ') || 'nothing on the map matches'}`); };
   const work = it => { it.state = 'work'; it.why = null; it.timer = TIME[it.stage]; };
   const hold = (it, why) => { it.state = 'wait'; it.why = why; it.wait = 0; note(it, 'wait', `waits at ${it.stage}. ${WHY[why]}`); };
-  const go = (it, next) => { it.state = 'travel'; it.from = it.stage; it.next = next; it.timer = TRAVEL; };
+  const go = (it, next) => {
+    if (it.stage === f.stopAt) { it.state = 'parked'; it.why = null; return note(it, 'park', `parks at ${it.stage}, the end of this level`); }
+    it.state = 'travel'; it.why = null; it.from = it.stage; it.next = next; it.timer = TRAVEL;
+  };
 
   f.file = (title, body = '', { fate } = {}) => {
     const r = rnd(), n = f.items.length + 1;

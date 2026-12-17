@@ -3,29 +3,27 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ontofactory: the night shift</title>
-<meta name="description" content="Run the night shift of ontofactory, a software factory for enterprise apps, in two factories drawn like a 1930s rubber hose cartoon. Before any agent writes code, it gets a brief from a map of the business.">
+<title>ontofactory: a software factory you can play</title>
+<meta name="description" content="Play ontofactory, a software factory for enterprise apps, in five short levels drawn like a 1930s rubber hose cartoon. Before any agent writes code, it gets a brief from a map of the business.">
 <meta name="theme-color" content="#0E0D0C">
 <link rel="icon" href="favicon.ico" sizes="32x32">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="ontofactory">
-<meta property="og:title" content="ontofactory: the night shift">
-<meta property="og:description" content="Run the night shift of ontofactory, a software factory for enterprise apps, in two factories drawn like a 1930s rubber hose cartoon. Before any agent writes code, it gets a brief from a map of the business.">
+<meta property="og:title" content="ontofactory: a software factory you can play">
+<meta property="og:description" content="Play ontofactory, a software factory for enterprise apps, in five short levels drawn like a 1930s rubber hose cartoon. Before any agent writes code, it gets a brief from a map of the business.">
 <meta property="og:url" content="https://shyamsridhar123.github.io/ontofactory/">
 <meta property="og:image" content="https://shyamsridhar123.github.io/ontofactory/og.jpg">
 <meta property="og:image:width" content="1280">
 <meta property="og:image:height" content="640">
-<meta property="og:image:alt" content="The ontofactory wordmark beside a brick factory hall drawn as a 1930s rubber hose cartoon, with machines along a conveyor and a moon over the skyline.">
+<meta property="og:image:alt" content="The ontofactory wordmark over a town drawn as a 1930s rubber hose cartoon: the Larkspur Works mill in the middle, workshops going up on the lots around it, and the Map at the corner.">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="preload" href="fonts/Shrikhand-Regular.ttf" as="font" type="font/ttf" crossorigin>
 <link rel="preload" href="fonts/Limelight-Regular.ttf" as="font" type="font/ttf" crossorigin>
-<link rel="preload" href="fonts/IMFellEnglishSC-Regular.ttf" as="font" type="font/ttf" crossorigin>
 <style>
 @font-face { font-family: Shrikhand; src: url(fonts/Shrikhand-Regular.ttf) format('truetype'); font-display: swap; }
 @font-face { font-family: Limelight; src: url(fonts/Limelight-Regular.ttf) format('truetype'); font-display: swap; }
-@font-face { font-family: 'IM Fell English SC'; src: url(fonts/IMFellEnglishSC-Regular.ttf) format('truetype'); font-display: swap; }
 
 /* Six greys plus character white, from the rubber hose style. No hue anywhere. */
 :root {
@@ -41,16 +39,15 @@ body { -webkit-font-smoothing: antialiased; }
 [hidden] { display: none !important; }
 button { font: inherit; color: inherit; }
 a { color: inherit; }
-.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 #town { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; touch-action: none; cursor: grab; }
 #town.dragging { cursor: grabbing; }
 #town.pointing { cursor: pointer; }
 body.landing #town { pointer-events: none; }
 
-/* The worn print: rounded gate, vignette, grain and a small flicker. */
+/* The worn print: a rounded gate, a vignette, grain and a small flicker. */
 .film { position: fixed; inset: 0; pointer-events: none; z-index: 5; }
-.film::before { content: ""; position: absolute; inset: -60px; opacity: .2; mix-blend-mode: multiply;
+.film::before { content: ""; position: absolute; inset: -60px; opacity: .16; mix-blend-mode: multiply;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 .9 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
   animation: grain .5s steps(6) infinite; }
 .film::after { content: ""; position: absolute; inset: 6px; border-radius: 28px;
@@ -59,7 +56,7 @@ body.landing #town { pointer-events: none; }
 @keyframes grain { 0% { transform: translate(0, 0); } 17% { transform: translate(-22px, 14px); } 33% { transform: translate(18px, -26px); } 50% { transform: translate(-10px, 30px); } 67% { transform: translate(26px, 8px); } 83% { transform: translate(-30px, -12px); } }
 @keyframes flicker { 0%, 100% { background: rgba(252, 251, 247, 0); } 31% { background: rgba(252, 251, 247, .035); } 33% { background: rgba(14, 13, 12, .03); } 64% { background: rgba(252, 251, 247, .02); } 90% { background: rgba(14, 13, 12, .04); } }
 
-/* Iris in and out between the title and the town. */
+/* Iris out and in between the title, the levels and the free shift. */
 .iris { position: fixed; left: 50%; top: 50%; width: 170vmax; height: 170vmax; border-radius: 50%; transform: translate(-50%, -50%);
   box-shadow: 0 0 0 200vmax #000; pointer-events: none; z-index: 20; }
 .iris.out { animation: iris-out .42s steps(6, end) forwards; }
@@ -67,19 +64,9 @@ body.landing #town { pointer-events: none; }
 @keyframes iris-out { from { width: 170vmax; height: 170vmax; } to { width: 0; height: 0; } }
 @keyframes iris-in { from { width: 0; height: 0; } to { width: 170vmax; height: 170vmax; } }
 
-/* Title-card plate: near-black, a white double rule, a dot and a ring in each corner. Outer radius = inner radius + padding. */
+/* Title-card plate: near-black with a white double rule. Outer radius = inner radius + padding. */
 .plate { background: var(--plate); color: var(--white); border-radius: 16px; padding: 5px; box-shadow: 0 0 0 var(--line) var(--ink), 4px 5px 0 var(--line) var(--ink); }
-.plate > .rule { border-radius: 11px; padding: 10px 16px;
-  box-shadow: inset 0 0 0 1.5px var(--white), inset 0 0 0 4px var(--plate), inset 0 0 0 5px var(--white);
-  background:
-    radial-gradient(circle, var(--white) 1.6px, transparent 2.2px) left 9px top 9px / 8px 8px no-repeat,
-    radial-gradient(circle, var(--white) 1.6px, transparent 2.2px) right 9px top 9px / 8px 8px no-repeat,
-    radial-gradient(circle, var(--white) 1.6px, transparent 2.2px) left 9px bottom 9px / 8px 8px no-repeat,
-    radial-gradient(circle, var(--white) 1.6px, transparent 2.2px) right 9px bottom 9px / 8px 8px no-repeat,
-    radial-gradient(circle, transparent 3.4px, var(--white) 3.9px, var(--white) 4.9px, transparent 5.4px) left 15px top 15px / 12px 12px no-repeat,
-    radial-gradient(circle, transparent 3.4px, var(--white) 3.9px, var(--white) 4.9px, transparent 5.4px) right 15px top 15px / 12px 12px no-repeat,
-    radial-gradient(circle, transparent 3.4px, var(--white) 3.9px, var(--white) 4.9px, transparent 5.4px) left 15px bottom 15px / 12px 12px no-repeat,
-    radial-gradient(circle, transparent 3.4px, var(--white) 3.9px, var(--white) 4.9px, transparent 5.4px) right 15px bottom 15px / 12px 12px no-repeat; }
+.plate > .rule { border-radius: 11px; padding: 10px 16px; box-shadow: inset 0 0 0 1.5px var(--white), inset 0 0 0 4px var(--plate), inset 0 0 0 5px var(--white); }
 
 /* Inked paper: the cartoon's white with an ink outline and a hard ink shadow. */
 .paper { background: var(--white); color: var(--ink); border: var(--line) solid var(--ink); border-radius: 20px; box-shadow: 6px 6px 0 var(--ink); }
@@ -89,29 +76,24 @@ body.landing #town { pointer-events: none; }
   box-shadow: 3px 3px 0 var(--ink); transition: transform .1s, box-shadow .1s; -webkit-tap-highlight-color: transparent; }
 .btn:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--ink); }
 .btn.dark { background: var(--ink); color: var(--white); box-shadow: 3px 3px 0 var(--dmid); }
+.btn.quiet { background: var(--plate); color: var(--white); border-color: var(--light); box-shadow: none; }
 .btn svg { width: 18px; height: 18px; flex: none; }
 .btn.icon { padding: 0; width: 44px; }
-.btn.icon.has-label { width: auto; padding: 0 14px 0 12px; }
-.btn[aria-pressed="true"] { background: var(--ink); color: var(--white); }
-.btn[aria-pressed="true"] .off, .btn:not([aria-pressed="true"]) .on { display: none; }
 @media (hover: hover) {
   .btn:hover { transform: translate(-1px, -1px); box-shadow: 4px 4px 0 var(--ink); }
   .btn.dark:hover { box-shadow: 4px 4px 0 var(--dmid); }
+  .btn.quiet:hover { transform: none; box-shadow: none; border-color: var(--white); }
   .mode:hover { transform: translate(-2px, -2px); box-shadow: 8px 8px 0 var(--ink); }
 }
-:is(.btn, .mode, summary, .chip, input, textarea, select):focus-visible { outline: 3px solid var(--white); outline-offset: 2px; box-shadow: 0 0 0 7px var(--ink); }
+:is(.btn, .mode, .chip, input, select, .g-fold):focus-visible { outline: 3px solid var(--white); outline-offset: 2px; box-shadow: 0 0 0 7px var(--ink); }
 
 /* Title screen */
 #hero { position: fixed; inset: 0; z-index: 10; display: grid; align-content: center; padding: 48px 7vw; overflow-y: auto; overscroll-behavior: contain;
   background: linear-gradient(90deg, rgba(14, 13, 12, .9) 0%, rgba(14, 13, 12, .74) 34%, rgba(14, 13, 12, .2) 72%, rgba(14, 13, 12, .05) 100%); }
-.hero-col { max-width: 33rem; display: grid; gap: 18px; }
-.kicker { font: var(--lime); font-size: 14px; letter-spacing: .22em; text-transform: uppercase; color: var(--light); margin: 0; }
+.hero-col { max-width: 31rem; display: grid; gap: 20px; }
 .wordmark { margin: 0; font: 400 clamp(58px, 8.5vw, 118px)/.95 Shrikhand, Georgia, serif; color: var(--white); letter-spacing: .005em;
   -webkit-text-stroke: .16em var(--ink); paint-order: stroke fill; text-shadow: .07em .08em 0 var(--ink); padding-bottom: .08em; }
-.lead { margin: 0; font-size: 22px; line-height: 1.38; color: var(--paper); text-wrap: pretty; }
-.lead b { color: var(--white); font-weight: 400; }
-.label { margin: 6px 0 -6px; font: var(--lime); font-size: 13px; letter-spacing: .2em; text-transform: uppercase; color: var(--mid); display: flex; align-items: center; gap: 10px; }
-.label::after { content: ""; height: 2px; flex: 1; background: var(--dmid); border-radius: 2px; }
+.lead { margin: 0; font-size: 23px; line-height: 1.36; color: var(--paper); text-wrap: pretty; }
 .modes { display: grid; gap: 14px; }
 .mode { display: grid; grid-template-columns: 48px 1fr 20px; align-items: center; gap: 14px; text-align: left; padding: 14px 16px; cursor: pointer;
   transition: transform .12s, box-shadow .12s; -webkit-tap-highlight-color: transparent; }
@@ -124,94 +106,68 @@ body.landing #town { pointer-events: none; }
 .mode span { display: block; font-size: 18px; line-height: 1.25; color: var(--dark); margin-top: 3px; }
 .mode .arrow { width: 20px; height: 20px; color: var(--dark); }
 .row { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
-details.how { color: var(--light); font-size: 17px; }
-details.how summary { cursor: pointer; font: var(--lime); font-size: 13px; letter-spacing: .16em; text-transform: uppercase; color: var(--light); width: fit-content; border-radius: 6px; padding: 4px 2px; }
-details.how p { margin: 10px 0 0; line-height: 1.35; }
 .fine { margin: 0; font-size: 16px; color: var(--mid); }
 .rise { animation: pop .42s steps(5, end) both; animation-delay: calc(var(--i, 0) * 100ms + 380ms); }
 @keyframes pop { from { opacity: 0; transform: translateY(16px) scale(.96); } 60% { opacity: 1; transform: translateY(-3px) scale(1.02); } to { opacity: 1; transform: none; } }
 
-/* Town HUD */
+/* The HUD: the guide card and three tools. Folded, the guide leaves a pill by the tools that names the step. Everything else lives in the town. */
 #hud { position: fixed; inset: 0; z-index: 8; pointer-events: none; }
 #hud > * { pointer-events: auto; }
-.top { position: absolute; top: 18px; left: 18px; right: 18px; display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; pointer-events: none; }
-.top > * { pointer-events: auto; }
-.plate.slim > .rule { background: none; }
-.counts > .rule { display: flex; align-items: center; gap: 4px; padding: 6px 12px; flex-wrap: wrap; }
-.count { display: inline-flex; align-items: center; gap: 7px; padding: 6px 10px; border-radius: 8px; font: var(--lime); font-size: 16px; letter-spacing: .04em; color: var(--white); background: none; border: 0; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.count svg { width: 18px; height: 18px; color: var(--light); }
-button.count { cursor: pointer; -webkit-tap-highlight-color: transparent; }
-button.count:active { transform: translate(1px, 1px); }
-@media (hover: hover) { button.count:hover { background: var(--dark); } }
-.count.hot { background: var(--white); color: var(--ink); }
-.count.hot svg { color: var(--ink); }
-.count small { font: var(--text); font-size: 15px; color: var(--light); }
-.count.hot small { color: var(--dark); }
-.tools { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; margin-left: auto; }
-.btn.stop[aria-pressed="true"] { background: var(--white); color: var(--ink); box-shadow: 0 0 0 4px var(--ink), 0 0 0 7px var(--white); }
-.bottom { position: absolute; left: 18px; right: 18px; bottom: 18px; display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; pointer-events: none; }
-.bottom > * { pointer-events: auto; }
-#clock > .rule { padding: 8px 18px; font: var(--lime); font-size: 15px; letter-spacing: .14em; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.guide { position: absolute; top: 18px; left: 18px; width: min(27rem, calc(100vw - 210px)); }
+.guide > .rule { display: grid; grid-template-columns: 52px 1fr; align-items: center; gap: 8px 14px; padding: 14px 18px 16px; }
+.g-fold { display: grid; padding: 0; border: 0; border-radius: 50%; background: none; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.g-face { width: 52px; height: 52px; }
+.g-level { margin: 0; font: var(--lime); font-size: 13px; letter-spacing: .16em; text-transform: uppercase; color: var(--light); }
+.g-say { grid-column: 1 / -1; margin: 0; font-size: 19px; line-height: 1.38; color: var(--white); text-wrap: pretty; }
+.g-acts { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 10px; margin-top: 4px; }
+.g-acts:empty { display: none; }
+/* Folded, the guide is the Map's face. A click opens it again. */
+.guide.folded { width: auto; }
+.guide.folded > .rule { padding: 8px; }
+.guide.folded :is(.g-level, .g-say, .g-acts) { display: none; }
+.tools { position: absolute; top: 18px; right: 18px; display: flex; align-items: center; gap: 8px; }
+.pill { margin: 0 6px 0 0; min-height: 44px; display: flex; align-items: center; padding: 0 16px; border-radius: 999px; background: var(--ink); color: var(--white);
+  font: var(--lime); font-size: 14px; letter-spacing: .12em; text-transform: uppercase; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;
+  box-shadow: inset 0 0 0 1.5px var(--light); }
+.pill:empty, .guide:not(.folded) ~ .tools .pill { display: none; }
 
-/* Title-card caption: pops on and off, no fade. */
-#caption { position: fixed; left: 50%; bottom: 92px; transform: translateX(-50%); z-index: 9; max-width: min(46rem, calc(100vw - 36px)); pointer-events: none; }
-#caption > .rule { padding: 14px 36px; text-align: center; font-size: 22px; line-height: 1.3; text-wrap: balance; }
+/* The issue composer: a sheet at the bottom, so the Map and the router stay in view and react as you type. */
+#compose { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 9; width: min(40rem, calc(100vw - 28px)); margin: 0; padding: 14px 18px 18px; display: grid; gap: 12px; }
+.c-top { display: flex; align-items: center; gap: 10px; }
+.c-top label { font: var(--lime); font-size: 14px; letter-spacing: .16em; text-transform: uppercase; margin-right: auto; }
+.c-top select { width: auto; font-size: 16px; padding: 6px 10px; }
+input, select { font: var(--text); font-size: 20px; color: var(--ink); background: var(--paper); border: 2px solid var(--ink); border-radius: 10px; padding: 10px 12px; width: 100%; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.chip { font: var(--text); font-size: 16px; padding: 6px 12px; border-radius: 999px; border: 2px solid var(--ink); background: var(--pale); color: var(--ink); cursor: pointer; text-align: left; -webkit-tap-highlight-color: transparent; }
+.chip:active { transform: translate(1px, 1px); }
+@media (hover: hover) { .chip:hover { background: var(--white); } }
+.readout { margin: 0; padding: 10px 14px; border-radius: 12px; background: var(--ink); color: var(--white); font-size: 17px; line-height: 1.35; display: grid; gap: 4px; }
+.readout b { font: var(--lime); font-size: 13px; letter-spacing: .14em; margin-right: 8px; }
+.readout .none { color: var(--light); }
+.c-acts { display: flex; justify-content: flex-end; }
 
-/* Side panels */
-.panel { position: fixed; z-index: 9; width: min(23rem, calc(100vw - 36px)); max-height: calc(100vh - 200px); overflow-y: auto; overscroll-behavior: contain; padding: 18px; }
-#info { right: 18px; top: 96px; }
-#legend { left: 18px; bottom: 84px; }
-#log { right: 18px; bottom: 84px; width: min(30rem, calc(100vw - 36px)); }
+/* Panels */
+.panel { position: fixed; z-index: 9; right: 18px; top: 80px; width: min(24rem, calc(100vw - 36px)); max-height: calc(100vh - 110px); overflow-y: auto; overscroll-behavior: contain; padding: 18px; }
+.panel:focus { outline: none; }
 .panel h2, dialog h2 { margin: 0; font: 400 28px/1.05 Shrikhand, Georgia, serif; }
 .panel p, dialog p { margin: 10px 0 0; font-size: 18px; line-height: 1.32; color: var(--dark); }
-.panel .x, dialog .x { float: right; margin: -4px -4px 0 10px; }
+.panel h3 { font: var(--lime); font-size: 14px; letter-spacing: .14em; text-transform: uppercase; margin: 18px 0 6px; }
+.panel .x { float: right; margin: -4px -4px 0 10px; }
+@media (min-width: 721px) {
+  /* Below about 1000px an open panel would cover the guide's right edge, so the two share the width. */
+  .panel { width: min(24rem, calc(50vw - 27px)); }
+  body:has(.panel:not([hidden])) .guide { width: min(27rem, calc(50vw - 27px)); }
+}
 .tag { display: inline-block; font: var(--lime); font-size: 12px; letter-spacing: .14em; text-transform: uppercase; padding: 4px 8px 3px; border-radius: 6px; background: var(--ink); color: var(--white); margin-bottom: 8px; }
 .list { list-style: none; padding: 0; margin: 12px 0 0; display: grid; gap: 8px; }
 .list .btn { width: 100%; justify-content: flex-start; text-transform: none; font: var(--text); font-size: 17px; letter-spacing: 0; text-align: left; }
 .list .btn em { font-style: normal; margin-left: auto; font: var(--lime); font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--dmid); }
-.stations { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 10px; }
-.stations .btn { min-height: 40px; padding: 6px 10px; font-size: 12px; justify-content: flex-start; box-shadow: 2px 2px 0 var(--ink); }
-.keys { margin-top: 12px; font-size: 16px; color: var(--dark); }
-kbd { font: var(--lime); font-size: 12px; padding: 2px 6px; border: 2px solid var(--ink); border-radius: 6px; background: var(--paper); }
-#log .lines { margin: 12px 0 0; padding: 0; list-style: none; display: grid; gap: 4px; font-size: 16px; line-height: 1.25; color: var(--ink); }
-#log .lines li { display: grid; grid-template-columns: 5.4em 1fr; gap: 10px; }
-#log .lines code { font: 12px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; color: var(--dmid); }
-#log .path { font: 12px ui-monospace, SFMono-Regular, Consolas, monospace; color: var(--dmid); }
-
-/* Dialogs */
-dialog { padding: 22px; width: min(32rem, calc(100vw - 28px)); max-height: calc(100vh - 40px); overflow-y: auto; overscroll-behavior: contain; }
-dialog[open] { animation: pop .3s steps(4, end); }
-dialog::backdrop { background: rgba(14, 13, 12, .6); }
-dialog .head { margin: -22px -22px 16px; border-radius: 17px 17px 0 0; padding: 4px; box-shadow: none; }
-dialog .head > .rule { border-radius: 13px 13px 2px 2px; font: var(--lime); font-size: 16px; letter-spacing: .16em; text-transform: uppercase; padding: 16px 36px; }
-dialog { position: relative; }
-dialog .shut { position: absolute; top: 9px; right: 12px; width: 40px; min-height: 40px; background: var(--plate); color: var(--white); border-color: var(--white); box-shadow: none; }
-#item .head > .rule { padding-right: 64px; }
-dialog.film-box { width: min(52rem, calc(100vw - 28px)); }
-dialog video { display: block; width: 100%; aspect-ratio: 16 / 9; background: var(--ink); border: var(--line) solid var(--ink); border-radius: 12px; }
-dialog .q { font-size: 23px; line-height: 1.28; color: var(--ink); margin: 0; text-wrap: pretty; }
-.opts { display: grid; gap: 10px; margin-top: 16px; }
-.opts .btn { justify-content: flex-start; text-align: left; text-transform: none; font: var(--text); font-size: 18px; letter-spacing: 0; line-height: 1.25; padding: 12px 14px; }
-.opts .btn i { font: var(--lime); font-style: normal; flex: none; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; background: var(--ink); color: var(--white); font-size: 14px; }
-.opts .rec { font: var(--lime); font-size: 11px; letter-spacing: .12em; color: var(--dmid); margin-left: 6px; }
-.acts { display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap; margin-top: 20px; }
-.receipt { list-style: none; margin: 12px 0 0; padding: 12px 14px; border: 2px dashed var(--dmid); border-radius: 12px; display: grid; gap: 6px; font-size: 18px; }
-.receipt li { display: flex; justify-content: space-between; gap: 12px; }
-.receipt b { font: var(--lime); font-size: 13px; letter-spacing: .14em; text-transform: uppercase; }
-.note-sim { font-size: 15px !important; color: var(--dmid) !important; }
-.stamp { display: inline-block; margin-top: 14px; padding: 6px 14px; border: 3px solid var(--ink); border-radius: 8px; font: var(--lime); font-size: 22px; letter-spacing: .16em; transform: rotate(-6deg); animation: pop .28s steps(4, end); }
-label.f { display: grid; gap: 6px; margin-top: 14px; font: var(--lime); font-size: 12px; letter-spacing: .16em; text-transform: uppercase; color: var(--dark); }
-input, textarea, select { font: var(--text); font-size: 19px; color: var(--ink); background: var(--paper); border: 2px solid var(--ink); border-radius: 10px; padding: 10px 12px; width: 100%; }
-textarea { min-height: 76px; resize: vertical; }
-.chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
-.chip { font: var(--text); font-size: 16px; padding: 6px 12px; border-radius: 999px; border: 2px solid var(--ink); background: var(--pale); color: var(--ink); cursor: pointer; -webkit-tap-highlight-color: transparent; }
-.chip:active { transform: translate(1px, 1px); }
-@media (hover: hover) { .chip:hover { background: var(--white); } }
-.route { margin-top: 14px; padding: 12px 14px; border-radius: 12px; background: var(--ink); color: var(--white); font-size: 18px; line-height: 1.3; }
-.route b { font: var(--lime); letter-spacing: .14em; }
-
-.panel:focus { outline: none; }
-.panel h3 { font: var(--lime); font-size: 14px; letter-spacing: .14em; text-transform: uppercase; margin: 18px 0 6px; }
+.list .btn .n { flex: none; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; background: var(--ink); color: var(--white); font: var(--lime); font-size: 14px; }
+.list .btn[aria-current="true"] { background: var(--pale); }
+.list .lv { display: grid; gap: 2px; }
+.list .lv small { font-size: 15px; line-height: 1.25; color: var(--dmid); }
+.knows { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.knows span { font-size: 15px; padding: 3px 10px; border: 2px solid var(--ink); border-radius: 999px; background: var(--paper); }
 .brief { margin-top: 10px; font-size: 17px; line-height: 1.35; }
 .brief b { font: var(--lime); font-size: 12px; letter-spacing: .14em; text-transform: uppercase; }
 .facts { list-style: none; padding: 0; margin: 10px 0 0; display: grid; gap: 8px; }
@@ -222,19 +178,45 @@ textarea { min-height: 76px; resize: vertical; }
 .facts .mini .btn { min-height: 36px; padding: 0 12px; font-size: 12px; }
 .facts code, .brief code { font-family: ui-monospace, monospace; font-size: 14px; }
 
+/* Dialogs */
+dialog { position: relative; padding: 22px; width: min(32rem, calc(100vw - 28px)); max-height: calc(100vh - 40px); overflow-y: auto; overscroll-behavior: contain; }
+dialog[open] { animation: pop .3s steps(4, end); }
+dialog::backdrop { background: rgba(14, 13, 12, .6); }
+dialog .head { margin: -22px -22px 16px; border-radius: 17px 17px 0 0; padding: 4px; box-shadow: none; }
+dialog .head > .rule { border-radius: 13px 13px 2px 2px; font: var(--lime); font-size: 16px; letter-spacing: .16em; text-transform: uppercase; padding: 16px 64px 16px 24px; }
+dialog .shut { position: absolute; top: 9px; right: 12px; width: 40px; min-height: 40px; background: var(--plate); color: var(--white); border-color: var(--white); box-shadow: none; }
+dialog.film-box { width: min(52rem, calc(100vw - 28px)); }
+dialog video { display: block; width: 100%; aspect-ratio: 16 / 9; background: var(--ink); border: var(--line) solid var(--ink); border-radius: 12px; }
+dialog .q { font-size: 23px; line-height: 1.28; color: var(--ink); margin: 0; text-wrap: pretty; }
+.opts { display: grid; gap: 10px; margin-top: 16px; }
+.opts .btn { justify-content: flex-start; text-align: left; text-transform: none; font: var(--text); font-size: 18px; letter-spacing: 0; line-height: 1.25; padding: 12px 14px; }
+.opts .btn i { font: var(--lime); font-style: normal; flex: none; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; background: var(--ink); color: var(--white); font-size: 14px; }
+.opts .rec { font: var(--lime); font-size: 11px; letter-spacing: .12em; color: var(--dmid); margin-left: 6px; }
+.acts { display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap; margin-top: 20px; }
+.checks { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 8px; font-size: 18px; line-height: 1.3; }
+.checks li { display: grid; grid-template-columns: 24px 1fr; gap: 10px; }
+.checks li::before { content: ""; width: 22px; height: 22px; margin-top: 1px; border-radius: 6px; background: var(--ink) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23FCFBF7' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 12.5 4 4 8-9'/%3E%3C/svg%3E") center / 16px no-repeat; }
+.receipt { list-style: none; margin: 12px 0 0; padding: 12px 14px; border: 2px dashed var(--dmid); border-radius: 12px; display: grid; gap: 6px; font-size: 18px; }
+.receipt li { display: flex; justify-content: space-between; gap: 12px; }
+.receipt b { font: var(--lime); font-size: 13px; letter-spacing: .14em; text-transform: uppercase; }
+.note-sim { font-size: 15px !important; color: var(--dmid) !important; }
+.stamp { display: inline-block; margin-top: 14px; padding: 6px 14px; border: 3px solid var(--ink); border-radius: 8px; font: var(--lime); font-size: 22px; letter-spacing: .16em; transform: rotate(-6deg); animation: pop .28s steps(4, end); }
+
 @media (max-width: 720px) {
   #hero { background: rgba(14, 13, 12, .78); padding: 32px 20px; align-content: start; }
   .wordmark { font-size: 13vw; }
-  .lead { font-size: 19px; }
+  .lead { font-size: 20px; }
   .row { grid-template-columns: 1fr; }
-  .tools .has-label span { display: none; }
-  .tools .btn.icon.has-label { width: 44px; padding: 0; }
-  #caption { bottom: 84px; }
-  .bottom { left: 10px; right: 10px; gap: 8px; }
-  .bottom .wide { display: none; }
-  #clock > .rule { padding: 8px 10px; letter-spacing: .06em; }
-  #caption > .rule { font-size: 18px; padding: 10px 30px; }
-  .panel { max-height: 55vh; }
+  .tools { top: 10px; right: 10px; left: 10px; justify-content: flex-end; }
+  .pill { font-size: 12px; letter-spacing: .06em; padding: 0 12px; margin-right: 2px; }
+  .guide { top: 64px; left: 10px; right: 10px; width: auto; }
+  .guide.folded { right: auto; }
+  .guide > .rule { grid-template-columns: 40px 1fr; padding: 12px 14px 14px; }
+  .g-face { width: 40px; height: 40px; }
+  .g-say { font-size: 17px; }
+  body.composing .guide { display: none; }
+  #compose { bottom: 10px; padding: 12px 14px 14px; gap: 10px; }
+  .panel { top: 64px; right: 10px; left: 10px; width: auto; max-height: calc(100vh - 80px); }
 }
 @media (prefers-reduced-motion: reduce) {
   .film::before, .film::after, .rise, dialog[open], .stamp { animation: none !important; }
@@ -243,125 +225,74 @@ textarea { min-height: 76px; resize: vertical; }
 </style>
 </head>
 <body class="landing">
-<canvas id="town" role="img" aria-label="An industrial complex at night with two brick mills, Larkspur Works and Cedar Ridge Mill. In each, twelve machines stand along a conveyor belt, with tin bots, a signpost router and the Map in the middle. The Stations list in the legend opens each one."></canvas>
+<canvas id="town" role="img" aria-label="A town drawn as a 1930s rubber hose cartoon. Each mill stands in the middle of eight lots, and every issue builds a workshop on one of them."></canvas>
 
 <main id="hero">
   <div class="hero-col">
-    <p class="kicker rise" style="--i:0">Lights out. Keep the receipts.</p>
-    <h1 class="wordmark rise" style="--i:1">ontofactory</h1>
-    <p class="lead rise" style="--i:2"><b>Run the night shift.</b> Before any agent writes code, ontofactory reads a map of the business: the app's records, fields, roles and rules. Each agent gets a brief from that map. At Cedar Ridge Mill the map starts as bare column names, and you certify the terms NVIDIA Auto Ontology proposed.</p>
-    <p class="label rise" style="--i:3">Choose a shift</p>
+    <h1 class="wordmark rise" style="--i:0">ontofactory</h1>
+    <p class="lead rise" style="--i:1">Play a software factory. Before any agent writes code, the Map of the business hands it a brief.</p>
     <div class="modes">
-      <button class="mode paper rise" style="--i:4" id="go-guided">
+      <button class="mode paper rise" style="--i:2" id="go-levels">
         <span class="glyph"><svg class="play" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l12.5-7.5a1 1 0 0 0 0-1.72L8.5 3.64A1 1 0 0 0 7 4.5Z"/></svg></span>
-        <span><b>Guided shift</b><span>One issue at Larkspur Works, start to finish: big discounts need a manager's OK.</span></span>
+        <span><b>Start with level 1 of 5</b><span>The brief: write an issue the Map understands.</span></span>
         <svg class="arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg>
       </button>
-      <button class="mode paper second rise" style="--i:5" id="go-free">
+      <button class="mode paper second rise" style="--i:3" id="go-free">
         <span class="glyph"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v4h4M9.5 12h6M9.5 16h4"/></svg></span>
-        <span><b>Free shift</b><span>Both mills open. File issues, answer cards, and certify Cedar Ridge's terms.</span></span>
+        <span><b>Free shift</b><span>Both mills and every stage. Answer what waits for you.</span></span>
         <svg class="arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg>
       </button>
     </div>
-    <div class="row rise" style="--i:6">
+    <div class="row rise" style="--i:4">
       <button class="btn" id="b-film" type="button">Watch the film</button>
       <a class="btn" href="https://github.com/shyamsridhar123/ontofactory">Source on GitHub</a>
     </div>
-    <details class="how rise" style="--i:7">
-      <summary>How this complex works</summary>
-      <p>From ontofactory: the twelve stages and their order, the three lanes, the keyword rule that picks a lane (the router's own word lists, backend <i>rule</i>), card D1 from Larkspur's LFS-1, the fix agent's three tries, the R-MONEY check rule, and a log where each line holds the sha256 of the line before it.</p>
-      <p>The two Maps hold slices of real ontologies. Larkspur's comes from the Frappe adapter. Cedar Ridge's comes from the SQL adapter, and the terms, joins and personal-data labels on it are ten of the 73 facts NVIDIA Auto Ontology harvested from the fictitious Cedar Ridge database. The brief matcher here is simpler than ontofactory's <i>concepts_for_text</i>. This complex runs the check rules in block mode. The real factory starts in shadow mode, where a rule only logs.</p>
-      <p>Made up for the game: the timings, the pass and fail odds, the agent spend and the cards on the other example issues. The real factory can also route with Microsoft Decision-1.1. Larkspur Field Supply Co. and Cedar Ridge are fictitious.</p>
-      <p>Drawn with the ink engine of the Lemo-Opuscar rubber hose style (MIT). Fonts: Shrikhand, Limelight and IM Fell English SC (SIL OFL).</p>
-    </details>
-    <p class="fine rise" style="--i:8">A simulation in your browser. Nothing is sent to GitHub.</p>
+    <p class="fine rise" style="--i:5">A simulation in your browser. Nothing is sent to GitHub.</p>
   </div>
 </main>
 
 <div id="hud" hidden>
-  <div class="top">
-    <div class="plate slim counts"><div class="rule">
-      <button class="count" id="c-wait" title="Waiting on you (W jumps to the next one)">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v6M12 16.5v.5"/></svg>
-        <b>0</b><small>waiting on you</small></button>
-      <span class="count" id="c-line" title="On the line">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v4h4"/></svg>
-        <b>0</b><small>on the line</small></span>
-      <span class="count" id="c-ship" title="Shipped">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="3.5" width="17" height="17" rx="4"/><path d="m8 12.5 3 3 5-6.5"/></svg>
-        <b>0</b><small>shipped</small></span>
-      <span class="count" id="c-back" title="Rolled back">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5v5h5"/><path d="M5.5 15a7.5 7.5 0 1 0 1-7.5L4 10"/></svg>
-        <b>0</b><small>rolled back</small></span>
-      <span class="count" id="c-usd" title="Agent spend, simulated">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M15 8.5c-.6-1-1.7-1.5-3-1.5-1.7 0-3 .9-3 2.3 0 3.2 6 1.7 6 4.9 0 1.4-1.3 2.3-3 2.3-1.4 0-2.5-.5-3.1-1.6M12 5.5V7m0 10v1.5"/></svg>
-        <b>0.00</b><small>USD</small></span>
-    </div></div>
-    <div class="tools">
-      <button class="btn dark icon has-label" id="b-file" title="File an issue (I)">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h9l4 4v14H6z"/><path d="M12.5 10.5v6M9.5 13.5h6"/></svg><span>File an issue</span></button>
-      <button class="btn icon has-label" id="b-approver" aria-pressed="false" title="Sandbox approver (A): a simulated approver signs the approve stage">
-        <svg class="off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3.5h6v5l3 3H6l3-3z"/><path d="M5 15h14v3H5zM7 21h10"/></svg>
-        <svg class="on" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3.5h6v5l3 3H6l3-3z"/><path d="M5 15h14v3H5zM7 21h10" fill="none"/></svg><span>Approver</span></button>
-      <button class="btn icon has-label stop" id="b-stop" aria-pressed="false" title="STOP (S): halts the line">
-        <svg class="off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linejoin="round" aria-hidden="true"><path d="M8.3 3h7.4L21 8.3v7.4L15.7 21H8.3L3 15.7V8.3z"/></svg>
-        <svg class="on" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2.25" stroke-linejoin="round" aria-hidden="true"><path d="M8.3 3h7.4L21 8.3v7.4L15.7 21H8.3L3 15.7V8.3z"/></svg><span>Stop</span></button>
-      <button class="btn icon" id="b-out" title="Zoom out (-)" aria-label="Zoom out"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14"/></svg></button>
-      <button class="btn icon" id="b-in" title="Zoom in (+)" aria-label="Zoom in"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg></button>
-      <button class="btn icon" id="b-fit" title="Show the whole complex (0)" aria-label="Show the whole complex"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg></button>
-      <button class="btn icon" id="b-full" title="Fullscreen (F)" aria-label="Fullscreen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4H4v5M20 9V4h-5M15 20h5v-5M4 15v5h5M4 4l6 6M20 4l-6 6M20 20l-6-6M4 20l6-6"/></svg></button>
-      <button class="btn icon" id="b-home" title="Back to the title" aria-label="Back to the title"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/></svg></button>
+  <section class="guide plate" id="guide" aria-label="Guide">
+    <div class="rule">
+      <button class="g-fold" id="g-fold" type="button" aria-expanded="true" aria-controls="g-say" aria-label="Guide"><canvas class="g-face" id="g-face" width="104" height="104" aria-hidden="true"></canvas></button>
+      <p class="g-level" id="g-level"></p>
+      <p class="g-say" id="g-say" aria-live="polite"></p>
+      <div class="g-acts" id="g-acts"></div>
     </div>
-  </div>
-  <div class="bottom">
-    <button class="btn" id="b-legend" aria-expanded="false" aria-controls="legend">Legend</button>
-    <div class="plate slim" id="clock"><div class="rule">Night 1 &middot; 22:00</div></div>
-    <button class="btn" id="b-log" aria-label="Factory log" aria-expanded="false" aria-controls="log"><span class="wide">Factory </span>log</button>
+  </section>
+  <div class="tools">
+    <p class="pill" id="g-step" aria-live="polite"></p>
+    <button class="btn icon" id="b-levels" aria-label="Levels" aria-expanded="false" aria-controls="levels"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/></svg></button>
+    <button class="btn icon" id="b-fit" aria-label="Fit the view"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg></button>
+    <button class="btn icon" id="b-home" aria-label="Back to the title"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11.5 12 4.5l8 7V20H4z"/><path d="M10 20v-5h4v5"/></svg></button>
   </div>
 </div>
 
-<div class="plate" id="caption" hidden><div class="rule" id="caption-text"></div></div>
-<div class="sr" id="sr-cap" aria-live="polite"></div>
+<form class="paper" id="compose" hidden autocomplete="off">
+  <div class="c-top">
+    <label for="c-title">Write an issue</label>
+    <select id="c-works" aria-label="Factory" hidden></select>
+    <button class="btn icon" type="button" id="c-close" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+  </div>
+  <input id="c-title" required maxlength="120" placeholder="Big discounts on Sales Orders need a Sales Manager's OK">
+  <div class="chips" id="c-chips"></div>
+  <p class="readout" id="c-read" aria-live="polite"></p>
+  <div class="c-acts"><button class="btn dark" id="c-go">File it</button></div>
+</form>
+
+<aside class="panel paper" id="levels" hidden aria-labelledby="levels-title">
+  <button class="btn icon x" data-close="levels" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+  <h2 id="levels-title">Levels</h2>
+  <ol class="list" id="lv-list"></ol>
+</aside>
 
 <aside class="panel paper" id="info" hidden aria-labelledby="info-title">
   <button class="btn icon x" data-close="info" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
   <span class="tag" id="info-tag"></span>
   <h2 id="info-title"></h2>
   <p id="info-text"></p>
-  <ul class="list" id="info-items"></ul>
   <div id="info-extra"></div>
 </aside>
-
-<aside class="panel paper" id="legend" hidden aria-label="Legend">
-  <button class="btn icon x" data-close="legend" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
-  <h2>Legend</h2>
-  <p><b>Proof lane:</b> the belt past the lever frame at decide. <b>Test lane:</b> the hose over it, because the test lane skips decide. <b>Human lane:</b> the spur to the foreman's office, where a person decides first.</p>
-  <p><b>The Map</b> is the ontology. A dotted line from it to a machine is a brief, and its tag names what the brief found. A note with a <b>!</b> waits for you. A lit lamp means a machine is working. White smoke from the furnace means the smoke test passed. Black smoke means the last good release went back.</p>
-  <div class="stations" id="stations"></div>
-  <p class="keys">Drag to pan and scroll to zoom. <kbd>I</kbd> files an issue, <kbd>W</kbd> jumps to what waits for you, <kbd>S</kbd> pulls STOP, <kbd>A</kbd> turns on the sandbox approver, <kbd>F</kbd> goes fullscreen, <kbd>0</kbd> shows the whole complex, <kbd>Esc</kbd> closes a panel.</p>
-</aside>
-
-<aside class="panel paper" id="log" hidden aria-labelledby="log-title">
-  <button class="btn icon x" data-close="log" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
-  <h2 id="log-title">Factory log</h2>
-  <p class="path">factory-runs/attempts.jsonl</p>
-  <p class="note-sim">Each factory keeps its own attempts.jsonl. Each line holds the sha256 of the line before it, and the short code is the first eight characters.</p>
-  <ol class="lines" id="log-lines" reversed></ol>
-</aside>
-
-<dialog class="paper" id="file" aria-labelledby="file-title">
-  <form method="dialog" id="file-form">
-    <div class="plate head"><div class="rule" id="file-title">File an issue</div></div>
-    <p class="q">It gets the <b>factory:go</b> label, so intake takes it. Pick one or write your own.</p>
-    <label class="f">Factory<select id="f-works"></select></label>
-    <div class="chips" id="chips"></div>
-    <label class="f">Title<input id="f-title" required pattern=".*\S.*" maxlength="120" autocomplete="off"></label>
-    <label class="f">Body<textarea id="f-body" maxlength="400"></textarea></label>
-    <div class="route" id="f-route" aria-live="polite"></div>
-    <p class="note-sim">The lane comes from the factory's keyword rule, and the brief from the chosen factory's Map. The real router can also ask Microsoft Decision-1.1, which reads the same title, body and labels, and never the code.</p>
-    <div class="acts"><button class="btn" type="button" id="f-cancel">Cancel</button><button class="btn dark" value="file" id="f-go">File it</button></div>
-  </form>
-</dialog>
 
 <dialog class="paper film-box" id="film" aria-labelledby="film-title">
   <div class="plate head"><div class="rule" id="film-title">One Map</div></div>
