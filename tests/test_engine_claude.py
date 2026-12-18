@@ -28,12 +28,13 @@ OK = (FIXTURES / "claude_stream_ok.jsonl").read_bytes()  # R1, a real call on th
 R1_TOKENS = {"input": 4, "cache_read": 9071, "cache_write": 876, "output": 88}
 SETTINGS = '{"permissions":{"blockReadsOutsideWorkingDirectories":true}}'
 DENY = "Bash(git:*),Bash(gh:*),Bash(docker:*),Bash(curl:*),Bash(wget:*)"
-# probe_foundry.py --dry-run --tools code, argv[1:], pasted; --tools plan differs in the allowed rules only
+# probe_foundry.py --dry-run --tools code, argv[1:], pasted, less its Bash(python -m ruff:*) rule, which no final check
+# ran; --tools plan differs in the allowed rules only
 PROBE_CODE = ["-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "manual", "--permission-prompts",
               "none", "--max-turns", "60", "--restricted", "--safe-mode", "--strict-mcp-config", "--no-session-persistence",
               "--settings", SETTINGS, "--tools", "Read,Grep,Glob,Edit,Write,Bash", "--allowedTools",
-              "Read,Grep,Glob,Edit,Write,Bash(python -m pytest:*),Bash(pytest:*),Bash(python -m py_compile:*),"
-              "Bash(python -m ruff:*)", "--disallowedTools", DENY, "--max-budget-usd", "10", "--model", MODEL]
+              "Read,Grep,Glob,Edit,Write,Bash(python -m pytest:*),Bash(pytest:*),Bash(python -m py_compile:*)",
+              "--disallowedTools", DENY, "--max-budget-usd", "10", "--model", MODEL]
 PROBE_PLAN = [*PROBE_CODE[:19], "Read,Grep,Glob,Edit,Write,Bash(python -P -m py_compile:*)", *PROBE_CODE[20:]]
 KEEP = ["SYSTEMROOT", "WINDIR", "COMSPEC", "PATH", "PATHEXT", "TEMP", "TMP", "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
         "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "COMMONPROGRAMFILES",
@@ -156,8 +157,8 @@ def refused(proc, result):
 
 # ---------------------------------------------------------------- argv and environment
 def test_argv_matches_the_step_1_probe(ready, popen):
-    """Each runner tool list gets the argv probe_foundry.py built for every recorded call; the prompt goes to stdin
-    as UTF-8 bytes, with no shell."""
+    """Each runner tool list gets the argv probe_foundry.py built for every recorded call, less the probe's ruff rule
+    in the code list; the prompt goes to stdin as UTF-8 bytes, with no shell."""
     e = engine(ready)
     assert e.argv(CODE_TOOLS, 60) == [ready, *PROBE_CODE]
     assert e.argv(PLAN_TOOLS, 60) == [ready, *PROBE_PLAN]
@@ -593,10 +594,11 @@ TEMPLATE_FIELDS = {
     "review_intent": {"item_id", "issue_title", "issue_body", "ontology_brief", "boundary_kinds"},
     "review_overpromise": {"item_id", "issue_title", "ontology_brief", "impact", *WORDS},
     "implement": {"item_id", "issue_title", "ontology_brief", "impact", "repo_conventions", *WORDS,
-                  "framework_imports", "framework", "test_site"},
-    "implement_test": {"item_id", "issue_title", "ontology_brief", "impact", "repo_conventions", *WORDS},
+                  "framework_imports", "framework", "test_site", "test_command"},
+    "implement_test": {"item_id", "issue_title", "ontology_brief", "impact", "repo_conventions", *WORDS,
+                       "test_command"},
     "fix": {"item_id", "counterexamples", "surviving_mutants", "failing_tests", "fail_to_pass", "check_findings",
-            "repo_conventions", "impact", *WORDS, "copy_rule", "test_site"},
+            "repo_conventions", "impact", *WORDS, "copy_rule", "test_site", "test_command"},
     "plan_checks": {"item_id", "issue_title", "checks", "ontology_brief", "impact", "repo_conventions", *WORDS},
     "review_check": {"item_id", "path", "frozen", "changed"},
 }

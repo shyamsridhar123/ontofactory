@@ -588,6 +588,7 @@ The factory records, per item:
 - failed agent calls: no accounting record, such as a refusal, a start failure or a call cut off before its first record. They are counted, never added as zero usage;
 - routing probabilities and abstentions;
 - clauses proved, checked, trusted and uncovered, and the mutation score;
+- fix attempts, and the fix attempts that ended `RESULT: fixed` while the next verify run still failed (`fixed_then_failed`; [metrics](commands.md#metrics) lists the failures that count);
 - CI duration and result, the deploy result and the smoke result;
 - incidents within the run that suspect the item's pull request (change failure).
 
@@ -595,6 +596,6 @@ The no-ontology control for the brief (random concepts at the same token budget)
 
 Escaped defects are defects found in code after it merged (`metrics.escaped_defects`): incidents and follow-up issues that name a merged item's pull request, and review findings on a merged pull request once confirmed, each counted once per pull request. A finding on a pull request that never merged was caught before merge, so it is no escape. `metrics` counts what the run record holds, the suspects of its own incident and follow-up items. A caller that collects follow-up issues and confirmed review findings elsewhere passes them in.
 
-Rework (fix attempts, receipts, pushed heads and CI rounds) is counted from the factory log, never from lifecycle.json, because a restart drops records and `fix_attempts` holds only the last verify loop's count.
+Rework (fix attempts, receipts, pushed heads and CI rounds) is counted from the factory log, never from lifecycle.json, because a restart drops records and `fix_attempts` and `fixed_then_failed` hold only the last verify loop's count.
 
 `metrics` counts the fingerprints on the fix lines of the factory log under `fingerprints`, most attempts first. For each fingerprint, `attempts` is the number of fix lines that name it, and `items` is the number of items those lines belong to. More attempts than items means that at least one item hit the failure more than once. The last attempt of a verify that gave up has no fix line, so only the stage evidence counts it. A factory log that cannot be read, such as one with a broken hash chain, leaves only an `error` under `fingerprints`.

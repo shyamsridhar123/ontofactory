@@ -60,10 +60,10 @@ Check findings. B1: a changed function calls a framework function that no truste
 - Do not skip, xfail, delete or loosen any test or assertion.
 - Put each new fixture in the test module that uses it, not in a conftest.py. Verify refuses a branch that changes a conftest.py or a pytest setting, and a person must then decide.
 - Keep the pure function free of framework imports, and keep the glue thin.
-- After the fix, run the tests that failed and the fast checks from the repository conventions, and report the results. Some tests need the live sandbox, {test_site}, or a command you are not allowed to run: name each one you could not run and say why, and do not stop as blocked for that reason. The runner reruns the repository tests after you finish. `RESULT: blocked` is only for a contract or requirement problem, recorded as a decision card as described below.
+- After the fix, run the tests that failed and the fast checks from the repository conventions, and report the results. {test_command} Some tests need the live sandbox, {test_site}, or a command you are not allowed to run: name each one you could not run and say why, and do not stop as blocked for that reason. The runner reruns the repository tests after you finish. `RESULT: blocked` is only for a contract or requirement problem, recorded as a decision card as described below.
 - Do not commit, push, open pull requests or deploy.
 
-Run every shell command as its own Bash call, from the folder you start in, written only as `python -m pytest <args>`, `pytest <args>`, `python -m py_compile <files>` or `python -m ruff <args>`. Do not add cd, &&, ;, ||, a pipe, a redirection or a $ variable such as $?. Other forms and other programs may be denied without running, and the Bash result already shows the output and whether the command failed.
+Run every shell command as its own Bash call, from the folder you start in, written only as `python -m pytest <args>`, `pytest <args>` or `python -m py_compile <files>`. Do not add cd, &&, ;, ||, a pipe, a redirection or a $ variable such as $?. Other forms and other programs may be denied without running, and the Bash result already shows the output and whether the command failed.
 
 # When the contract is wrong
 

@@ -119,6 +119,7 @@ from pathlib import Path, PurePosixPath
 
 from ..adapters import words as adapter_words
 from ..config import Config, load_config
+from ..pdd.verify import PYTEST_FLAGS
 from ..router.policy import DOWNGRADE
 
 from . import attempts, intake
@@ -168,8 +169,10 @@ APPROVED_FILE = "approved.sha256"  # the spec hash decide froze; `prove --ci` ch
 # -P: a py_compile.py an agent writes into the working folder is never imported, so planners run no agent code
 PLAN_TOOLS = ["Read", "Grep", "Glob", "Edit", "Write", "Bash(python -P -m py_compile:*)"]
 REVIEW_TOOLS = ["Read", "Grep", "Glob", "Edit"]
+# no linter: no factory check runs one, so these rules name none, and the agent cell has none
 CODE_TOOLS = ["Read", "Grep", "Glob", "Edit", "Write", "Bash(python -m pytest:*)", "Bash(pytest:*)",
-              "Bash(python -m py_compile:*)", "Bash(python -m ruff:*)"]
+              "Bash(python -m py_compile:*)"]
+AGENT_FORMS = tuple(t[len("Bash("):-len(":*)")] for t in CODE_TOOLS if t.startswith("Bash("))  # commands they allow
 PROMPT_TOOLS = {"plan": PLAN_TOOLS, "plan_test": PLAN_TOOLS, "plan_checks": PLAN_TOOLS,
                 "review_intent": REVIEW_TOOLS, "review_overpromise": REVIEW_TOOLS}
 CHECK_REVIEW_TOOLS = ["Read", "Grep", "Glob"]  # the check reviewer reads both versions and changes nothing
@@ -177,8 +180,9 @@ PROTECTED = (".ontofactory/", ".claude/", ".github/", ".gitattributes", ".gitmod
 NO_CONVENTIONS = f"No {CONVENTIONS_FILE.as_posix()} in this repository: follow the existing code and tests."
 PLAN_PROMPTS = ("plan", "review_intent", "review_overpromise")
 FIX_REQUIRED = ("ontology_brief", "uncovered_requirements", "vacuous_clauses")  # fix.md has no slot for these
-SUITE = ("-m", "pytest", "-q", "-p", "no:cacheprovider", "--color=no")  # the default repository tests
+SUITE = ("-m", "pytest", *PYTEST_FLAGS)  # the default repository tests, and with a test id the default one-test run
 NEEDS_PROOF = "RESULT: needs proof lane"
+FIXED = "RESULT: fixed"  # the fix agent's reply when it says the problems are gone
 IMPACT_MAX_TOKENS = 400  # the brief's budget too (brief.py), estimated as characters / 4
 # decision lines the lane policy writes besides route lines (gates/MISSION.md, phase 2), each recomputed by replay;
 # DOWNGRADE (policy.router_downgrade): the router's lane below the keyword rule's, acted only in block mode ([rules])
@@ -962,7 +966,7 @@ class Runner:
         frozen = item.metrics.get("spec_hash")
         if not frozen:
             raise StageError("no frozen spec hash: decide has not passed")
-        attempts, seen = 0, []  # seen: the fingerprint of each failed attempt
+        attempts, fixed, seen = 0, False, []  # seen: the fingerprint of each failed attempt
         while True:
             self._check_frozen(item, frozen)
             self._check_test_integrity(item)
@@ -970,6 +974,8 @@ class Runner:
             proof = self.prover.prove(spec_dir)
             item.receipt, item.metrics["mutation_score"] = dict(proof.receipt), proof.mutation_score
             item.metrics["fix_attempts"] = attempts
+            if not attempts:  # reset with fix_attempts, so both counts describe this verify loop
+                item.metrics["fixed_then_failed"] = 0  # fix attempts that said FIXED and whose next verify run failed
             # The proof covers the target and the trusted tests; the rest of the repository's tests
             # run here too, so a regression outside them reaches the fix agent and not only CI.
             suite_ok, summary, shown, detail, fingerprint = self._repo_tests()
@@ -990,6 +996,7 @@ class Runner:
                     break
                 problems, fingerprint = _flagged(acted), next(iter(acted))  # a block rule fails verify while it fires
                 findings = "\n".join(problems)
+            item.metrics["fixed_then_failed"] += int(fixed)
             seen.append(fingerprint)
             if attempts >= self.config.pdd.max_fix_attempts:
                 raise StageError(_repeats(f"still failing after {attempts} fix attempt(s): " + "; ".join(problems),
@@ -1000,7 +1007,7 @@ class Runner:
             if not suite_ok:
                 suite = f"`{shown}`:" + chr(10) + (detail or summary)
                 values["failing_tests"] = chr(10).join(filter(None, [values["failing_tests"], suite]))
-            self._fix(item, values, problems, attempts, fingerprint)
+            fixed = self._fix(item, values, problems, attempts, fingerprint)
         item.metrics["verified_sha"] = self._git("rev-parse", "HEAD")
         counts = ", ".join(f"{v} {k}" for k, v in proof.receipt.items() if k != "requirements")
         return "passed", (f"{counts}; mutation score {proof.mutation_score}; `{shown}` passed ({summary}); "
@@ -1094,9 +1101,9 @@ class Runner:
     def _one_test(self, test: str) -> str:
         """integrity.run_outcome of one test run alone with [tests] trusted_command (this interpreter's pytest when it
         is empty), writing no bytecode into the tree."""
-        from ..pdd.verify import PYTEST_FLAGS, command_argv as test_argv
+        from ..pdd.verify import command_argv as test_argv
 
-        template = command_argv(self.config.tests.trusted_command) or [sys.executable, "-m", "pytest", *PYTEST_FLAGS]
+        template = command_argv(self.config.tests.trusted_command) or [sys.executable, *SUITE]
         try:
             proc = subprocess.run(test_argv(template, test), cwd=self.repo, capture_output=True, encoding="utf-8",
                                   errors="replace", timeout=self.timeout_s, stdin=subprocess.DEVNULL,
@@ -1134,12 +1141,14 @@ class Runner:
     def _verify_tests(self, item: Item) -> tuple[str, str]:
         """Test lane: the repository tests, with the fix loop; the receipt says no proof was attempted. R-MONEY or
         R-ACCESS acting here moves the item to the proof lane (_check_escalate) instead of calling the fix agent."""
-        attempts, seen = 0, []  # seen: the fingerprint of each failed attempt
+        attempts, fixed, seen = 0, False, []  # seen: the fingerprint of each failed attempt
         while True:
             self._check_test_integrity(item)
             self._check_frozen_checks(item)
             passed, summary, shown, detail, fingerprint = self._repo_tests()
             item.metrics["fix_attempts"] = attempts
+            if not attempts:  # reset with fix_attempts, so both counts describe this verify loop
+                item.metrics["fixed_then_failed"] = 0  # fix attempts that said FIXED and whose next verify run failed
             problems, findings = ([] if passed else [f"`{shown}` failed: {summary}"]), ""
             named, f2p = self._fail_to_pass(item) if passed else (None, "")
             if passed and not named:
@@ -1159,6 +1168,7 @@ class Runner:
                     return self._check_escalate(item, moved, said)
                 problems, fingerprint = _flagged(acted), next(iter(acted))  # a block rule fails verify while it fires
                 findings = "\n".join(problems)
+            item.metrics["fixed_then_failed"] += int(fixed)
             seen.append(fingerprint)
             if attempts >= self.config.pdd.max_fix_attempts:
                 raise StageError(_repeats((f"still failing after {attempts} fix attempt(s): " + "; ".join(problems))
@@ -1169,7 +1179,7 @@ class Runner:
                       "failing_tests": "" if passed else f"`{shown}`:" + chr(10) + (detail or summary),
                       "uncovered_requirements": "", "vacuous_clauses": "", "check_findings": findings,
                       "fail_to_pass": "" if named else f2p}
-            self._fix(item, values, problems, attempts, fingerprint)
+            fixed = self._fix(item, values, problems, attempts, fingerprint)
         item.receipt = dict.fromkeys(("proved", "checked", "trusted", "uncovered"), 0)
         item.metrics["mutation_score"] = None
         item.metrics["verified_sha"] = self._git("rev-parse", "HEAD")
@@ -1329,9 +1339,10 @@ class Runner:
         return "skipped", (f"{said}; {', '.join(rules)} acted in the test lane, so the item moved to the proof lane "
                            "and plans again there")
 
-    def _fix(self, item: Item, values: dict, problems: list[str], attempt: int, fingerprint: str) -> None:
+    def _fix(self, item: Item, values: dict, problems: list[str], attempt: int, fingerprint: str) -> bool:
         """One fix agent call for a failed verify attempt. Its fix line names the attempt's commit and the
-        fingerprint of the failure it fixes (failure_fingerprint)."""
+        fingerprint of the failure it fixes (failure_fingerprint). Returns whether the agent said FIXED, which the
+        next verify run may contradict."""
         prompt, brief = self._render("fix", values, FIX_REQUIRED)
         cards = self._cards_bytes(item)
         before, upstream = self._snapshot(), upstream_digest(self.repo)
@@ -1354,6 +1365,7 @@ class Runner:
         _require_ok(result)
         if blocked := _blocked(result.text):
             self._block(item, "fix agent", blocked, new, problems)
+        return _result_line(result.text) == FIXED
 
     def _block(self, item: Item, who: str, line: str, new: list[int], problems: list[str]) -> None:
         """An agent stopped on a contract problem. In the proof lane its new card reopens decide, so
@@ -1389,7 +1401,7 @@ class Runner:
 
         command = self.config.tests.command
         argv = command_argv(command) if command else [sys.executable, *SUITE]
-        shown = command or "python " + " ".join(SUITE)
+        shown = self._suite_shown()
         try:
             proc = subprocess.run(argv, cwd=self.repo, capture_output=True, encoding="utf-8", errors="replace",
                                   timeout=self.timeout_s, env=command_env(self.config.tests.pass_env))
@@ -1402,6 +1414,10 @@ class Runner:
         if proc.returncode == 0 and (counts is None or counts.get("passed", 0) > 0):
             return True, _tail(output), shown, "", ""
         return False, _tail(output), shown, failure_excerpt(output), failure_fingerprint(TESTS_CHECK, output)
+
+    def _suite_shown(self) -> str:
+        """[tests] command as written, or the default _repo_tests falls back to, as a person types it."""
+        return self.config.tests.command or "python " + " ".join(SUITE)
 
     # ------------------------------------------------------------ guards around agent runs
     def _snapshot(self) -> dict[str, bytes | None]:
@@ -1899,8 +1915,26 @@ class Runner:
             "impact": impact,
             "check_findings": "",  # the fix agent's, when a block-mode check rule fired
             "fail_to_pass": "",  # the fix agent's, when no test fails on the base and passes on the branch
+            "test_command": self._test_command_note(),  # the implement, implement_test and fix agents'
             "repo_conventions": rules.rstrip() + "\n\n" + self._protected_note(item),
         }
+
+    def _test_command_note(self) -> str:
+        """The command verify runs for the repository tests, and whether the code agents' Bash rules (AGENT_FORMS) let
+        them run it inside their own call. In the agent cell they run it with the cell's Python, not verify's. On the
+        host the default's `python` is the first one on PATH, and verify runs the default with sys.executable."""
+        shown = self._suite_shown()
+        said = f"Verify runs the repository tests with `{shown}`."
+        if not any(shown == form or shown.startswith(form + " ") for form in AGENT_FORMS):
+            return (f"{said} Your Bash rules do not allow that command, so you cannot run it here. Run the tests it "
+                    "covers with `python -m pytest <args>` where they can run.")
+        if self.config.engine.cell:
+            return (f"{said} You can run it in the agent cell, but the cell's Python is not the one verify uses: it "
+                    "has only pytest and its dependencies.")
+        if not self.config.tests.command:
+            return (f"{said} You can run it, but your `python` comes from PATH and may not be the Python that verify "
+                    "uses.")
+        return f"{said} You can run that command as written."
 
     def _protected_note(self, item: Item) -> str:
         """The paths the path guard refuses for code stages, stated up front so a plan does not schedule

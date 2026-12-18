@@ -27,10 +27,10 @@ Repository conventions:
 4. Never weaken anything to get a pass: no skipped tests, no xfail, no removed or loosened assertions, no special cases for particular inputs.
 5. Put each new fixture in the test module that uses it, not in a conftest.py. Verify refuses a branch that changes a conftest.py or a pytest setting, and a person must then decide.
 6. Do not add dependencies. Follow the repository's formatting and lint rules.
-7. Run the fast checks from build-plan.md and the repository conventions, and fix what they report in the code you wrote. Name each check you could not run and say why.
+7. Run the fast checks from build-plan.md and the repository conventions, and fix what they report in the code you wrote. {test_command} Name each check you could not run and say why.
 8. Do not commit, push, open pull requests or deploy. The factory does that after verification.
 
-Run every shell command as its own Bash call, from the folder you start in, written only as `python -m pytest <args>`, `pytest <args>`, `python -m py_compile <files>` or `python -m ruff <args>`. Do not add cd, &&, ;, ||, a pipe, a redirection or a $ variable such as $?. Other forms and other programs may be denied without running, and the Bash result already shows the output and whether the command failed.
+Run every shell command as its own Bash call, from the folder you start in, written only as `python -m pytest <args>`, `pytest <args>` or `python -m py_compile <files>`. Do not add cd, &&, ;, ||, a pipe, a redirection or a $ variable such as $?. Other forms and other programs may be denied without running, and the Bash result already shows the output and whether the command failed.
 
 If the change turns out to alter money, approvals, pricing or who may see or do what, stop and end your reply with the line `RESULT: needs proof lane`.
 

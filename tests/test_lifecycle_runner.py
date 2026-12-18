@@ -786,6 +786,7 @@ def test_proof_lane_verify_runs_the_repository_tests_and_fixes_their_failures(f)
 
 def test_fix_loop_stops_after_max_fix_attempts(f):
     f.prover.proofs = [BAD]
+    f.engine.replies["fix"] = "changed the target\nRESULT: fixed"  # and each next verify run still fails
     item = f.through_decide()
     assert statuses(item)[-1] == ("verify", "failed")
     evidence = item.stage("verify").evidence
@@ -794,7 +795,13 @@ def test_fix_loop_stops_after_max_fix_attempts(f):
     assert "failing test T1" in evidence
     assert len(prompts(f, "fix")) == 2 and f.prover.proved == 3
     assert item.receipt == BAD.receipt and item.metrics["fix_attempts"] == 2 and item.metrics["mutation_score"] == 0.5
+    assert item.metrics["fixed_then_failed"] == 2
     assert f.github.named("pr_create") == []
+
+    (f.repo / "specs" / "LFS-1" / "contracts.py").write_text("# edited by hand after decide\n")
+    item = f.runner().run("LFS-1")  # refused before the loop counts, so both counts still describe the last loop
+    assert "refused: specs/LFS-1 changed after decide" in item.stage("verify").evidence
+    assert (item.metrics["fix_attempts"], item.metrics["fixed_then_failed"]) == (2, 2)
 
 
 def test_a_failed_proof_names_its_first_problem_in_the_fingerprint_unless_the_repository_tests_failed(f):
@@ -1121,6 +1128,7 @@ def test_a_block_rule_that_keeps_firing_stops_the_item_and_no_failed_head_is_pus
     assert [c[1:] for c in f.github.named("status") if c[2] == "ontofactory/check"] == [
         (head, "ontofactory/check", "failed: B2", "failure") for head in heads]
     assert f.github.named("pr_create") == [] and not [r for r, _ in log_lines(f) if r["kind"] == "push"]
+    assert item.metrics["fixed_then_failed"] == 0  # each fix agent ended RESULT: done, not RESULT: fixed
 
 
 def test_every_fix_commit_is_on_github_when_verify_stops_after_a_block_rule_fired(f):
@@ -1146,6 +1154,31 @@ def test_every_fix_commit_is_on_github_when_verify_stops_after_a_block_rule_fire
         git(origin, "cat-file", "-e", f"{commit}^{{commit}}")
     assert git(origin, "rev-parse", f"refs/ontofactory/LFS-1/{commits[1]}") == commits[1]
     assert f.github.named("pr_create") == []
+
+
+def test_the_real_fix_prompt_names_the_test_command_when_the_repository_tests_pass(f, monkeypatch):
+    """B2 in block mode fails verify while the repository tests pass, so the fix prompt lists no failing test. The real
+    fix.md, rendered with that call's values, still names verify's command in its test command note (#58)."""
+    fill, rendered = runner_mod.render_template, []
+
+    def real_fix_too(name, values, required=("ontology_brief",), prompts_dir=PROMPTS_DIR):
+        if name == "fix":
+            rendered.append((values["failing_tests"], fill(name, values, required, PROMPTS_DIR)[0]))
+        return fill(name, values, required, prompts_dir)
+
+    def green_but_unplanned(root, spec):
+        (root / "app" / "discount.py").write_text("def needs_approval(bp):\n    return bp > 1000\n")
+        unplanned(root, spec)
+
+    monkeypatch.setattr(runner_mod, "render_template", real_fix_too)
+    f.route = {"lane": "test", "work_type": "chore", "load_graph": False, "abstained": False}
+    f.config.rules = {"B2": "block"}
+    f.engine.actions["implement_test"] = green_but_unplanned
+    f.engine.actions["fix"] = lambda root, spec: (root / "app" / "extra.py").unlink()
+    item = f.runner().run("LFS-1", issue=1)
+    assert item.stage("verify").status == "passed"
+    ((failing, prompt),) = rendered
+    assert failing == "" and f"Verify runs the repository tests with `{f.config.tests.command}`." in prompt
 
 
 def test_r_money_acting_in_the_test_lane_moves_the_item_to_the_proof_lane(f, monkeypatch, tmp_path):
@@ -1701,6 +1734,23 @@ def test_repo_tests_launch_the_path_resolved_program(f, monkeypatch):
     f.config.tests.command = "bash sandbox/test-app.sh"
     passed, *_ = f.runner()._repo_tests()
     assert seen["argv"][0] == "/opt/git/bin/bash" and passed
+
+
+def test_the_code_agents_are_told_whether_they_can_run_the_test_command_verify_runs(f):
+    """The implement, implement_test and fix prompts name verify's command for the repository tests and say whether the
+    agents' Bash rules allow it: the sandbox's quoted interpreter path no; the default pytest run yes, but on the
+    `python` from PATH, which may not be verify's interpreter; a pytest command as written; and in the agent cell on a
+    Python that is not verify's."""
+    runner = f.runner()
+    assert "so you cannot run it here" in runner._test_command_note()
+    f.config.tests.command = ""
+    assert runner._test_command_note() == ("Verify runs the repository tests with `python -m pytest -q -p "
+                                           "no:cacheprovider --color=no -o xfail_strict=true`. You can run it, but "
+                                           "your `python` comes from PATH and may not be the Python that verify uses.")
+    f.config.tests.command = "pytest -q tests"
+    assert runner._test_command_note().endswith("`pytest -q tests`. You can run that command as written.")
+    f.config.engine.cell = True
+    assert "the cell's Python is not the one verify uses" in runner._test_command_note()
 
 
 def test_failure_excerpt_surfaces_the_exception_buried_above_the_summary():
@@ -2859,12 +2909,12 @@ def test_default_engine_is_claude_code(f):
     assert not (PROMPTS_DIR.parent / "copilot.py").exists()
 
 
-def test_tool_lists_add_ruff_and_compile_plans_with_dash_P():
-    """Revision 4: implement and fix run the lint fast checks through python -m ruff, as phase 1's shell(python) did,
-    and the planners compile with python -P, so a py_compile.py an agent writes into the working folder never runs.
-    Both lists equal probe_foundry.py's code and plan lists."""
+def test_tool_lists_name_no_linter_and_compile_plans_with_dash_P():
+    """Revision 4 let implement and fix run python -m ruff, which no final check runs and the agent cell lacks, so the
+    code list names no linter now. The planners compile with python -P, so a py_compile.py an agent writes into the
+    working folder never runs. The plan list equals probe_foundry.py's; the code list is its code list without ruff."""
     assert CODE_TOOLS == ["Read", "Grep", "Glob", "Edit", "Write", "Bash(python -m pytest:*)", "Bash(pytest:*)",
-                          "Bash(python -m py_compile:*)", "Bash(python -m ruff:*)"]
+                          "Bash(python -m py_compile:*)"]
     assert PLAN_TOOLS == ["Read", "Grep", "Glob", "Edit", "Write", "Bash(python -P -m py_compile:*)"]
 
 
@@ -2872,7 +2922,7 @@ GUIDANCE = ("Run every shell command as its own Bash call, from the folder you s
             "not add cd, &&, ;, ||, a pipe, a redirection or a $ variable such as $?. Other forms and other programs may "
             "be denied without running, and the Bash result already shows the output and whether the command failed.")
 FORMS = {"python -m pytest": "`python -m pytest <args>`", "pytest": "`pytest <args>`",
-         "python -m py_compile": "`python -m py_compile <files>`", "python -m ruff": "`python -m ruff <args>`",
+         "python -m py_compile": "`python -m py_compile <files>`",
          "python -P -m py_compile": "`python -P -m py_compile <files>`"}
 
 

@@ -197,6 +197,15 @@ ontofactory receipt SALE --repo TARGET
 
 Under `fingerprints`, `metrics` counts the [fingerprints](DESIGN.md#verification) on the fix lines of the factory log, one for each failed verify attempt that the fix agent got. Each fingerprint gets `attempts`, the number of fix lines that name it, and `items`, the number of items with those lines. The last failed attempt of a verify that gave up got no fix call, so `attempts` leaves it out. A log that cannot be read, such as one with a broken hash chain, leaves only an `error` under `fingerprints`.
 
+Each item's metrics include `fix_attempts` and `fixed_then_failed`. `fixed_then_failed` counts the fix attempts that ended `RESULT: fixed` when the next verify run failed for one of these reasons:
+
+- The repository tests failed.
+- In the proof lane, the proof found a problem, such as a refuted clause.
+- No test failed on the base and passed on the branch.
+- A block-mode check rule fired.
+
+A refusal that stops verify, such as a test-integrity refusal, adds nothing to the count. A move to the proof lane adds nothing either. The count shows how often the fix agent's report and verify disagree. Both counts cover the last verify loop only.
+
 ```bash
 ontofactory metrics --router --repo ../larkspur-erp
 ```
