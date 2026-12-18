@@ -748,7 +748,7 @@ def cmd_metrics(args, repo: Path, config) -> int:
     run = load(record)
     try:
         log, log_error = [rec for rec, _ in attempts.read(record.parent / LOG_FILE)], None
-    except ValueError as exc:  # the other figures stay; merged items count as unknown, fingerprints give the error
+    except (ValueError, OSError) as exc:  # a broken chain or a held file: merged items count as unknown
         log, log_error = [], str(exc)
     out = {
         "record": record.as_posix(),
