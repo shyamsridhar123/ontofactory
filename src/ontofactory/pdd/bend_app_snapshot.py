@@ -39,7 +39,8 @@ def _git_command(repo: Path, *args: str) -> tuple[list[str], dict[str, str]]:
            "GIT_ALLOW_PROTOCOL": "", "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0",
            "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
     return [str(git), "--no-pager", "--no-replace-objects", "--literal-pathspecs",
-            "-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false", "-C", str(repo), *args], env
+            "-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false",
+            "-c", "maintenance.auto=false", "-c", "gc.auto=0", "-C", str(repo), *args], env
 
 
 class GitInputs:

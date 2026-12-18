@@ -49,12 +49,20 @@ a person answers a card. The runner's own git calls never run repository hooks o
 
 A call that stops the run. A call that is not counted (metrics.counted: it left no accounting record with all four
 token counts, a cost and raw events, and a lost sign-in or network would fail every later call the same way), a call
-whose raw events hold a credential shape, and a call during which .git/config or a file under .git/hooks/ changed
-stop the run as systemic: no other agent call starts, nothing the call changed is committed, and the stage fails with
-evidence that starts `systemic:` and names the call's line once it is written. Agent-written code also runs outside
-agent calls, and a repository's own commands may run it on the host (docs/DESIGN.md, "Where agent-written code
-runs"), so .git/config and .git/hooks/ must stay as run() found them: a change seen before a call starts refuses the
-call, and one seen when a stage ends fails the stage, both as systemic. The runner's own git never writes either.
+whose raw events hold a credential shape, and a call during which a file the git guard watches changed stop the run
+as systemic: no other agent call starts, nothing the call changed is committed, and the stage fails with evidence that
+starts `systemic:` and names the call's line once it is written. The git guard watches the files that tell a person's
+git which config and hooks to use. In git's common folder, which run() asks git for once, these are config,
+config.worktree, commondir and every file under hooks/. Under its worktrees/ they are each folder, with the commondir
+and config.worktree in it. The checkout's .git counts too when it is a file. In a linked worktree the common folder is
+the main clone's .git. A checkout whose own git folder is neither the common folder nor one under its worktrees/ is
+refused. So is a run with GIT_DIR in its environment: outside a Bend lease the runner's git follows it, and a person's
+git does not. Agent-written code also runs outside agent calls, and a repository's own commands may run it on the
+host (docs/DESIGN.md, "Where agent-written code runs"), so these files must stay as run() found them: a change seen
+before a call starts refuses the call, and one seen when a stage ends fails the stage, both as systemic. The runner's
+own git writes none of them, except the check cell's folder under worktrees/, which it removes within the ci stage.
+When git cannot remove that folder, the ci evidence names the check cell's worktree. The check cell of another run, in
+a checkout that shares the common folder, adds and removes such a folder too, so it can stop this run.
 Once the item's calls cost spend_ceiling_usd by Claude Code's estimates, the next call is refused, starting nothing.
 While STOP is set, or once the UTC day's agent calls cost [engine] day_cap_usd, the next call is refused too, and its
 stage waits for a later run instead of failing. In cell mode the day's cost is the model gateway's meter when that is
@@ -350,7 +358,8 @@ class Runner:
         self._published: set[str] = set()  # commits GitHub has
         self._stop: tuple[object, str] | None = None  # (result, why) of the call that stops this run (_call)
         self._stopped: str | None = None  # the stage evidence for it, naming its line once that is written
-        self._git_seen: dict | None = None  # .git/config and .git/hooks/ as run() found them (_call, _run_stage)
+        self._git_common: Path | None = None  # git's common folder, which _git_state asks git for once per run
+        self._git_seen: dict | None = None  # the git files _git_state reads, as run() found them (_call, _run_stage)
         self._day: tuple[str, float, float] = ("", 0.0, 0.0)  # (UTC day, its day_spent(), item spend) at run()
         self._paused = False  # a refused call (Paused) left a stage waiting: the run ends stopped
         self._bend_lease = None  # set only while a trusted host holds this enrolled item's lock
@@ -447,7 +456,11 @@ class Runner:
         self._ready(item_id)
         self._stop = self._stopped = None  # a rerun after a systemic stop is the protocol's to decide
         self._paused = False
-        self._git_seen = self._git_state()
+        self._git_common = None  # asked again for this run
+        try:
+            self._git_seen = self._git_state()
+        except StageError as exc:  # before any stage: a refusal like the others here, which cli.main reports
+            raise ValueError(str(exc)) from exc
         person = self._person(approver_kind, active_minutes)
         if restart_from is not None and restart_from not in STAGES:  # observe is recorded once, and always kept
             raise ValueError(f"unknown stage {restart_from!r}; expected one of {', '.join(STAGES)}")
@@ -1233,7 +1246,8 @@ class Runner:
         """[ci] command on a clean checkout of head, a detached worktree, so only the pushed commit counts; its result
         goes on head as the App's factory-ci check run. Returns whether it passed and what the stage says. The command
         gets the KEEP environment only: its output goes into the public check run, and a shift's environment holds
-        operator.env."""
+        operator.env. When git cannot remove the worktree, what the stage says names it: the git guard sees a folder it
+        leaves under worktrees/ as a change, and fails the stage as systemic."""
         from ontofactory.engine.claude import host_env
 
         command = self.config.ci.command
@@ -1247,11 +1261,16 @@ class Runner:
             except subprocess.TimeoutExpired:
                 passed, tail = False, f"timed out after {self.timeout_s:g} s"
         finally:
-            self._git_proc("worktree", "remove", "--force", str(work))
+            removed = self._git_proc("worktree", "remove", "--force", str(work))
             shutil.rmtree(work, ignore_errors=True)
         verdict, tail = "passed" if passed else "failed", _scrub_home(tail)  # the check run is public
         self.github.check_run(head, "success" if passed else "failure", f"`{command}` {verdict}", tail or "no output")
-        return passed, f"check cell: `{command}` on a clean checkout of {head[:12]} {verdict}: {tail}"
+        said = f"check cell: `{command}` on a clean checkout of {head[:12]} {verdict}: {tail}"
+        if removed.returncode:
+            why = _scrub_home(_tail(removed.stderr + removed.stdout)) or f"exit code {removed.returncode}"
+            said += (f"; git worktree remove failed ({why}), so the check cell's worktree {work.name} can stay under "
+                     "worktrees/ in git's common folder")
+        return passed, said
 
     def _approve(self, item: Item) -> tuple[str, str]:
         approver = self.config.approval.approver
@@ -1959,10 +1978,9 @@ class Runner:
         """One agent call, counted in the item's metrics. Its log line is written once the stage's
         guards ran (_settle), or after the fix attempt's commit (_fix). Refused, starting nothing, once a call stopped
         the run (whatever the caller does next), once the item's calls cost the spend ceiling by Claude Code's
-        estimates, and as systemic when .git/config or .git/hooks/ differ from what run() found. A call that is not
-        counted, whose raw events hold a credential shape, or during which .git/config or a file under .git/hooks/
-        changed stops the run (_stop): no later agent call starts, and the stage fails as systemic once the call's line
-        is written."""
+        estimates, and as systemic when the git files _git_state reads differ from what run() found. A call that is not
+        counted, whose raw events hold a credential shape, or during which one of those files changed stops the run
+        (_stop): no later agent call starts, and the stage fails as systemic once the call's line is written."""
         if self._stop is not None:
             raise StageError(self._stopped or self._stop[1])
         if STOP_FILE.exists():
@@ -2006,12 +2024,41 @@ class Runner:
         return result
 
     def _git_state(self) -> dict[str, bytes | None]:
-        """.git/config and every file under .git/hooks/ in the clone, which a later git run by a person executes (a
-        hook, or an fsmonitor in config); the runner's own git disables both (_git_proc). A file that cannot be read,
-        held locked by a process an agent started, say, reads as its error, so it shows as a change."""
-        git_dir = self.repo / ".git"
-        files = [git_dir / "config", *(p for p in (git_dir / "hooks").rglob("*") if p.is_file())]
-        return {p.relative_to(self.repo).as_posix(): _state_bytes(p) for p in files}
+        """The files that tell a later git, run by a person, which config and hooks to use (module docstring, "A call
+        that stops the run"). That git executes a hook, or an fsmonitor in config; the runner's own git disables both
+        (_git_proc). A commondir or a .git file sends git to the folder it names. The common folder is asked for once
+        per run, so a pointer file rewritten later cannot move what this reads. Its files are named from the folder
+        that holds it, so .git/hooks/post-checkout is the main clone's in a linked worktree. A reply that names no
+        folder refuses the run, since nothing read there could change. So does a checkout whose own git folder is
+        neither the common folder nor one under its worktrees/: the commondir there, which names the common folder,
+        would go unwatched. So does GIT_DIR in the factory's environment. Outside a Bend lease the runner's git follows
+        it and a person's git does not, so this could read another folder. Each folder under worktrees/ counts too, so a
+        folder that git removes only in part shows. A file there does not, since git skips it and a prune deletes it. A
+        watched file that cannot be read, held locked by a process an agent started, say, reads as its error, and so
+        does an entry under worktrees/ whose is_dir() raises. Either shows as a change."""
+        if self._git_common is None and "GIT_DIR" in os.environ:  # the runner's git follows it outside a Bend lease
+            raise StageError(f"GIT_DIR is set ({os.environ['GIT_DIR']}), so the git guard could watch a folder other "
+                             "than the one a person's git uses in this checkout: unset it")
+        if self._git_common is None:  # without --path-format, which git before 2.31 echoes in its reply
+            common = self.repo / self._git("rev-parse", "--git-common-dir")  # a relative reply is from the checkout
+            if not common.is_dir():  # as when git echoes an option it does not know
+                raise StageError(f"git rev-parse --git-common-dir named no folder ({common}), so the git guard "
+                                 "cannot watch git's config and hooks")
+            here = (self.repo / self._git("rev-parse", "--git-dir")).resolve()
+            if here != common.resolve() and here.parent != (common / "worktrees").resolve():
+                raise StageError(f"this checkout's git folder ({here}) is neither the common folder ({common}) nor "
+                                 "one under its worktrees/, so the git guard cannot watch the commondir there")
+            self._git_common = common
+        common = self._git_common
+        worktrees = list((common / "worktrees").glob("*"))  # each reads through _entry_state, which never raises
+        files = [common / "config", common / "config.worktree", common / "commondir",
+                 *(p for p in (common / "hooks").rglob("*") if p.is_file()),
+                 *(p / name for p in worktrees for name in ("commondir", "config.worktree"))]
+        state = {p.relative_to(common.parent).as_posix(): _state_bytes(p) for p in files}
+        state |= {p.relative_to(common.parent).as_posix(): _entry_state(p) for p in worktrees}
+        if (dot_git := self.repo / ".git").is_file():
+            state[".git"] = _state_bytes(dot_git)
+        return state
 
     def _git_tree(self) -> dict[str, bytes | None]:
         """What an agent call in the cell may not change: every file under .git but logs/ and the index file, and the
@@ -2122,8 +2169,10 @@ class Runner:
                                   env=safe_env, stdin=subprocess.DEVNULL,
                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         # an agent can write .git/hooks; the runner's own git never runs them or an fsmonitor, and is git from PATH,
-        # never a git.exe in the folder the factory runs from (resolve_program)
-        hardened = ["-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false"]
+        # never a git.exe in the folder the factory runs from (resolve_program). It starts no automatic maintenance
+        # either, since a worktree prune there changes files the git guard watches.
+        hardened = ["-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false",
+                    "-c", "maintenance.auto=false", "-c", "gc.auto=0"]
         return subprocess.run([*resolve_program(["git"]), *hardened, *args], cwd=self.repo, capture_output=True,
                               encoding="utf-8", errors="replace", env=env, stdin=subprocess.DEVNULL,
                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -2312,8 +2361,8 @@ def _changed(before: dict | None, after: dict) -> list[str]:
 
 
 def _git_moved(paths: Sequence[str], when: str) -> str:
-    return (f".git/config or .git/hooks/ changed {when} ({', '.join(paths)}): a hook or an fsmonitor there runs the "
-            "next time a person uses git in the clone, so restore them first")
+    return (f"{', '.join(paths)} changed {when}: the next git command a person runs in the clone uses the config and "
+            "hooks these files hold or name, so a hook or an fsmonitor there runs; restore them first")
 
 
 def _number(url: str | None) -> int | None:
@@ -2480,6 +2529,14 @@ def _state_bytes(path: Path) -> bytes | None:
     try:
         return _read_bytes(path)
     except OSError as exc:  # a change like any other, never an error that loses the call's line
+        return f"unreadable: errno {exc.errno}".encode()
+
+
+def _entry_state(path: Path) -> bytes | None:
+    """An entry under worktrees/: a folder, which git takes for a worktree, or None, as a missing file reads."""
+    try:
+        return b"folder" if path.is_dir() else None
+    except OSError as exc:  # as in _state_bytes
         return f"unreadable: errno {exc.errno}".encode()
 
 
