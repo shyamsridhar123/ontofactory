@@ -219,6 +219,39 @@ def test_remote_comparison_must_attest_selected_repo_and_heads(wrong, monkeypatc
         client.branch_contains("main", sha)
 
 
+@pytest.mark.parametrize("profiled", [False, True], ids=["reference", "profile-bound"])
+def test_fresh_runner_rechecks_private_pilot_before_draining_logs(audit, monkeypatch, profiled):
+    a = audit
+    a.policy.private_pilot_repository_id = 321
+    monkeypatch.setattr(settings, "bend_release_policy", lambda _: a.policy)
+    if profiled:
+        record_gate(a, profiled=True)
+    sha = a.gate["base" if profiled else "revision"]
+    r = a.new()
+    r._append(Item(ITEM), "stage", stage="verify", status="passed", head=sha)
+    mark = r.log_path.with_name(runner.ANCHORED_FILE)
+    a.gh.bend_private_pilot.return_value = False
+    with pytest.raises(ValueError, match="private pilot"):
+        a.new()._ready()
+    assert not mark.exists() and has(a.origin, sha) == profiled
+    a.gh.status.assert_not_called()
+    a.gh.bend_private_pilot.return_value = True
+    a.gh.token.app_id += 1
+    with pytest.raises(ValueError, match="GitHub App"):
+        a.new()._ready()
+    assert not mark.exists() and has(a.origin, sha) == profiled
+    a.gh.status.assert_not_called()
+    a.gh.token.app_id = a.policy.app_id
+    fresh = a.new()
+    monkeypatch.setattr(fresh, "_push", lambda *_: pytest.fail("used checkout origin instead of bound transport"))
+    fresh._ready()
+    assert fresh._bend_transport_policy is None
+    assert mark.read_text().strip() == attempts.read(r.log_path)[0][1]
+    assert has(a.origin, sha)
+    a.gh.status.assert_called_once()
+    assert a.gh.status.call_args.kwargs["github_com"] is True
+
+
 def test_reference_log_keeps_its_original_push(audit):
     a = audit
     r = a.new()

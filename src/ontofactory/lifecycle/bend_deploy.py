@@ -40,7 +40,7 @@ def require_reference_gate(gate):
     """The discount-v1 catalog cannot activate, recover or re-smoke a framework site/package."""
     if (type(gate.get("version")) is not int or gate["version"] != 1
             or "application_profile_sha256" in gate or "application_backend" in gate):
-        raise ValueError("Profile-based qualification is CI only: no package release, site activation or rollback protocol")
+        raise ValueError("Profile-based qualification alone cannot authorize release; a separate site policy is required")
 
 
 def _sha(data):

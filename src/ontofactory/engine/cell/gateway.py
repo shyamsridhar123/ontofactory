@@ -11,7 +11,8 @@ from a file at each request, and streams the reply back as it arrives. So the ce
 there runs with this gateway's address as ANTHROPIC_FOUNDRY_BASE_URL and CLAUDE_CODE_SKIP_FOUNDRY_AUTH set. The engine
 writes the token only while a call runs, so between calls every request gets 503. The gateway logs one JSON line per
 request: time, method, path, deployment, status, the sha256 of the request body and of the reply, and the reply's
-size. It logs no body.
+size. A single upstream message ID is hashed for reconciliation with the runner's event file.
+It logs neither the message ID itself nor either body.
 
 The gateway meters every reply, whatever in the cell sent the request: Claude Code, or a script an agent wrote and ran
 there. It reads each reply to the end, also after the caller hung up, and logs the reply's token counts (usage) with
@@ -58,26 +59,51 @@ class Refused(Exception):
         self.status = status
 
 
-def usage(reply: bytes) -> dict[str, int]:
-    """The token counts of a Messages reply, one JSON object or a stream of server-sent events, where message_start
-    carries the input counts and message_delta the final output count: each kind keeps its largest value. {} when the
-    reply holds none."""
+def message_digest(value: object) -> str | None:
+    if isinstance(value, str) and 0 < len(value) <= 256 and value.isascii() and value.isprintable() and not value.isspace():
+        return hashlib.sha256(value.encode()).hexdigest()
+    return None
+
+
+def _accounting(reply: bytes) -> tuple[dict[str, int], str | None]:
+    """A JSON message or SSE stream. Ambiguous IDs must not change how much the budget meter counts."""
     counts: dict[str, int] = {}
+    identifiers = []
+    ambiguous = False
+
+    def decode_object(pairs):
+        # Keep the meter's existing last-value semantics, but never join a reply
+        # with duplicate JSON fields to an item's authoring evidence.
+        nonlocal ambiguous
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            ambiguous = True
+        return obj
+
     for data in [line[5:] for line in reply.splitlines() if line.startswith(b"data:")] or [reply]:
         try:
-            event = json.loads(data)
+            event = json.loads(data, object_pairs_hook=decode_object)
         except ValueError:
             continue
         if not isinstance(event, dict):
             continue
         message = event.get("message")
+        if event.get("type") == "message":
+            identifiers.append(message_digest(event.get("id")))
+        elif event.get("type") == "message_start":
+            identifiers.append(message_digest(message.get("id")) if isinstance(message, dict) else None)
         for found in (event.get("usage"), message.get("usage") if isinstance(message, dict) else None):
             if not isinstance(found, dict):
                 continue
             for kind in KINDS:
                 if isinstance(value := found.get(kind), int) and not isinstance(value, bool):
                     counts[kind] = max(counts.get(kind, 0), value)
-    return counts
+    return counts, identifiers[0] if not ambiguous and len(identifiers) == 1 else None
+
+
+def usage(reply: bytes) -> dict[str, int]:
+    """Largest value per token kind across message_start and message_delta, or {} without usage."""
+    return _accounting(reply)[0]
 
 
 def spent(log_file: Path, day: str) -> float:
@@ -220,7 +246,9 @@ def serve(gateway: Gateway, host: str, port: int) -> ThreadingHTTPServer:
                             except OSError as exc:
                                 hung_up = exc
             finally:  # a reply cut short is metered as far as it came
-                record["usage"] = usage(bytes(reply))
+                record["usage"], message_pin = _accounting(bytes(reply))
+                if message_pin is not None:
+                    record["message_id_sha256"] = message_pin
                 record["cost_usd"] = gateway.charge(record["usage"])
                 record["response_sha256"] = digest.hexdigest()
             if hung_up is not None:

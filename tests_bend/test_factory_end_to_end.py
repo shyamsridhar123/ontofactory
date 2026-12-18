@@ -14,16 +14,32 @@ from test_ci_release import LocalHub
 
 
 def test_actual_release_round_waits_for_the_review_and_deploys_the_ci_bytes(tmp_path, monkeypatch, record_property):
+    _release_round(tmp_path, monkeypatch, record_property, pilot=False)
+
+
+def test_private_pilot_keeps_the_review_check_and_artifact_gates(tmp_path, monkeypatch, record_property):
+    _release_round(tmp_path, monkeypatch, record_property, pilot=True)
+
+
+def _release_round(tmp_path, monkeypatch, record_property, *, pilot):
     origin = tmp_path / "origin.git"
     hub = LocalHub(origin)
+    if pilot:
+        hub.protected = False
+        hub.private = True
+        hub.bend_branch_protected = lambda *_: pytest.fail("private pilot requested branch protection")
+        hub.bend_private_pilot = lambda branch, repo_id: hub.private and (branch, repo_id) == ("main", 321)
     repo, config, manifest, author, _, grant, actual_lease, ledger, runner = authored_case(tmp_path, monkeypatch, github=hub)
     # Configure the real policy parser with an isolated, private operator file, not target-repo TOML.
     dest, settings = tmp_path / "deployment", tmp_path / "private"
     dest.mkdir(mode=0o700)
     settings.mkdir(mode=0o700)
     path = settings / "bend-release.json"
-    path.write_text(json.dumps(dict(checkout=str(repo.resolve()), repository="test/store", base_branch="main",
-                                    reviewers=[11], app_id=57, destination=str(dest.resolve()))))
+    policy = dict(checkout=str(repo.resolve()), repository="test/store", base_branch="main",
+                  reviewers=[11], app_id=57, destination=str(dest.resolve()))
+    if pilot:
+        policy["private_pilot_repository_id"] = 321
+    path.write_text(json.dumps(policy))
     path.chmod(0o600)
     monkeypatch.setattr(factory_config, "BEND_RELEASE_POLICY", path)
     monkeypatch.setattr(bend_transport, "_origin", lambda p: (str(origin), "file"))
@@ -61,10 +77,17 @@ def test_actual_release_round_waits_for_the_review_and_deploys_the_ci_bytes(tmp_
     hub.check_current = True
     item = runner().run("SALE", stop_after="approve")
     assert item.done("approve") and not item.stage("merge"), item.stages
-    hub.protected = False
-    item = runner().run("SALE")
+    target_flag = "private" if pilot else "protected"
+    setattr(hub, target_flag, False)
+    if pilot:
+        # The failed attempt is saved locally; its log cannot be published to a now-public repo.
+        with pytest.raises(ValueError, match="pinned private repository"):
+            runner().run("SALE")
+        item = load(repo / "factory-runs/lifecycle.json").item("SALE")
+    else:
+        item = runner().run("SALE")
     assert item.stage("merge").status == "failed" and not hub.merges
-    hub.protected = True
+    setattr(hub, target_flag, True)
     hub.review = None
     item = runner().run("SALE")
     assert item.stage("merge").status == "waiting" and not hub.merges
@@ -121,6 +144,7 @@ def test_actual_release_round_waits_for_the_review_and_deploys_the_ci_bytes(tmp_
     assert all(item.done(stage) for stage in STAGES), [(s.name, s.status, s.evidence) for s in item.stages]
     assert hub.merges == 1 and hub.merged != hub.head and bend_deploy.active_release(dest) == active
     assert item.metrics["bend_delivery"]["smoked"] == active
+    assert item.metrics["bend_delivery"]["branch_policy"] == ("private-pilot" if pilot else "github-protected")
     saved = load(repo / "factory-runs/lifecycle.json").item("SALE")
     assert [s.name for s in saved.stages] == list(STAGES) and all(s.status == "passed" for s in saved.stages)
     with actual_lease(repo, "SALE", state_dir=ledger) as lease:

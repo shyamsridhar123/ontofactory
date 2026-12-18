@@ -158,6 +158,19 @@ ontofactory prove SALE --repo TARGET
 ontofactory prove --ci --repo TARGET
 ```
 
+## qualify-frappe and restore-frappe
+
+`qualify-frappe` checks the candidate, compiles the native policy and tests the application on isolated Bench sites. Add `--rehearse-python-upgrade` for a Python-only baseline, or `--rehearse-recovery` to stay on the candidate package. With either drill, `--checkpoint-dir` retains the last good synthetic site for a later process.
+
+```sh
+ontofactory qualify-frappe ITEM --repo TARGET --profile PROFILE --native-sha256 NATIVE --spec-sha256 FROZEN --rehearse-python-upgrade --checkpoint-dir PRIVATE_DIR
+ontofactory restore-frappe ITEM --repo TARGET --profile PROFILE --native-sha256 NATIVE --spec-sha256 FROZEN --checkpoint-dir PRIVATE_DIR --binary-sha256 EXPECTED_ELF
+```
+
+`restore-frappe` checks the same contract and candidate, then tests the retained package and site without rebuilding. Its output is recovery evidence only, not fresh qualification, human approval or permission to deploy. See [private checkpoint requirements](bend-frappe.md#recover-after-a-runner-restart).
+
+For a [private cold-site upgrade](bend-frappe.md#first-upgrade-of-a-private-cold-site), use `--prepare-python-baseline --checkpoint-dir PRIVATE_DIR` **instead of** either drill on the factory-issued receipt commit. The returned `recovery.site_baseline_sha256` identifies a verified synthetic baseline for operator review. It does not enable delivery.
+
 ## bend-approval
 
 On the item branch after `plan`, a person answers each decision card and inspects the proposed laws, assumptions, subject and frozen tests. The first command only displays the digests. Run the second as the local operator **only after review**, substituting the exact displayed values:
@@ -193,6 +206,24 @@ ontofactory metrics --router --repo ../larkspur-erp
 ```
 
 For the local Python/Bend comparison, use the [campaign driver](getting-started.md#try-bend-in-a-dedicated-sandbox) from the trusted factory checkout, not `metrics`. The guide explains the output directory and optional RDF interpreter.
+
+### Reconcile Bend authoring time and usage
+
+The campaign driver uses a scripted writer. To measure a separate run, keep the item's complete attempt log, the raw event files and a private, isolated export of the gateway log for that item. Run this **read-only** tool from the trusted factory checkout after the run has stopped:
+
+```sh
+python -I -B tools/bend_authoring.py --repo TARGET --item ITEM --source operator-run --gateway-log PRIVATE_EXPORT
+```
+
+Use `--source scripted` for fixtures, including a scripted upstream behind a real gateway. `--source` is a declaration, not verification. Omit `--gateway-log` to inspect attempts without a meter. Keep the export outside Git. Do not trim out unmatched requests, edit a shared meter or use a time window to guess which calls belonged to a role.
+
+The tool checks the attempt chain and the selected item's event digests, then recounts the CLI's token totals. The gateway logs the SHA256 of a single upstream message ID, never its raw value or the message body. If a JSON object in a reply repeats a field, the gateway still meters usage but omits the message digest. Each reply must match exactly one call across all items, and the four token counts must reconcile. Repeated content blocks in one call count once. A shared ID remains ambiguous even if the event files differ. Missing or unreadable event files for other items, older gateway logs without these digests, missing prices, duplicate replies, uncounted calls and unrelated requests leave the item meter total `null`. A changed event file for the selected item or a broken log fails the report.
+
+- `engine_elapsed_s` and `repair_elapsed_s` sum recorded engine calls, not human work or time waiting for approval. Missing or zero durations are unknown.
+- `cli_estimate_usd` is the engine's estimate. `matched_meter_usd` and `repair_meter_usd` use the gateway's configured rates. **Neither is an invoice.** `billed_usd` remains `null`; reconcile actual cost independently with the authorized provider record.
+- `approval_events` describes what the log says, including simulated and agent approvals. Even a `person` entry with a review reference can come from a fixture. Verify the exact PR head, App check and human review on GitHub separately.
+
+This report never starts an agent, grants approval or sets `live_acceptance` to true. Before any paid campaign, obtain authorization for the model, budget and destination. Retain the provider record, operator cost decision and [delivery evidence](bend-release.md) separately.
 
 ## replay
 

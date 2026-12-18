@@ -285,7 +285,7 @@ class GitHub:
                   missing_ok: bool = False):
         """Only gh's --include status line is HTTP metadata. Never expose stderr, headers or response text."""
         op = "merge" if merge else "lookup"
-        path = f"repos/{_release_repo(self.repo)}/{endpoint}"
+        path = f"repos/{_release_repo(self.repo)}" + (f"/{endpoint}" if endpoint else "")
         proc, _ = self._run_gh("api", "--hostname", "github.com", "--include", path,
                                *(["--paginate"] if paginate else []), *args, bend=True)
         # With --include, gh frames each page separately (no --slurp). Decode the JSON to its exact end:
@@ -448,6 +448,19 @@ class GitHub:
                     return {"id": row["id"], "user_id": uid, "login": login, "commit": head}
                 break
         return None
+
+    def bend_private_pilot(self, base_branch: str, repository_id: int) -> bool:
+        """Confirm a pinned private sandbox, never infer an exception from missing rules or a 403."""
+        if not _positive_id(repository_id):
+            return False
+        branch = _release_branch(base_branch)
+        data = _fields(self._bend_api(""), id=int, full_name=str, url=str, private=bool, visibility=str,
+                       archived=bool, disabled=bool, default_branch=str)
+        return (data["id"] == repository_id and _same_name(data["full_name"], self.repo)
+                and _same_name(data["url"], f"https://api.github.com/repos/{self.repo}")
+                and data["private"] and data["visibility"] == "private"
+                and not data["archived"] and not data["disabled"]
+                and _release_branch(data["default_branch"]) != branch)
 
     def bend_branch_protected(self, base_branch: str, app_id: int) -> bool:
         """Read-only preflight; a URL, branch `protected` bit or green status is not a protection policy.

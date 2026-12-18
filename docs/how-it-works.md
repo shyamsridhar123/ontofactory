@@ -21,12 +21,14 @@ The installed factory runs the same stage sequence for both paths. Routing decid
 | decide | Skips the test lane. In the proof lane a person answers the cards, then the runner freezes the spec. | A person answers the cards and [approves both digests](commands.md#bend-approval) in protected operator state. Drafts and agent reviews are not approval. |
 | implement | An agent writes code on `factory/<item-id>`. | Separate agent calls write the declared component and Python glue, then the proof. Neither writer can change the approved laws or issue a verdict. |
 | verify | Runs tests and static checks, plus proof checks in the proof lane. Fix attempts are bounded. | An independent kernel checks every mapped law against the committed subject. The gate builds the CPU executable, runs frozen boundary and repository tests, and requires a new or changed test that fails on the base but passes on the candidate. Only then does the host publish a receipt. |
-| pr | Opens a PR with the receipt. | Waits without a [release policy](bend-release.md). With authorization, publishes the exact receipt commit to the named sandbox. |
+| pr | Opens a PR with the receipt. | Waits without a [release policy](bend-release.md). With authorization, publishes the exact reference receipt commit or checks the existing operator-published Frappe PR. |
 | ci | Waits for Actions on the pushed head, or uses the configured App's `factory-ci` check. | Independently fetches the remote head and base, repeats verification and retains the tested bytes. The named App posts `ontofactory-bend-ci` for that head. |
 | approve | Records the configured sandbox approver or waits for a person. | Requires a current approval from an allowlisted human reviewer on that exact PR head. Law approval and simulated reviews do not count. |
-| merge | Squash-merges the verified head. | Rechecks review, App check and branch protection; verifies the squash has the approved parent and the entire CI-tested tree. |
+| merge | Squash-merges the verified head. | Rechecks review, App check and [branch policy](bend-release.md#branch-policy); verifies the squash has the approved parent and the entire CI-tested tree. |
 | deploy | Runs `[deploy] command` if configured. | Checks that the remote default branch still names the squash, then activates only the CI-retained executable and adapter at the authorized disposable destination. |
 | smoke | Runs `[smoke] command` if configured; can roll back on failure. | Exercises the deployed adapter and executable offline. On failure it tries to restore and retest the last good bundle, or leaves nothing active without a valid baseline. The failed release stays failed. |
+
+Frappe stops at CI unless the operator also authorizes a [private cold-site upgrade](bend-frappe.md#first-upgrade-of-a-private-cold-site). In that case, deploy migrates a copy of the Python baseline with the retained package. Smoke must restore that backup on a fresh stack before the journal selects it.
 
 A human-lane item stops after route. An incident starts with an extra stage, observe, before intake. A wait or failure stops the run; an enrolled item also rechecks its evidence on resume. See [recovery by outcome](commands.md#recover-a-bend-item).
 

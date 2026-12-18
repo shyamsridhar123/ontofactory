@@ -66,12 +66,47 @@ def test_immutable_policy_uses_exact_checkout_and_pins_the_file_bytes(paths):
     assert config.bend_release_policy(repo).sha256 != p.sha256
 
 
+def test_only_a_bound_operator_policy_can_select_a_private_pilot(paths, monkeypatch):
+    repo, _, _ = paths
+    monkeypatch.setenv("ONTOFACTORY_PRIVATE_PILOT_REPOSITORY_ID", "321")
+    write(paths)
+    strict = config.bend_release_policy(repo)
+    assert strict.private_pilot_repository_id is None
+    write(paths, private_pilot_repository_id=321)
+    pilot = config.bend_release_policy(repo)
+    assert pilot.private_pilot_repository_id == 321 and pilot.sha256 != strict.sha256
+    assert (pilot.app_id, pilot.reviewers, pilot.destination) == (strict.app_id, strict.reviewers, strict.destination)
+    with pytest.raises(config.ConfigError):
+        config.from_dict({"project": {"private_pilot_repository_id": 321}})
+
+
+def test_cold_site_requires_explicit_private_pilot_and_exact_baseline(paths):
+    repo = paths[0]
+    write(paths, private_pilot_repository_id=321)
+    old = config.bend_release_policy(repo)
+    assert old.site_baseline_sha256 is None
+    for invalid in (None, True, "", "x"*64, "1"*63):
+        write(paths, private_pilot_repository_id=321, site_baseline_sha256=invalid)
+        with pytest.raises(config.ConfigError):
+            config.bend_release_policy(repo)
+    write(paths, site_baseline_sha256="1"*64)
+    with pytest.raises(config.ConfigError):
+        config.bend_release_policy(repo)
+    write(paths, private_pilot_repository_id=321, site_baseline_sha256="1"*64)
+    policy = config.bend_release_policy(repo)
+    assert policy.site_baseline_sha256 == "1"*64 and policy.sha256 != old.sha256
+
+
 @pytest.mark.parametrize("changes", [
     {"repository": "../bad"}, {"repository": "org/.."}, {"repository": "org/name?other"},
     {"base_branch": "--help"}, {"base_branch": "refs/heads/main"}, {"base_branch": "a..b"},
     {"reviewers": []}, {"reviewers": [101, True]}, {"reviewers": [101, 101]}, {"reviewers": ["101"]},
     {"app_id": False}, {"app_id": -1}, {"checkout": "relative"}, {"destination": "relative"},
     {"approver": "simulated"},
+    {"private_pilot_repository_id": None}, {"private_pilot_repository_id": "321"},
+    {"private_pilot_repository_id": 0}, {"private_pilot_repository_id": -1},
+    {"private_pilot_repository_id": True}, {"private_pilot_repository_id": 3.5},
+    {"require_branch_protection": False},
 ])
 def test_invalid_operator_policy_fails_closed(paths, changes):
     write(paths, **changes)

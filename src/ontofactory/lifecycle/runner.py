@@ -1625,6 +1625,9 @@ class Runner:
         """Post the ontofactory/log/<item> status of every line not yet anchored, oldest first: the
         line's sha256 on the line's commit. ANCHORED_FILE holds the last posted line's sha256. A fix line's
         commit must be present too. Qualification logs wait for publication instead of transferring Git objects."""
+        from ..config import bend_release_policy
+        from ..engine.github import GitHub
+        from .bend_release import require_binding, require_private_pilot
         from .bend_state import log_owners, log_policy
         from .bend_transport import log_boundary
         from ..pdd.bend_manifest import enrolled_items
@@ -1636,6 +1639,13 @@ class Runner:
         pending = lines[digests.index(done) + 1 if done in digests else 0:]
         if not pending:
             return
+        # end(), assign_lane() and incident handling can retry a log outside run()'s item lease.
+        policy = self._bend_transport_policy or bend_release_policy(self.repo)
+        if policy is not None:
+            if isinstance(self.github, GitHub):
+                self.github.bind_checkout(self.repo)
+            require_binding(self, policy)
+            require_private_pilot(self.github, policy)
         named, pins = {}, {}
         for rec, _ in lines:
             for key in ("sha", "commit", "tested_commit"):
@@ -1669,20 +1679,20 @@ class Runner:
                 objects.append(rec["commit"])
             for sha in objects:
                 if not guarded:
-                    self._publish(item, sha)
+                    self._publish(item, sha, policy)
                 else:
                     status_only = True
                     if published(item, sha):
                         continue
                     shared = None if sha in guarded else boundary(sha)
                     if (shared is None or sha in shared or not all(published(item, p) for p in shared)
-                            or not self._push_log_to_confirmed_repo(item, sha)):
+                            or not self._push_log_to_confirmed_repo(item, sha, policy)):
                         return  # Preserve the ordered suffix. Uncertain history never falls back to a push.
             self.github.status(rec["sha"], f"ontofactory/log/{item}", digest,
-                               **({"github_com": True} if status_only else {}))
+                               **({"github_com": True} if status_only or policy is not None else {}))
             mark.write_text(digest + "\n", encoding="utf-8")
 
-    def _push_log_to_confirmed_repo(self, item, sha):
+    def _push_log_to_confirmed_repo(self, item, sha, policy):
         """Only for reference work sharing already-published ancestry. Do not send it to a different origin."""
         from .bend_state import _read_git
         from .bend_transport import _origin, push_log
@@ -1690,8 +1700,8 @@ class Runner:
         repository = self.config.project.github
         if not repository or repository != getattr(self.github, "repo", None):
             return False
-        if self._bend_transport_policy is not None:
-            if self._bend_transport_policy.repository != repository:
+        if policy is not None:
+            if policy.repository != repository:
                 return False
         else:
             url, protocol = _origin(repository)
@@ -1706,7 +1716,7 @@ class Runner:
             rows = destinations.splitlines()
             if len(rows) != 1 or rows[0] not in allowed:
                 return False
-        legacy = self._bend_transport_policy is None and not self.config.project.github_app
+        legacy = policy is None and not self.config.project.github_app
         push_log(self.repo, repository, self.github, item, sha, legacy=legacy)
         return True
 
@@ -1724,15 +1734,15 @@ class Runner:
         return any(self.github.branch_contains(ref, sha) is True
                    for ref in (self.config.project.default_branch, f"factory/{item}"))
 
-    def _publish(self, item_id: str, sha: str) -> None:
+    def _publish(self, item_id: str, sha: str, policy) -> None:
         """GitHub takes a status only on a commit it has. A commit no remote branch holds (a head that
         verify checked but did not push) goes to refs/ontofactory/<item>/<sha>, which starts no
         workflow and opens no PR round."""
         if sha not in self._published:
             if not self._git("branch", "-r", "--contains", sha):
-                if self._bend_transport_policy is not None:
+                if policy is not None:
                     from .bend_transport import push_log
-                    push_log(self.repo, self._bend_transport_policy.repository, self.github, item_id, sha)
+                    push_log(self.repo, policy.repository, self.github, item_id, sha)
                 else:
                     self._push(f"{sha}:refs/ontofactory/{item_id}/{sha}")
             self._published.add(sha)
