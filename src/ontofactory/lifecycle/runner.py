@@ -1986,9 +1986,9 @@ class Runner:
         that holds it, so .git/hooks/post-checkout is the main clone's in a linked worktree. A reply that names no
         folder refuses the run, since nothing read there could change. So does a checkout whose own git folder is
         neither the common folder nor one under its worktrees/: the commondir there, which names the common folder,
-        would go unwatched. Each folder under worktrees/ counts too, so one that git removes only in part shows. A file
-        that cannot be read, held locked by a process an agent started, say, reads as its error, so it shows as a
-        change."""
+        would go unwatched. Each entry under worktrees/ counts too, so a folder that git removes only in part shows. A
+        file or an entry that cannot be read, held locked by a process an agent started, say, reads as its error, so it
+        shows as a change."""
         if self._git_common is None:  # without --path-format, which git before 2.31 echoes in its reply
             common = self.repo / self._git("rev-parse", "--git-common-dir")  # a relative reply is from the checkout
             if not common.is_dir():  # as when git echoes an option it does not know
@@ -2000,12 +2000,11 @@ class Runner:
                                  "one under its worktrees/, so the git guard cannot watch the commondir there")
             self._git_common = common
         common = self._git_common
-        worktrees = [p for p in (common / "worktrees").glob("*") if p.is_dir()]
+        worktrees = list((common / "worktrees").glob("*"))  # each entry reads through _state_bytes, which never raises
         files = [common / "config", common / "config.worktree", common / "commondir",
                  *(p for p in (common / "hooks").rglob("*") if p.is_file()),
-                 *(p / name for p in worktrees for name in ("commondir", "config.worktree"))]
+                 *worktrees, *(p / name for p in worktrees for name in ("commondir", "config.worktree"))]
         state = {p.relative_to(common.parent).as_posix(): _state_bytes(p) for p in files}
-        state |= {p.relative_to(common.parent).as_posix(): b"folder" for p in worktrees}
         if (dot_git := self.repo / ".git").is_file():
             state[".git"] = _state_bytes(dot_git)
         return state
@@ -2477,7 +2476,7 @@ def _read_bytes(path: Path) -> bytes | None:
 
 def _state_bytes(path: Path) -> bytes | None:
     try:
-        return _read_bytes(path)
+        return b"folder" if path.is_dir() else _read_bytes(path)
     except OSError as exc:  # a change like any other, never an error that loses the call's line
         return f"unreadable: errno {exc.errno}".encode()
 
