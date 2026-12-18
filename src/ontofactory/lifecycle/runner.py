@@ -1987,8 +1987,9 @@ class Runner:
         folder refuses the run, since nothing read there could change. So does a checkout whose own git folder is
         neither the common folder nor one under its worktrees/: the commondir there, which names the common folder,
         would go unwatched. Each folder under worktrees/ counts too, so a folder that git removes only in part shows. A
-        file there does not, since git skips it and a prune deletes it. A file or an entry that cannot be read, held
-        locked by a process an agent started, say, reads as its error, so it shows as a change."""
+        file there does not, since git skips it and a prune deletes it. A watched file that cannot be read, held locked
+        by a process an agent started, say, reads as its error, and so does an entry under worktrees/ whose is_dir()
+        raises. Either shows as a change."""
         if self._git_common is None:  # without --path-format, which git before 2.31 echoes in its reply
             common = self.repo / self._git("rev-parse", "--git-common-dir")  # a relative reply is from the checkout
             if not common.is_dir():  # as when git echoes an option it does not know
