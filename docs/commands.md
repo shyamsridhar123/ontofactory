@@ -193,9 +193,13 @@ ontofactory receipt SALE --repo TARGET
 
 ## metrics
 
-`metrics` summarizes [`factory-runs/lifecycle.json`](DESIGN.md#lifecyclejson): items by lane, abstentions, agent cost, change failure rate, escaped defects, and per item the stage results, receipt counts and lead time. `--router` adds the local router's scores on the held-out set.
+`metrics` summarizes [`factory-runs/lifecycle.json`](DESIGN.md#lifecyclejson) and the approval lines in the [factory log](how-it-works.md#the-factory-log). It reports items by lane, abstentions, agent cost, change failure rate, escaped defects and merged items by approver. Per item, it reports the stage results, receipt counts and lead time. `--router` adds the local router's scores on the held-out set.
 
-Under `fingerprints`, `metrics` counts the [fingerprints](DESIGN.md#verification) on the fix lines of the factory log, one for each failed verify attempt that the fix agent got. Each fingerprint gets `attempts`, the number of fix lines that name it, and `items`, the number of items with those lines. The last failed attempt of a verify that gave up got no fix call, so `attempts` leaves it out. A log that cannot be read, such as one with a broken hash chain, leaves only an `error` under `fingerprints`.
+`merged_by_approver` counts each merged item once, by the `approver_kind` of its last approval line in the factory log: `person`, `simulated` or `agent`. A merged item with no approval line counts as `unknown`. A merged item whose last approval line names another kind, or no kind, counts as `unknown` too. The four counts add up to `merged`.
+
+`metrics` cannot read a factory log with a broken hash chain or a cut-off last line. It also cannot read a log that the system does not let it open or read, such as a log without read permission. On Windows, another process can also stop the read, for example when it holds the log open without read sharing or holds an exclusive lock on it. In each case, `metrics` counts every merged item as `unknown`, and `factory_log_error` gives the reason. The other figures in `summary` do not use the factory log, so they do not change. For a readable or missing log, `factory_log_error` is `null`.
+
+Under `fingerprints`, `metrics` counts the [fingerprints](DESIGN.md#verification) on the fix lines of the factory log, one for each failed verify attempt that the fix agent got. Each fingerprint gets `attempts`, the number of fix lines that name it, and `items`, the number of items with those lines. The last failed attempt of a verify that gave up got no fix call, so `attempts` leaves it out. A fix line without an item counts under no fingerprint. A log that cannot be read, such as one with a broken hash chain, leaves only an `error` under `fingerprints`.
 
 Each item's metrics include `fix_attempts` and `fixed_then_failed`. `fixed_then_failed` counts the fix attempts that ended `RESULT: fixed` when the next verify run failed for one of these reasons:
 

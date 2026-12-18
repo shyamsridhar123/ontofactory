@@ -151,6 +151,26 @@ def test_summary_without_merges_has_no_failure_rate():
     assert summarize(Run(items=[Item(id="LFS-1")]))["change_failure_rate"] is None
 
 
+@pytest.mark.parametrize("order, kind", [(("simulated", "person"), "person"), (("person", "simulated"), "simulated")])
+def test_summary_counts_a_merged_item_by_its_last_approval_line(order, kind):
+    """An item with two approval lines of different kinds counts once, by the kind of the later line."""
+    log = [{"item": "LFS-1", "kind": "human", "action": "approval", "approver_kind": k} for k in order]
+    split = summarize(Run(items=[merged_item("LFS-1", "https://github.com/o/r/pull/3")]), log)["merged_by_approver"]
+    assert split == {"person": 0, "simulated": 0, "agent": 0, "unknown": 0, kind: 1}
+
+
+def test_summary_counts_an_approver_kind_that_is_no_text_as_unknown():
+    """Only attempts.append checks a line's fields, so an approver_kind in the log can be a list or an object. Such an
+    approval counts its item as unknown, and summarize never hashes the value, which would raise TypeError."""
+    approval = {"kind": "human", "action": "approval"}
+    log = [{**approval, "item": "LFS-1", "approver_kind": ["person"]},
+           {**approval, "item": "LFS-2", "approver_kind": {"kind": "person"}},
+           {**approval, "item": "LFS-3", "approver_kind": "agent"}]
+    items = [merged_item(f"LFS-{n}", f"https://github.com/o/r/pull/{n}") for n in (1, 2, 3)]
+    split = summarize(Run(items=items), log)["merged_by_approver"]
+    assert split == {"person": 0, "simulated": 0, "agent": 1, "unknown": 2}
+
+
 def test_escaped_defects_count_incidents_follow_up_issues_and_confirmed_review_findings_on_merged_code():
     """gates/MISSION.md, phase 2: an escaped defect is a defect found in code after it merged. Incidents and follow-up
     issues that name a merged item's PR count, the run's own items through their suspects and other issues through

@@ -152,7 +152,7 @@ Command | What it does
 `receipt` | Proves a Python item and writes its receipt; for Bend, renders the current protected result without rerunning the verifier
 `check` | Runs the seven check rules on the change between two commits
 `replay` | Recomputes an item's decision lines from the factory log
-`metrics` | Summarizes the run record
+`metrics` | Summarizes the run record and the approval lines in the factory log
 
 ## Status
 
