@@ -491,14 +491,17 @@ function showActs() {
 }
 // The guide's face: the folded Map, drawn into the card's own canvas when its mood changes.
 let faceMood = null;
+// A still drawing on a small canvas of its own, with no line boil, and then back to the town's canvas.
+function still(c, lw, draw) {
+  const keep = [S.lw, S.lwScale];
+  T.init(c).clearRect(0, 0, c.width, c.height); T.frame(0, { amp: 0 }); S.lw = lw; S.lwScale = 1;
+  draw(c); T.init(canvas); [S.lw, S.lwScale] = keep;
+}
 function portrait(happy) {
   if (faceMood === happy) return;
   faceMood = happy;
-  const c = $('g-face'), lw = S.lw, sc = S.lwScale;
-  T.init(c).clearRect(0, 0, c.width, c.height); T.frame(0, { amp: 0 }); S.lw = 3; S.lwScale = 1;
-  mapChar({ x: 50, y: 100, k: .42, open: 0, t: 0, eyes: { type: happy ? 'happy' : 'open', lx: .2, ly: .1 }, mouth: { type: happy ? 'beam' : 'smile' },
-    armL: { x: -64, y: -64, hand: 'open', bend: -10 }, armR: { x: 74, y: -156, hand: 'wave', bend: 10 } });
-  T.init(canvas); S.lw = lw; S.lwScale = sc;
+  still($('g-face'), 3, () => mapChar({ x: 50, y: 100, k: .42, open: 0, t: 0, eyes: { type: happy ? 'happy' : 'open', lx: .2, ly: .1 }, mouth: { type: happy ? 'beam' : 'smile' },
+    armL: { x: -64, y: -64, hand: 'open', bend: -10 }, armR: { x: 74, y: -156, hand: 'wave', bend: 10 } }));
 }
 
 // What the guide says as the level's issue moves: a line, or null to keep the one on the card.
@@ -728,10 +731,11 @@ function iris(dir, then) {
   el.className = `iris ${dir}`;
   el.addEventListener('animationend', once, { once: true }); el.addEventListener('animationcancel', once, { once: true });
 }
-let switching = false;
+let switching = false, leftFrom = null; // the landing control that left the title, so focus returns to it
 function start(next, n = 0) {
   if (switching) return;
   switching = true;
+  if (mode === 'title') leftFrom = document.activeElement;
   iris('out', () => {
     switching = false;
     mode = next; lv = n; won = false; whole = false; composing = null; ptrs.clear(); drag = pinch = null;
@@ -742,7 +746,7 @@ function start(next, n = 0) {
     said = ''; actKey = null; // null, so a level that starts with no buttons still clears the last level's
     fold(false); setup(); heading(); portrait(false); showActs();
     fit(true); iris('in');
-    (mode === 'title' ? $('go-levels') : $('g-acts').querySelector('button') || $('b-levels')).focus({ preventScroll: true });
+    (mode === 'title' ? (leftFrom?.closest('#hero') ? leftFrom : $('hero')) : $('g-acts').querySelector('button') || $('b-levels')).focus({ preventScroll: true });
   });
 }
 function setup() {
@@ -779,9 +783,41 @@ $('go-levels').addEventListener('click', () => start('level', 0));
 $('go-free').addEventListener('click', () => start('free'));
 $('b-home').addEventListener('click', () => start('title'));
 
+// ── The landing page. The lane picker runs the keyword rule, ontofactory's `rule` backend, on a title you type or pick,
+// and the film's signpost, a hand over its eyes, holds out the one arm for that lane.
+const ARMS = { test: [1, 0, 0], proof: [0, 1, 0], human: [0, 0, 1] };
+function pickLane() {
+  const t = $('l-title').value.trim(), r = keywordLane(t), lane = t && r.lane;
+  $('l-lane').textContent = lane ? `${lane[0].toUpperCase()}${lane.slice(1)} lane` : 'No lane yet';
+  $('l-why').textContent = !t ? 'Type an issue title.' : r.question ? 'The title is a question, so a person decides first.'
+    : r.money.length || r.access.length ? `It says ${andList([...r.money, ...r.access])}.` : 'No money or access words, and no question.';
+  for (const d of $('l-who').children) d.hidden = d.dataset.lane !== lane;
+  still($('l-sign'), 7, c => signpost({ x: c.width / 2, y: c.height - 24, k: .86, ext: ARMS[lane] || [0, 0, 0], cover: 1 }));
+}
+$('l-title').addEventListener('input', pickLane);
+document.querySelectorAll('#lanes .chip').forEach(b => b.addEventListener('click', () => { $('l-title').value = b.textContent; pickLane(); }));
+// The line's tabs grey out the stages a lane skips: decide in the test lane, and everything after route in the human lane.
+const SKIPS = { test: ['decide'], proof: [], human: STAGES.slice(2) };
+document.querySelectorAll('#line [data-lane]').forEach(b => b.addEventListener('click', () => {
+  for (const x of document.querySelectorAll('#line [data-lane]')) x.setAttribute('aria-pressed', String(x === b));
+  for (const s of document.querySelectorAll('#line [data-stage]')) s.classList.toggle('skip', SKIPS[b.dataset.lane].includes(s.dataset.stage));
+  $('line-note').textContent = b.dataset.note;
+}));
+document.querySelectorAll('#hero [data-level]').forEach(b => b.addEventListener('click', () => start('level', +b.dataset.level)));
+// The three cards' pictures: the issue with its GO tag, the Map, and a tin bot that checks.
+function pictures() {
+  still($('p-note'), 6, c => note({ x: c.width / 2 + 16, y: c.height - 14, k: 1.25, tag: 'GO', tagSwing: 0, eyes: {}, mouth: { type: 'smile' } }));
+  still($('p-map'), 6, c => mapChar({ x: c.width / 2, y: c.height - 8, k: .86, open: 0, t: 0, eyes: { type: 'open' }, mouth: { type: 'smile' } }));
+  still($('p-bot'), 6, c => bot({ x: c.width / 2, y: c.height - 12, k: 1.05, label: 'CHECK', t: 0 }));
+}
+// Below the first screen the page covers the town, so the title stops drawing it there.
+let townSeen = true;
+new IntersectionObserver(([e]) => { townSeen = e.isIntersecting; }).observe(document.querySelector('#hero .top'));
+
 // ── The loop: the mills run in real time; drawings change on twos.
 let last = performance.now(), uiAt = 0;
 function frame(now) {
+  if (mode === 'title' && !townSeen) { last = now; return requestAnimationFrame(frame); }
   const dt = Math.min(.1, (now - last) / 1000); last = now;
   for (const w of WORKS) w.f.tick(dt);
   clock += dt;
@@ -808,7 +844,10 @@ function frame(now) {
 }
 
 resize();
+$('hero').focus({ preventScroll: true }); // so Space and the arrow keys scroll the landing page
 // A missing font must not stop the complex: wait for the fonts at most 2.5 s, and carry on if one fails.
 await Promise.race([Promise.allSettled(['17px Limelight', '20px Shrikhand'].map(s => document.fonts.load(s))), new Promise(r => setTimeout(r, 2500))]);
 if (!WORKS[0].f) { newFactories({}, { auto: true, approver: true }); warm(); fit(true); } // a mode chosen while the fonts loaded keeps its factories
+pickLane(); pictures(); // the signpost's arms and the bot's label are set in Limelight
+document.fonts.ready.then(() => { pickLane(); pictures(); }); // again, for fonts that took longer than 2.5 s
 requestAnimationFrame(frame);

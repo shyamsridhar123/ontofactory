@@ -3,21 +3,21 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ontofactory: a software factory you can play</title>
-<meta name="description" content="Play ontofactory, a software factory for enterprise apps, in five short levels drawn like a 1930s rubber hose cartoon. Before any agent writes code, it gets a brief from a map of the business.">
+<title>ontofactory: an experimental software factory for enterprise apps</title>
+<meta name="description" content="ontofactory is an experimental Python software factory for enterprise apps, with an ontology behind every agent and Proof-Driven Development for risky changes. A labeled GitHub issue goes through up to twelve stages while Claude Code agents write its plan, code and fixes. Play it in five short levels drawn like a 1930s rubber hose cartoon.">
 <meta name="theme-color" content="#0E0D0C">
 <link rel="icon" href="favicon.ico" sizes="32x32">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="ontofactory">
-<meta property="og:title" content="ontofactory: a software factory you can play">
-<meta property="og:description" content="Play ontofactory, a software factory for enterprise apps, in five short levels drawn like a 1930s rubber hose cartoon. Before any agent writes code, it gets a brief from a map of the business.">
+<meta property="og:title" content="ontofactory: an experimental software factory for enterprise apps">
+<meta property="og:description" content="ontofactory is an experimental Python software factory for enterprise apps, with an ontology behind every agent and Proof-Driven Development for risky changes. A labeled GitHub issue goes through up to twelve stages while Claude Code agents write its plan, code and fixes. Play it in five short levels drawn like a 1930s rubber hose cartoon.">
 <meta property="og:url" content="https://shyamsridhar123.github.io/ontofactory/">
 <meta property="og:image" content="https://shyamsridhar123.github.io/ontofactory/og.jpg">
 <meta property="og:image:width" content="1280">
 <meta property="og:image:height" content="640">
-<meta property="og:image:alt" content="The ontofactory wordmark over a town drawn as a 1930s rubber hose cartoon: the Larkspur Works mill in the middle, workshops going up on the lots around it, and the Map at the corner.">
+<meta property="og:image:alt" content="The ontofactory wordmark and its tagline, Lights out. Keep the receipts., over three stamps: Software factory, Ontology and Auto Ontology, Proof-Driven Development. Behind them is a town drawn as a 1930s rubber hose cartoon, with the Larkspur Works mill.">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="preload" href="fonts/Shrikhand-Regular.ttf" as="font" type="font/ttf" crossorigin>
 <link rel="preload" href="fonts/Limelight-Regular.ttf" as="font" type="font/ttf" crossorigin>
@@ -87,13 +87,16 @@ body.landing #town { pointer-events: none; }
 }
 :is(.btn, .mode, .chip, input, select, .g-fold):focus-visible { outline: 3px solid var(--white); outline-offset: 2px; box-shadow: 0 0 0 7px var(--ink); }
 
-/* Title screen */
-#hero { position: fixed; inset: 0; z-index: 10; display: grid; align-content: center; padding: 48px 7vw; overflow-y: auto; overscroll-behavior: contain;
-  background: linear-gradient(90deg, rgba(14, 13, 12, .9) 0%, rgba(14, 13, 12, .74) 34%, rgba(14, 13, 12, .2) 72%, rgba(14, 13, 12, .05) 100%); }
+/* The landing page scrolls over the town: a first screen that says what ontofactory is, beside the lane picker, then one band per claim. */
+#hero { position: fixed; inset: 0; z-index: 10; overflow-y: auto; overscroll-behavior: contain; scroll-behavior: smooth; }
+#hero:focus { outline: none; } /* the page's scroller, focused by script so Space and the arrow keys scroll it */
+.top { min-height: 100vh; min-height: 100svh; display: grid; grid-template-columns: minmax(0, 31rem) minmax(0, 27rem); justify-content: space-between; align-items: center; gap: 40px 56px; padding: 48px 7vw;
+  background: linear-gradient(90deg, rgba(14, 13, 12, .9) 0%, rgba(14, 13, 12, .82) 50%, rgba(14, 13, 12, .25) 66%, rgba(14, 13, 12, .4) 100%); }
 .hero-col { max-width: 31rem; display: grid; gap: 20px; }
-.wordmark { margin: 0; font: 400 clamp(58px, 8.5vw, 118px)/.95 Shrikhand, Georgia, serif; color: var(--white); letter-spacing: .005em;
+.wordmark { margin: 0; font: 400 clamp(52px, 6vw, 91px)/.95 Shrikhand, Georgia, serif; color: var(--white); letter-spacing: .005em;
   -webkit-text-stroke: .16em var(--ink); paint-order: stroke fill; text-shadow: .07em .08em 0 var(--ink); padding-bottom: .08em; }
-.lead { margin: 0; font-size: 23px; line-height: 1.36; color: var(--paper); text-wrap: pretty; }
+.lead { margin: 0; font-size: 22px; line-height: 1.36; color: var(--paper); text-wrap: pretty; }
+.lead a { color: var(--white); font-weight: 700; white-space: nowrap; text-decoration-thickness: 2px; text-underline-offset: 4px; }
 .modes { display: grid; gap: 14px; }
 .mode { display: grid; grid-template-columns: 48px 1fr 20px; align-items: center; gap: 14px; text-align: left; padding: 14px 16px; cursor: pointer;
   transition: transform .12s, box-shadow .12s; -webkit-tap-highlight-color: transparent; }
@@ -109,6 +112,109 @@ body.landing #town { pointer-events: none; }
 .fine { margin: 0; font-size: 16px; color: var(--mid); }
 .rise { animation: pop .42s steps(5, end) both; animation-delay: calc(var(--i, 0) * 100ms + 380ms); }
 @keyframes pop { from { opacity: 0; transform: translateY(16px) scale(.96); } 60% { opacity: 1; transform: translateY(-3px) scale(1.02); } to { opacity: 1; transform: none; } }
+.tagline { margin: -8px 0 0; font: var(--lime); font-size: 17px; letter-spacing: .22em; text-transform: uppercase; color: var(--light); }
+code { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-size: .86em; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* A section's label: a real command where one fits, after a small ink square, the way the bff page labels its sections. */
+.cmd, .label { margin: 0; display: flex; align-items: center; gap: 10px; color: var(--light); }
+.cmd::before, .label::before { content: ""; flex: none; width: 11px; height: 11px; border-radius: 2px; background: currentColor; }
+.cmd { font: 600 15px/1.2 ui-monospace, 'Cascadia Mono', Consolas, monospace; }
+.label { font: var(--lime); font-size: 15px; letter-spacing: .2em; text-transform: uppercase; }
+
+/* The lane picker: the router's keyword rule on a title you type, and what each lane asks of agents, a person and the checks. */
+.pick { display: grid; gap: 12px; padding: 20px 22px 18px; }
+.pick .cmd { color: var(--dmid); font-size: 14px; }
+.pick h2 { margin: 0; font: 400 34px/1 Shrikhand, Georgia, serif; color: var(--ink); }
+.l-say { margin: 0; font-size: 18px; line-height: 1.3; color: var(--dark); }
+.pick input { font-size: 18px; }
+.pick .chip { font-size: 15px; }
+.verdict { display: grid; grid-template-columns: 168px 1fr; align-items: center; gap: 12px; }
+#l-sign { width: 168px; height: 140px; }
+.l-lane { margin: 0; font: 400 30px/1 Shrikhand, Georgia, serif; color: var(--ink); }
+.l-why { margin: 6px 0 0; font-size: 17px; line-height: 1.3; color: var(--dark); }
+#l-who dl { margin: 0; display: grid; grid-template-columns: 6.4rem 1fr; gap: 8px 12px; padding: 12px 14px; border-radius: 12px; background: var(--ink); color: var(--white); }
+#l-who dt { font: var(--lime); font-size: 12px; letter-spacing: .14em; text-transform: uppercase; color: var(--light); padding-top: 4px; }
+#l-who dd { margin: 0; font-size: 16px; line-height: 1.32; }
+.l-fine { margin: 0; font-size: 14px; line-height: 1.35; color: var(--dmid); }
+
+/* The bands: one claim each, in ink and paper on the stage grey. */
+.band { padding: 104px 7vw; background: var(--dark); border-top: var(--line) solid var(--ink); }
+.inner { max-width: 70rem; margin: 0 auto; }
+.band h2 { margin: 16px 0 0; max-width: 22ch; font: 400 clamp(38px, 5vw, 60px)/1.02 Shrikhand, Georgia, serif; color: var(--white); text-wrap: balance;
+  -webkit-text-stroke: .14em var(--ink); paint-order: stroke fill; text-shadow: .06em .07em 0 var(--ink); padding-bottom: .06em; }
+.band .h3 { margin: 64px 0 0; font: 400 32px/1.05 Shrikhand, Georgia, serif; color: var(--white); -webkit-text-stroke: .12em var(--ink); paint-order: stroke fill; text-shadow: .05em .06em 0 var(--ink); }
+.sub { margin: 18px 0 0; max-width: 46rem; font-size: 21px; line-height: 1.42; color: var(--pale); text-wrap: pretty; }
+.sub code, .band .fine code { color: var(--white); }
+.band .fine { margin: 18px 0 0; font-size: 16px; line-height: 1.4; color: var(--light); }
+.grid3 { list-style: none; margin: 40px 0 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 22px; }
+.card { padding: 18px 20px 22px; display: grid; align-content: start; gap: 10px; }
+.card canvas { width: 120px; height: 100px; }
+.card .cmd { color: var(--dmid); font-size: 14px; }
+.card h3, .station h3 { margin: 0; font: 400 25px/1.05 Shrikhand, Georgia, serif; color: var(--ink); }
+.card p, .station p { margin: 0; font-size: 17px; line-height: 1.4; color: var(--dark); }
+.card .more { justify-self: start; margin-top: 6px; }
+@media (min-width: 1081px) { .grid3 .card { grid-template-rows: auto auto auto 1fr auto; } }
+.pair { list-style: none; margin: 32px 0 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px; }
+
+/* The line: four stations, twelve stage stamps, and a tab per lane that greys out what the lane skips. */
+.tabs { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 32px; }
+.btn.quiet[aria-pressed="true"] { background: var(--white); color: var(--ink); border-color: var(--ink); box-shadow: 3px 3px 0 var(--ink); }
+.stations { list-style: none; margin: 22px 0 0; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px; counter-reset: st; }
+.station { padding: 16px 18px 20px; display: grid; align-content: start; gap: 12px; counter-increment: st; }
+.station h3 { font-size: 23px; }
+.station h3::before { content: counter(st); display: inline-grid; place-items: center; width: 30px; height: 30px; margin-right: 10px; border-radius: 50%; background: var(--ink); color: var(--white); font: var(--lime); font-size: 14px; vertical-align: 3px; }
+.station p { font-size: 16px; }
+.stages { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.stages li { padding: 5px 10px 4px; border: 2px solid var(--ink); border-radius: 8px; background: var(--paper); color: var(--ink); font: var(--lime); font-size: 13px; letter-spacing: .12em; text-transform: uppercase; }
+.stages li.skip { opacity: .4; border-style: dashed; text-decoration: line-through; }
+.line-note { margin: 18px 0 0; font-size: 18px; color: var(--pale); }
+
+/* The guards: the README's table on paper, and the open gaps on a title-card plate. */
+.scroll { margin-top: 36px; overflow-x: auto; padding: 6px 8px; }
+.scroll table { width: 100%; min-width: 44rem; border-collapse: collapse; color: var(--ink); }
+.scroll th { padding: 12px 14px; text-align: left; font: var(--lime); font-size: 13px; letter-spacing: .14em; text-transform: uppercase; color: var(--dmid); border-bottom: var(--line) solid var(--ink); }
+.scroll td { padding: 12px 14px; font-size: 16px; line-height: 1.35; vertical-align: top; border-top: 1.5px solid var(--pale); }
+.scroll td:first-child { font-weight: 700; white-space: nowrap; }
+.scroll td code { white-space: nowrap; }
+.gaps { margin-top: 26px; }
+.gaps > .rule { padding: 18px 24px 20px; }
+.gaps h3 { margin: 0; font: var(--lime); font-size: 15px; letter-spacing: .14em; text-transform: uppercase; }
+.gaps ul { margin: 10px 0 0; padding-left: 20px; display: grid; gap: 6px; font-size: 17px; line-height: 1.38; color: var(--pale); }
+
+/* Proof before code: the receipt's five labels as stamps, and Bend's four steps. */
+.labels { list-style: none; margin: 32px 0 0; padding: 0; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 14px; }
+.labels li { padding: 14px 14px 16px; display: grid; align-content: start; gap: 10px; border-radius: 16px; box-shadow: 4px 4px 0 var(--ink); }
+.labels b { justify-self: start; padding: 5px 10px 4px; border: 2.5px solid var(--ink); border-radius: 8px; font: var(--lime); font-size: 15px; letter-spacing: .14em; text-transform: uppercase; transform: rotate(-4deg); }
+.labels span { font-size: 15px; line-height: 1.35; color: var(--dark); }
+.steps { list-style: none; margin: 26px 0 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; counter-reset: step; }
+.steps li { position: relative; padding: 18px 20px 20px 66px; font-size: 17px; line-height: 1.42; color: var(--dark); counter-increment: step; }
+.steps li::before { content: counter(step); position: absolute; left: 18px; top: 16px; width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; background: var(--ink); color: var(--white); font: var(--lime); font-size: 16px; }
+
+/* Play: the level buttons, in the title screen's style. */
+.levels { list-style: none; margin: 36px 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr)); gap: 18px; }
+.levels .mode { width: 100%; height: 100%; }
+.glyph.num { font: 400 24px/1 Shrikhand, Georgia, serif; }
+
+/* Try it: the quickstart on an ink slate, the warning on paper, and the docs. */
+.code { margin: 28px 0 0; padding: 18px 20px; border-radius: 16px; background: var(--ink); color: var(--white); box-shadow: inset 0 0 0 1.5px var(--dmid); overflow-x: auto; font: 15px/1.6 ui-monospace, 'Cascadia Mono', Consolas, monospace; }
+.code code { font-size: inherit; }
+.code.out { margin-top: 12px; color: var(--light); }
+.warn { margin-top: 26px; padding: 16px 20px; }
+.warn p { margin: 0; font-size: 17px; line-height: 1.4; color: var(--dark); }
+.docs, .plays { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 26px; }
+.foot { padding: 40px 7vw 56px; background: var(--plate); color: var(--light); font-size: 15px; line-height: 1.5; text-align: center; border-top: var(--line) solid var(--ink); }
+.foot p { margin: 4px 0; }
+
+@media (max-width: 1080px) {
+  .top { grid-template-columns: minmax(0, 34rem); justify-content: start; background: rgba(14, 13, 12, .78); }
+  .wordmark { font-size: clamp(52px, 8.5vw, 91px); }
+  .grid3 { grid-template-columns: 1fr; }
+  .grid3 .card { grid-template-columns: 120px 1fr; column-gap: 18px; }
+  .grid3 .card canvas { grid-row: span 4; }
+  .stations { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .labels { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
 
 /* The HUD: the guide card and three tools. Folded, the guide leaves a pill by the tools that names the step. Everything else lives in the town. */
 #hud { position: fixed; inset: 0; z-index: 8; pointer-events: none; }
@@ -203,10 +309,18 @@ dialog .q { font-size: 23px; line-height: 1.28; color: var(--ink); margin: 0; te
 .stamp { display: inline-block; margin-top: 14px; padding: 6px 14px; border: 3px solid var(--ink); border-radius: 8px; font: var(--lime); font-size: 22px; letter-spacing: .16em; transform: rotate(-6deg); animation: pop .28s steps(4, end); }
 
 @media (max-width: 720px) {
-  #hero { background: rgba(14, 13, 12, .78); padding: 32px 20px; align-content: start; }
+  .top { padding: 32px 20px 56px; align-content: start; }
   .wordmark { font-size: 13vw; }
   .lead { font-size: 20px; }
   .row { grid-template-columns: 1fr; }
+  .band { padding: 64px 20px; }
+  .grid3 .card { grid-template-columns: 1fr; }
+  .grid3 .card canvas { grid-row: auto; }
+  .stations, .steps, .labels, .pair { grid-template-columns: 1fr; }
+  .verdict { grid-template-columns: 120px 1fr; }
+  #l-who dl { grid-template-columns: 1fr; row-gap: 2px; }
+  #l-who dt:not(:first-child) { padding-top: 10px; }
+  #l-sign { width: 120px; height: 100px; }
   .tools { top: 10px; right: 10px; left: 10px; justify-content: flex-end; }
   .pill { font-size: 12px; letter-spacing: .06em; padding: 0 12px; margin-right: 2px; }
   .guide { top: 64px; left: 10px; right: 10px; width: auto; }
@@ -220,6 +334,7 @@ dialog .q { font-size: 23px; line-height: 1.28; color: var(--ink); margin: 0; te
 }
 @media (prefers-reduced-motion: reduce) {
   .film::before, .film::after, .rise, dialog[open], .stamp { animation: none !important; }
+  #hero { scroll-behavior: auto; }
   .iris { display: none; }
 }
 </style>
@@ -227,28 +342,270 @@ dialog .q { font-size: 23px; line-height: 1.28; color: var(--ink); margin: 0; te
 <body class="landing">
 <canvas id="town" role="img" aria-label="A town drawn as a 1930s rubber hose cartoon. Each mill stands in the middle of eight lots, and every issue builds a workshop on one of them."></canvas>
 
-<main id="hero">
-  <div class="hero-col">
-    <h1 class="wordmark rise" style="--i:0">ontofactory</h1>
-    <p class="lead rise" style="--i:1">Play a software factory. Before any agent writes code, the Map of the business hands it a brief.</p>
-    <div class="modes">
-      <button class="mode paper rise" style="--i:2" id="go-levels">
-        <span class="glyph"><svg class="play" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l12.5-7.5a1 1 0 0 0 0-1.72L8.5 3.64A1 1 0 0 0 7 4.5Z"/></svg></span>
-        <span><b>Start with level 1 of 5</b><span>The brief: write an issue the Map understands.</span></span>
-        <svg class="arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg>
-      </button>
-      <button class="mode paper second rise" style="--i:3" id="go-free">
-        <span class="glyph"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v4h4M9.5 12h6M9.5 16h4"/></svg></span>
-        <span><b>Free shift</b><span>Both mills and every stage. Answer what waits for you.</span></span>
-        <svg class="arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg>
-      </button>
+<main id="hero" tabindex="-1">
+  <div class="top">
+    <div class="hero-col">
+      <h1 class="wordmark rise" style="--i:0">ontofactory</h1>
+      <p class="tagline rise" style="--i:1">Lights out. Keep the receipts.</p>
+      <p class="lead rise" style="--i:2">An experimental Python <a href="#line">software factory</a> for enterprise apps. A labeled GitHub issue goes through up to twelve stages, and Claude Code agents, briefed from an <a href="#ontology">ontology</a> of the app, write its plan, code and fixes. Risky changes follow <a href="#pdd">Proof-Driven Development</a>: the spec comes before the code.</p>
+      <div class="modes">
+        <button class="mode paper rise" style="--i:3" id="go-levels">
+          <span class="glyph"><svg class="play" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l12.5-7.5a1 1 0 0 0 0-1.72L8.5 3.64A1 1 0 0 0 7 4.5Z"/></svg></span>
+          <span><b>Start with level 1 of 5</b><span>Five short levels in your browser, one decision each.</span></span>
+          <svg class="arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg>
+        </button>
+      </div>
+      <div class="row rise" style="--i:4">
+        <button class="btn" id="b-film" type="button">Watch the film</button>
+        <a class="btn" href="https://github.com/shyamsridhar123/ontofactory">Source on GitHub</a>
+      </div>
     </div>
-    <div class="row rise" style="--i:4">
-      <button class="btn" id="b-film" type="button">Watch the film</button>
-      <a class="btn" href="https://github.com/shyamsridhar123/ontofactory">Source on GitHub</a>
-    </div>
-    <p class="fine rise" style="--i:5">A simulation in your browser. Nothing is sent to GitHub.</p>
+
+    <section class="pick paper rise" style="--i:5" id="lanes" aria-labelledby="lanes-title">
+      <p class="cmd"><code>ontofactory route</code></p>
+      <h2 id="lanes-title">Which lane?</h2>
+      <p class="l-say">The router reads the issue, never the code. Type a title or pick one.</p>
+      <label class="sr" for="l-title">Issue title</label>
+      <input id="l-title" maxlength="120" autocomplete="off" value="Round invoice totals to the nearest cent">
+      <div class="chips">
+        <button class="chip" type="button">Fix the typo in the delivery note footer</button>
+        <button class="chip" type="button">Round invoice totals to the nearest cent</button>
+        <button class="chip" type="button">Who can see supplier prices?</button>
+      </div>
+      <div class="verdict">
+        <canvas id="l-sign" width="480" height="400" aria-hidden="true"></canvas>
+        <div aria-live="polite">
+          <p class="l-lane" id="l-lane">Proof lane</p>
+          <p class="l-why" id="l-why">It says invoice, totals and cent.</p>
+        </div>
+      </div>
+      <div id="l-who">
+        <dl data-lane="test" hidden>
+          <dt>Agents</dt><dd>Write a short plan and the code, and fix what fails, with a bounded number of tries.</dd>
+          <dt>A person</dt><dd>Answers no decision cards. Approves the pull request, unless a sandbox approver is set.</dd>
+          <dt>Checks</dt><dd>Repository tests, static checks and the seven check rules. No proof is attempted.</dd>
+        </dl>
+        <dl data-lane="proof">
+          <dt>Agents</dt><dd>Write requirements, decision cards, an executable spec and frozen checks, then the code.</dd>
+          <dt>A person</dt><dd>Answers every decision card before any code is written.</dd>
+          <dt>Checks</dt><dd>Tests, plus proof checks of the spec. The receipt labels each requirement.</dd>
+        </dl>
+        <dl data-lane="human" hidden>
+          <dt>Agents</dt><dd>None yet. The issue stops after route.</dd>
+          <dt>A person</dt><dd>Decides what happens to it next.</dd>
+          <dt>Checks</dt><dd>None run until a person decides.</dd>
+        </dl>
+      </div>
+      <p class="l-fine">This card runs the keyword rule, ontofactory's <code>rule</code> backend. The full router also asks a model: Microsoft Decision-1.1 when its endpoint is set, or else a local model. By default the router can raise the keyword lane but never lower it.</p>
+    </section>
   </div>
+
+  <section class="band" id="what" aria-labelledby="what-title">
+    <div class="inner">
+      <p class="label">At its core</p>
+      <h2 id="what-title">What makes it different.</h2>
+      <p class="sub">Claude Code agents write the plan, the code and the fixes, with Claude models deployed in Microsoft Foundry. Three ideas decide what they work from and what they have to prove.</p>
+      <ul class="grid3">
+        <li class="card paper">
+          <canvas id="p-note" width="240" height="200" aria-hidden="true"></canvas>
+          <p class="cmd"><code>ontofactory shift</code></p>
+          <h3>A software factory.</h3>
+          <p>A labeled GitHub issue goes down one line of twelve stages, from intake to the smoke test. A router reads the issue and picks its lane: tests, a proof, or a person first.</p>
+          <a class="btn more" href="#line">See the line</a>
+        </li>
+        <li class="card paper">
+          <canvas id="p-map" width="240" height="200" aria-hidden="true"></canvas>
+          <p class="cmd"><code>ontofactory brief</code></p>
+          <h3>An ontology of your app.</h3>
+          <p>Every agent gets a brief from one map of the app's records, fields, roles and rules. NVIDIA Auto Ontology can propose more terms from a database, and a person certifies each one before it reaches a brief.</p>
+          <a class="btn more" href="#ontology">See the map</a>
+        </li>
+        <li class="card paper">
+          <canvas id="p-bot" width="240" height="200" aria-hidden="true"></canvas>
+          <p class="cmd"><code>ontofactory receipt</code></p>
+          <h3>Proof-Driven Development.</h3>
+          <p>For a change that touches money or access, the spec and its checks come first, and a person answers the decision cards before any code is written. The receipt labels each requirement.</p>
+          <a class="btn more" href="#pdd">See the receipt</a>
+        </li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="band" id="line" aria-labelledby="line-title">
+    <div class="inner">
+      <p class="label">Software factory</p>
+      <h2 id="line-title">One line, twelve stages.</h2>
+      <p class="sub"><code>ontofactory shift</code> is one pass of the factory, and each pass moves at most one item on. A scheduled task can run a shift every 30 minutes. A wait or a failure stops the run.</p>
+      <div class="tabs" role="group" aria-label="Lane">
+        <button class="btn quiet" type="button" data-lane="test" aria-pressed="false" data-note="The test lane skips decide, so there are no decision cards to answer.">Test lane</button>
+        <button class="btn quiet" type="button" data-lane="proof" aria-pressed="true" data-note="The proof lane runs all twelve stages.">Proof lane</button>
+        <button class="btn quiet" type="button" data-lane="human" aria-pressed="false" data-note="A human-lane issue stops after route and waits for a person.">Human lane</button>
+      </div>
+      <ol class="stations">
+        <li class="station paper">
+          <h3>Take it in</h3>
+          <ol class="stages"><li data-stage="intake">intake</li><li data-stage="route">route</li></ol>
+          <p>Reads the issue, then picks its lane and work type.</p>
+        </li>
+        <li class="station paper">
+          <h3>Plan</h3>
+          <ol class="stages"><li data-stage="plan">plan</li><li data-stage="decide">decide</li></ol>
+          <p>Agents draft the requirements and a build plan. In the proof lane, a person answers the decision cards.</p>
+        </li>
+        <li class="station paper">
+          <h3>Build and check</h3>
+          <ol class="stages"><li data-stage="implement">implement</li><li data-stage="verify">verify</li><li data-stage="pr">pr</li><li data-stage="ci">ci</li></ol>
+          <p>An agent writes the code on the item's own branch. Verify runs the checks, and the pull request carries the receipt.</p>
+        </li>
+        <li class="station paper">
+          <h3>Ship</h3>
+          <ol class="stages"><li data-stage="approve">approve</li><li data-stage="merge">merge</li><li data-stage="deploy">deploy</li><li data-stage="smoke">smoke</li></ol>
+          <p>An approval, a squash merge, the deploy command, and a smoke test that can roll the release back.</p>
+        </li>
+      </ol>
+      <p class="line-note" id="line-note" aria-live="polite">The proof lane runs all twelve stages.</p>
+      <ul class="pair">
+        <li class="card paper">
+          <p class="cmd"><code>ontofactory route</code></p>
+          <h3>Routing reads the issue text.</h3>
+          <p>Microsoft Decision-1.1 reads the issue's title, body and labels, and no code. It answers three questions: the work type, the lane, and whether the change touches money or access. A keyword rule sets the floor.</p>
+        </li>
+        <li class="card paper">
+          <p class="cmd"><code>ontofactory replay</code></p>
+          <h3>A log you can replay.</h3>
+          <p>Each stage attempt, route decision, agent call, human action, push and CI round adds a line to <code>factory-runs/attempts.jsonl</code>, and each line holds the sha256 of the line before it. Replay recomputes the decisions with no call to GitHub or Decision-1.1, and prints match or MISMATCH for each line.</p>
+        </li>
+      </ul>
+      <div class="plays">
+        <button class="btn" type="button" data-level="1"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l12.5-7.5a1 1 0 0 0 0-1.72L8.5 3.64A1 1 0 0 0 7 4.5Z"/></svg>Play level 2: Three lanes</button>
+        <button class="btn" type="button" data-level="3"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l12.5-7.5a1 1 0 0 0 0-1.72L8.5 3.64A1 1 0 0 0 7 4.5Z"/></svg>Play level 4: Ship it</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="band" id="ontology" aria-labelledby="onto-title">
+    <div class="inner">
+      <p class="label">Ontology and Auto Ontology</p>
+      <h2 id="onto-title">One map for every agent.</h2>
+      <p class="sub">ontofactory builds two maps of an app: a code graph from its source, and an ontology of its entities, fields, roles, lifecycle events, requirements and contracts. Every agent gets a brief from the ontology, and the seven check rules read both maps and the diff. <code>ontofactory brief</code> prints the brief an agent gets for a given text. Adapters for Frappe, Django and SQL read the app's declarations from files and never run its code.</p>
+      <h3 class="h3">Auto Ontology proposes, a person decides</h3>
+      <p class="sub">NVIDIA Auto Ontology reads a database and proposes what its tables and columns mean. Only a person's decision lets a proposed term into a brief: in the project's research, model-proposed aliases lowered held-out hit@3 from 74.2% to 66.0%.</p>
+      <ol class="steps">
+        <li class="paper">A harvest runs Auto Ontology on a SQLite database of fictitious or masked data, in a container whose one way out is a model gateway.</li>
+        <li class="paper"><code>infer normalize</code> turns what it found into facts: terms, descriptions, joins and PII tags. A join that passes a value test on the data counts as confirmed.</li>
+        <li class="paper">A person certifies or rejects each fact with <code>infer certify</code> or <code>infer reject</code>.</li>
+        <li class="paper">The next ontology build adds the certified facts and the confirmed joins, and never calls a model. If a later harvest changes a fact, its certification lapses and the fact goes back to the queue.</li>
+      </ol>
+      <p class="fine"><code>ontology export</code> writes the ontology, its OWL schema or its SHACL shapes as RDF.</p>
+      <div class="plays">
+        <button class="btn" type="button" data-level="0"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l12.5-7.5a1 1 0 0 0 0-1.72L8.5 3.64A1 1 0 0 0 7 4.5Z"/></svg>Play level 1: The brief</button>
+        <button class="btn" type="button" data-level="4"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l12.5-7.5a1 1 0 0 0 0-1.72L8.5 3.64A1 1 0 0 0 7 4.5Z"/></svg>Play level 5: Auto Ontology</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="band" id="pdd" aria-labelledby="pdd-title">
+    <div class="inner">
+      <p class="label">Proof-Driven Development</p>
+      <h2 id="pdd-title">The spec comes before the code.</h2>
+      <p class="sub">Python is the default for Proof-Driven Development. In the proof lane, plan writes the requirements, the decision cards, an executable spec and frozen checks, and a person answers every decision card before implement starts.</p>
+      <p class="sub">Verify then checks the code against the spec, on every input when the inputs are finite and number 2,000,000 or fewer, and tries mutants of the code to catch a clause that checks nothing. The pull request carries a receipt, and each requirement takes the weakest label among its evidence. <code>ontofactory receipt</code> proves an item and prints its receipt.</p>
+      <ul class="labels">
+        <li class="paper"><b>proved</b><span>Every input in the declared finite domain was checked.</span></li>
+        <li class="paper"><b>checked</b><span>A search found no counterexample. This is not a proof.</span></li>
+        <li class="paper"><b>trusted</b><span>An assumed contract at a boundary, paired with a named test that passed.</span></li>
+        <li class="paper"><b>uncovered</b><span>No evidence.</span></li>
+        <li class="paper"><b>refuted</b><span>A counterexample, a clause that raised, or a failing trusted test.</span></li>
+      </ul>
+      <div class="plays">
+        <button class="btn" type="button" data-level="2"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l12.5-7.5a1 1 0 0 0 0-1.72L8.5 3.64A1 1 0 0 0 7 4.5Z"/></svg>Play level 3: The card</button>
+      </div>
+      <h3 class="h3">Bend, for components you enroll</h3>
+      <p class="sub">Bend is a separate path for explicitly enrolled components. Enrollment makes it mandatory, whatever lane the router picks.</p>
+      <ol class="steps">
+        <li class="paper">A person reviews the laws about the Bend function, the decision cards and the frozen checks, then approves both digests outside the app's checkout.</li>
+        <li class="paper">Isolated agents write the component, its Python glue and the proof. The pinned BendTT kernel, built from Bend's Lean source, checks the committed proof.</li>
+        <li class="paper">The factory compiles the source to a Linux/amd64 CPU executable. Frozen boundary tests and repository tests exercise the app, including a test that fails on the previous product and passes on the candidate.</li>
+        <li class="paper">Protected host evidence backs the receipt. A separately authorized release needs a fresh check of the pull request head, a human review and a matching merge.</li>
+      </ol>
+      <p class="fine">The receipt separates <code>bend-proved</code> laws from <code>runtime-tested</code> requirements. Compilation is trusted, and no GPU is needed.</p>
+    </div>
+  </section>
+
+  <section class="band" id="guards" aria-labelledby="guards-title">
+    <div class="inner">
+      <p class="label">Lights out</p>
+      <h2 id="guards-title">Nobody watching, guards on.</h2>
+      <p class="sub">A shift starts nothing until <code>[intake] allow</code> and <code>[engine] day_cap_usd</code> are set, plus <code>usd_per_mtok</code> in the agent cell. In a Python sandbox with <code>[approval] approver</code> set, test-lane work can merge and deploy with no person present. A proof-lane item still waits for a person at decide.</p>
+      <div class="scroll paper">
+        <table>
+          <thead><tr><th scope="col">Guard</th><th scope="col">Setting</th><th scope="col">What it does</th></tr></thead>
+          <tbody>
+            <tr><td>Intake filter</td><td><code>[intake] allow</code></td><td>Takes an issue only when an allowed login opened it and added the <code>factory:go</code> label.</td></tr>
+            <tr><td>Agent cell</td><td><code>[engine] cell</code></td><td>Runs each agent call in a container with no credential, on a copy of the checkout without <code>.git</code>.</td></tr>
+            <tr><td>Model gateway</td><td><code>[engine] cell</code></td><td>Is the agent cell's one way out, and passes model calls to the allowed deployments only. With <code>usd_per_mtok</code> set, it meters each reply and refuses calls at the day cap plus 10 USD.</td></tr>
+            <tr><td>Python prove cell</td><td><code>[engine] cell</code></td><td>Runs the Python contract checks with no network and no credential.</td></tr>
+            <tr><td>GitHub App</td><td><code>[project] github_app</code>, <code>[ci] command</code></td><td>Posts the <code>factory-ci</code> check run. The larkspur-erp ruleset requires that check from the App.</td></tr>
+            <tr><td>Release guard</td><td><code>[smoke] command</code>, <code>[deploy] good_command</code>, <code>rollback_command</code></td><td>Brings back the last good release when smoke fails.</td></tr>
+            <tr><td>STOP and day cap</td><td><code>~/.ontofactory/STOP</code>, <code>[engine] day_cap_usd</code></td><td>STOP stops a shift, a stage or an agent call before it starts. The day cap refuses agent calls once the UTC day's calls cost that much.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="gaps plate"><div class="rule">
+        <h3>Three gaps are still open on the Python sandbox path</h3>
+        <ul>
+          <li>The larkspur-erp test and smoke containers can reach services on the host's loopback.</li>
+          <li>Agent code in the Python prove cell can still change the clause verdicts that the cell reports.</li>
+          <li>A rollback does not undo a migration that the failed release ran.</li>
+        </ul>
+      </div></div>
+    </div>
+  </section>
+
+  <section class="band" id="play" aria-labelledby="play-title">
+    <div class="inner">
+      <p class="label">In your browser</p>
+      <h2 id="play-title">Play the factory.</h2>
+      <p class="sub">Five short levels, one decision each. The two mills stand for two apps: Larkspur Field Supply's ERP on Frappe, and Cedar Ridge's old order database. Both firms are fictitious, and nothing is sent to GitHub.</p>
+      <ol class="levels">
+        <li><button class="mode paper" type="button" data-level="0"><span class="glyph num">1</span><span><b>The brief</b><span>Write an issue the Map understands.</span></span><svg class="arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg></button></li>
+        <li><button class="mode paper" type="button" data-level="1"><span class="glyph num">2</span><span><b>Three lanes</b><span>Send an issue down each lane.</span></span><svg class="arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg></button></li>
+        <li><button class="mode paper" type="button" data-level="2"><span class="glyph num">3</span><span><b>The card</b><span>Settle the case the issue left open.</span></span><svg class="arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg></button></li>
+        <li><button class="mode paper" type="button" data-level="3"><span class="glyph num">4</span><span><b>Ship it</b><span>Approve the pull request and ship it.</span></span><svg class="arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg></button></li>
+        <li><button class="mode paper" type="button" data-level="4"><span class="glyph num">5</span><span><b>Auto Ontology</b><span>Get the credit limit issue a brief.</span></span><svg class="arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg></button></li>
+        <li><button class="mode paper second" type="button" id="go-free"><span class="glyph"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v4h4M9.5 12h6M9.5 16h4"/></svg></span><span><b>Free shift</b><span>Both mills run every stage. Answer what waits for you.</span></span><svg class="arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg></button></li>
+      </ol>
+    </div>
+  </section>
+
+  <section class="band" id="try" aria-labelledby="try-title">
+    <div class="inner">
+      <p class="cmd"><code>uv run ontofactory route</code></p>
+      <h2 id="try-title">Route your first issue.</h2>
+      <p class="sub">You need Python 3.11 or later and uv. This quickstart needs no Bend, no Docker and no service, because the local router model runs on your machine.</p>
+      <pre class="code"><code>git clone https://github.com/shyamsridhar123/ontofactory.git
+cd ontofactory
+uv sync
+uv run ontofactory route --backend local \
+  "Approval before big discounts go out on Sales Orders" --body "Above 10% needs a Sales Manager"</code></pre>
+      <pre class="code out"><code>CLI-1: lane proof (set by keyword), work type feature, abstained False, backend local</code></pre>
+      <div class="warn paper">
+        <span class="tag">Warning</span>
+        <p>ontofactory is experimental and is not ready for production use. Its commands, files and settings can change in any version. Use a sandbox you are authorized to change. The MIT License provides no warranty.</p>
+      </div>
+      <div class="docs">
+        <a class="btn" href="https://github.com/shyamsridhar123/ontofactory/blob/main/docs/getting-started.md">Getting started</a>
+        <a class="btn" href="https://github.com/shyamsridhar123/ontofactory/blob/main/docs/architecture.md">Architecture</a>
+        <a class="btn" href="https://github.com/shyamsridhar123/ontofactory/blob/main/docs/how-it-works.md">How it works</a>
+        <a class="btn" href="https://github.com/shyamsridhar123/ontofactory/blob/main/docs/commands.md">Commands</a>
+      </div>
+    </div>
+  </section>
+
+  <footer class="foot">
+    <p>ontofactory's own code is under the MIT License, and its vendored Auto Ontology code keeps the Apache License 2.0. <a href="https://github.com/shyamsridhar123/ontofactory">Source on GitHub</a> · <a href="https://github.com/shyamsridhar123/ontofactory/blob/gh-pages/CREDITS">Credits</a></p>
+    <p>The levels are a simulation in your browser. Their timings and odds are made up.</p>
+  </footer>
 </main>
 
 <div id="hud" hidden>
