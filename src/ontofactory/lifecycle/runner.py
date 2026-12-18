@@ -53,9 +53,10 @@ whose raw events hold a credential shape, and a call during which a file the git
 as systemic: no other agent call starts, nothing the call changed is committed, and the stage fails with evidence that
 starts `systemic:` and names the call's line once it is written. The git guard watches the files that tell a person's
 git which config and hooks to use. In git's common folder, which run() asks git for once, these are config,
-config.worktree, commondir and every file under hooks/. In each folder under its worktrees/ they are commondir and
-config.worktree. The checkout's .git counts too when it is a file. In a linked worktree the common folder is the main
-clone's .git. Agent-written code also runs outside agent calls, and a repository's own commands may run it on the
+config.worktree, commondir and every file under hooks/. Under its worktrees/ they are each folder, with the commondir
+and config.worktree in it. The checkout's .git counts too when it is a file. In a linked worktree the common folder is
+the main clone's .git. A checkout whose own git folder is neither the common folder nor one under its worktrees/ is
+refused. Agent-written code also runs outside agent calls, and a repository's own commands may run it on the
 host (docs/DESIGN.md, "Where agent-written code runs"), so these files must stay as run() found them: a change seen
 before a call starts refuses the call, and one seen when a stage ends fails the stage, both as systemic. The runner's
 own git writes none of them, except the check cell's folder under worktrees/, which it removes within the ci stage.
@@ -451,7 +452,10 @@ class Runner:
         self._stop = self._stopped = None  # a rerun after a systemic stop is the protocol's to decide
         self._paused = False
         self._git_common = None  # asked again for this run
-        self._git_seen = self._git_state()
+        try:
+            self._git_seen = self._git_state()
+        except StageError as exc:  # before any stage: a refusal like the others here, which cli.main reports
+            raise ValueError(str(exc)) from exc
         person = self._person(approver_kind, active_minutes)
         if restart_from is not None and restart_from not in STAGES:  # observe is recorded once, and always kept
             raise ValueError(f"unknown stage {restart_from!r}; expected one of {', '.join(STAGES)}")
@@ -1980,19 +1984,28 @@ class Runner:
         (_git_proc). A commondir or a .git file sends git to the folder it names. The common folder is asked for once
         per run, so a pointer file rewritten later cannot move what this reads. Its files are named from the folder
         that holds it, so .git/hooks/post-checkout is the main clone's in a linked worktree. A reply that names no
-        folder refuses the run, since nothing read there could change. A file that cannot be read, held locked by a
-        process an agent started, say, reads as its error, so it shows as a change."""
+        folder refuses the run, since nothing read there could change. So does a checkout whose own git folder is
+        neither the common folder nor one under its worktrees/: the commondir there, which names the common folder,
+        would go unwatched. Each folder under worktrees/ counts too, so one that git removes only in part shows. A file
+        that cannot be read, held locked by a process an agent started, say, reads as its error, so it shows as a
+        change."""
         if self._git_common is None:  # without --path-format, which git before 2.31 echoes in its reply
             common = self.repo / self._git("rev-parse", "--git-common-dir")  # a relative reply is from the checkout
             if not common.is_dir():  # as when git echoes an option it does not know
                 raise StageError(f"git rev-parse --git-common-dir named no folder ({common}), so the git guard "
                                  "cannot watch git's config and hooks")
+            here = (self.repo / self._git("rev-parse", "--git-dir")).resolve()
+            if here != common.resolve() and here.parent != (common / "worktrees").resolve():
+                raise StageError(f"this checkout's git folder ({here}) is neither the common folder ({common}) nor "
+                                 "one under its worktrees/, so the git guard cannot watch the commondir there")
             self._git_common = common
         common = self._git_common
+        worktrees = [p for p in (common / "worktrees").glob("*") if p.is_dir()]
         files = [common / "config", common / "config.worktree", common / "commondir",
                  *(p for p in (common / "hooks").rglob("*") if p.is_file()),
-                 *(p / name for p in (common / "worktrees").glob("*") for name in ("commondir", "config.worktree"))]
+                 *(p / name for p in worktrees for name in ("commondir", "config.worktree"))]
         state = {p.relative_to(common.parent).as_posix(): _state_bytes(p) for p in files}
+        state |= {p.relative_to(common.parent).as_posix(): b"folder" for p in worktrees}
         if (dot_git := self.repo / ".git").is_file():
             state[".git"] = _state_bytes(dot_git)
         return state
@@ -2106,8 +2119,10 @@ class Runner:
                                   env=safe_env, stdin=subprocess.DEVNULL,
                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         # an agent can write .git/hooks; the runner's own git never runs them or an fsmonitor, and is git from PATH,
-        # never a git.exe in the folder the factory runs from (resolve_program)
-        hardened = ["-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false"]
+        # never a git.exe in the folder the factory runs from (resolve_program). It starts no automatic maintenance
+        # either, since a worktree prune there changes files the git guard watches.
+        hardened = ["-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false",
+                    "-c", "maintenance.auto=false", "-c", "gc.auto=0"]
         return subprocess.run([*resolve_program(["git"]), *hardened, *args], cwd=self.repo, capture_output=True,
                               encoding="utf-8", errors="replace", env=env, stdin=subprocess.DEVNULL,
                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))

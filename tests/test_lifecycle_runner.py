@@ -2943,11 +2943,12 @@ def test_a_changed_git_config_or_hook_stops_the_run(f, path):
 
 def test_a_git_reply_that_names_no_common_folder_refuses_the_run(f, monkeypatch):
     """A git that does not know an option echoes it, so its reply names no folder. A guard that read files under that
-    reply would see no change, so the run does not start."""
+    reply would see no change, so the run does not start. Like the runner's other refusals at run start, it is a
+    ValueError, which cli.main reports with exit code 2."""
     ask = runner_mod.Runner._git
     monkeypatch.setattr(runner_mod.Runner, "_git", lambda self, *args, **kwargs: (
         "--git-common-dir" if args == ("rev-parse", "--git-common-dir") else ask(self, *args, **kwargs)))
-    with pytest.raises(runner_mod.StageError, match="named no folder"):
+    with pytest.raises(ValueError, match="named no folder"):
         f.runner().run("LFS-1", issue=1)
     assert f.engine.calls == []
 
