@@ -197,7 +197,7 @@ ontofactory receipt SALE --repo TARGET
 
 `merged_by_approver` counts each merged item once, by the `approver_kind` of its last approval line in the factory log: `person`, `simulated` or `agent`. A merged item with no approval line counts as `unknown`. A merged item whose last approval line names another kind, or no kind, counts as `unknown` too. The four counts add up to `merged`.
 
-`metrics` cannot read a factory log with a broken hash chain or a cut-off last line. It cannot read a log that another process holds open, either. It then counts every merged item as `unknown`, and `factory_log_error` gives the reason. The other figures in `summary` do not use the factory log, so they do not change. For a readable or missing log, `factory_log_error` is `null`.
+`metrics` cannot read a factory log with a broken hash chain or a cut-off last line. It cannot read a log on Windows that another process has locked, or holds open without read sharing, either. It then counts every merged item as `unknown`, and `factory_log_error` gives the reason. The other figures in `summary` do not use the factory log, so they do not change. For a readable or missing log, `factory_log_error` is `null`.
 
 Under `fingerprints`, `metrics` counts the [fingerprints](DESIGN.md#verification) on the fix lines of the factory log, one for each failed verify attempt that the fix agent got. Each fingerprint gets `attempts`, the number of fix lines that name it, and `items`, the number of items with those lines. The last failed attempt of a verify that gave up got no fix call, so `attempts` leaves it out. A fix line without an item counts under no fingerprint. A log that cannot be read, such as one with a broken hash chain, leaves only an `error` under `fingerprints`.
 
