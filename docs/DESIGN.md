@@ -399,7 +399,7 @@ Git runs a hook, or an fsmonitor that a config sets, the next time a person uses
 
 The guard does not watch a hooks folder that `core.hooksPath` names, the operator's global config, the `.git` files of other worktrees, submodule git folders or `include.path` targets.
 
-A person's own git can stop a run too. When a person changes the clone's config (`git config`, `git push -u`) or adds or removes a worktree during a run, the run stops as systemic. For a run in a linked worktree, this includes changes in the main clone. The automatic maintenance that a person's commit can start can stop a run too, since it removes worktrees that expired. The runner's own git turns automatic maintenance off.
+A person's own git can stop a run too. When a person changes the clone's config (`git config`, `git push -u`) or adds or removes a worktree during a run, the run stops as systemic. For a run in a linked worktree, this includes changes in the main clone. The automatic maintenance that a person's commit can start can stop a run too, since it removes a folder under `worktrees/` that expired or that git cannot use. The runner's own git turns automatic maintenance off.
 
 The [check cell](#guards-for-runs-with-no-person) adds a worktree in the ci stage and removes it before the stage ends. When git cannot remove it, the ci evidence names the check cell's worktree. If its folder stays under `worktrees/`, even with some of its files gone, the ci stage fails as systemic. The check cell of another run, in a checkout that shares the common folder, can stop a run the same way. An example is a person's run in the main clone during a shift's run in a linked worktree.
 
