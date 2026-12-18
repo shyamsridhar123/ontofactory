@@ -56,7 +56,8 @@ git which config and hooks to use. In git's common folder, which run() asks git 
 config.worktree, commondir and every file under hooks/. Under its worktrees/ they are each folder, with the commondir
 and config.worktree in it. The checkout's .git counts too when it is a file. In a linked worktree the common folder is
 the main clone's .git. A checkout whose own git folder is neither the common folder nor one under its worktrees/ is
-refused. Agent-written code also runs outside agent calls, and a repository's own commands may run it on the
+refused. So is a run with GIT_DIR in its environment: outside a Bend lease the runner's git follows it, and a person's
+git does not. Agent-written code also runs outside agent calls, and a repository's own commands may run it on the
 host (docs/DESIGN.md, "Where agent-written code runs"), so these files must stay as run() found them: a change seen
 before a call starts refuses the call, and one seen when a stage ends fails the stage, both as systemic. The runner's
 own git writes none of them, except the check cell's folder under worktrees/, which it removes within the ci stage.
@@ -1986,10 +1987,14 @@ class Runner:
         that holds it, so .git/hooks/post-checkout is the main clone's in a linked worktree. A reply that names no
         folder refuses the run, since nothing read there could change. So does a checkout whose own git folder is
         neither the common folder nor one under its worktrees/: the commondir there, which names the common folder,
-        would go unwatched. Each folder under worktrees/ counts too, so a folder that git removes only in part shows. A
-        file there does not, since git skips it and a prune deletes it. A watched file that cannot be read, held locked
-        by a process an agent started, say, reads as its error, and so does an entry under worktrees/ whose is_dir()
-        raises. Either shows as a change."""
+        would go unwatched. So does GIT_DIR in the factory's environment. Outside a Bend lease the runner's git follows
+        it and a person's git does not, so this could read another folder. Each folder under worktrees/ counts too, so a
+        folder that git removes only in part shows. A file there does not, since git skips it and a prune deletes it. A
+        watched file that cannot be read, held locked by a process an agent started, say, reads as its error, and so
+        does an entry under worktrees/ whose is_dir() raises. Either shows as a change."""
+        if self._git_common is None and "GIT_DIR" in os.environ:  # the runner's git follows it outside a Bend lease
+            raise StageError(f"GIT_DIR is set ({os.environ['GIT_DIR']}), so the git guard could watch a folder other "
+                             "than the one a person's git uses in this checkout: unset it")
         if self._git_common is None:  # without --path-format, which git before 2.31 echoes in its reply
             common = self.repo / self._git("rev-parse", "--git-common-dir")  # a relative reply is from the checkout
             if not common.is_dir():  # as when git echoes an option it does not know

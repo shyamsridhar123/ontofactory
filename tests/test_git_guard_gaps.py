@@ -3,7 +3,8 @@
 A run starts only in a checkout where the guard can watch every file that tells a person's git which config and hooks
 to use, and a refusal at run start reads like the runner's other refusals. The runner's own git starts no automatic
 maintenance, since its worktree prune changes watched files. A check cell folder that git removes only in part still
-fails ci as systemic.
+fails ci as systemic. A run with GIT_DIR in the factory's environment is refused, since the runner's git follows it
+and a person's git does not.
 """
 
 import os
@@ -85,3 +86,15 @@ def test_a_check_cell_folder_that_git_removes_in_part_fails_ci_as_systemic(f, mo
     evidence = (item.stage("ci").evidence or "").replace("\\", "/")
     assert statuses(item)[-1] == ("ci", "failed")
     assert evidence.startswith(f"systemic: .git/worktrees/{left.name} changed during ci"), evidence
+
+
+def test_a_git_dir_in_the_factorys_environment_refuses_the_run(f, monkeypatch):
+    """GIT_DIR names a copy of the clone's .git. The runner's git follows it, so the guard would watch the copy, while
+    a person's git in the checkout uses the clone's own .git. A hook planted there would go unseen, so the run does not
+    start."""
+    other = f.tmp / "other.git"
+    shutil.copytree(f.repo / ".git", other)
+    monkeypatch.setenv("GIT_DIR", str(other))
+    with pytest.raises(ValueError, match="GIT_DIR is set"):
+        f.runner().run("LFS-1", issue=1)
+    assert f.engine.calls == []
