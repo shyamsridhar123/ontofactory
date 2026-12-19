@@ -458,7 +458,7 @@ def test_az_found_in_the_working_folder_is_not_run(monkeypatch):
 def child(monkeypatch, ready):
     def install(code):
         argv = [sys.executable, "-c", code]
-        monkeypatch.setattr(claude.ClaudeEngine, "argv", lambda self, tools, max_turns=None: argv)
+        monkeypatch.setattr(claude.ClaudeEngine, "argv", lambda self, *args: argv)
         monkeypatch.setattr(claude, "_binary_problem", lambda path: None)
     return install
 

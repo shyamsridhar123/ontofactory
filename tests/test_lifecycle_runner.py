@@ -106,7 +106,7 @@ class FakeEngine:
         self.stream = STREAM  # the stdout every call answers with, read as ClaudeEngine reads it
         self.tests = True  # implement writes F2P_TEST beside the change
 
-    def run(self, prompt, cwd, allowed_tools, max_turns, timeout):
+    def run(self, prompt, cwd, allowed_tools, max_turns, timeout, model=None):
         _, name, item_id = prompt.split("\n", 1)[0].split()
         self.calls.append(SimpleNamespace(name=name, prompt=prompt, tools=list(allowed_tools), max_turns=max_turns))
         root, spec = Path(cwd), Path(cwd) / "specs" / item_id
@@ -1341,7 +1341,7 @@ def test_the_brief_is_rebuilt_after_plan_writes_the_spec(f):
 
 
 def test_a_failed_agent_run_is_guarded_too(f):
-    def answer_then_fail(prompt, cwd, allowed_tools, max_turns, timeout):
+    def answer_then_fail(prompt, cwd, allowed_tools, max_turns, timeout, model=None):
         spec = Path(cwd) / "specs" / "LFS-1"
         spec.mkdir(parents=True, exist_ok=True)
         (spec / "decision-cards.md").write_text("# Decision cards\n\n" + ANSWERED)
@@ -2094,7 +2094,7 @@ def test_the_default_commit_refuses_a_checkout_that_moved_after_this_process_loa
 
 def test_a_failed_agent_call_is_a_line_with_its_error_and_the_events_that_arrived(f):
     events = (ENGINE_FIXTURES / "claude_stream_token_failure.jsonl").read_bytes()  # A1: az could not sign in
-    f.engine.run = lambda prompt, cwd, allowed_tools, max_turns, timeout: streamed(events, "", returncode=1)
+    f.engine.run = lambda prompt, cwd, allowed_tools, max_turns, timeout, model=None: streamed(events, "", returncode=1)
     item = f.runner().run("LFS-1", issue=1)
     assert statuses(item)[-1] == ("plan", "failed")
     lines = [rec for rec, _ in log_lines(f)]
@@ -2842,7 +2842,7 @@ def test_a_claude_call_cut_off_before_its_record_is_a_failed_call_with_events(f)
     """Killed at the time limit before its first accounting record: a failed call with its error, null counts and the
     events that arrived, hashed, so check 8 can read that they hold no record."""
     partial = (ENGINE_FIXTURES / "claude_stream_partial.jsonl").read_bytes()
-    f.engine.run = lambda prompt, cwd, allowed_tools, max_turns, timeout: streamed(partial, "",
+    f.engine.run = lambda prompt, cwd, allowed_tools, max_turns, timeout, model=None: streamed(partial, "",
                                                                                   error="timed out after 3600s")
     item = f.runner().run("LFS-1", issue=1)
     assert statuses(item)[-1] == ("plan", "failed")
@@ -2860,7 +2860,7 @@ def test_a_claude_call_that_stopped_after_its_record_is_counted_with_detail(f, n
     its error under detail and no error key, so the gate's pins still read it. Its stage fails as before."""
     result = streamed((ENGINE_FIXTURES / f"claude_stream_{name}.jsonl").read_bytes(), "", error=error)
     assert not result.ok and result.error
-    f.engine.run = lambda prompt, cwd, allowed_tools, max_turns, timeout: result
+    f.engine.run = lambda prompt, cwd, allowed_tools, max_turns, timeout, model=None: result
     item = f.runner().run("LFS-1", issue=1)
     assert statuses(item)[-1] == ("plan", "failed")
     assert item.stage("plan").evidence == f"engine run failed: {result.error}"  # not systemic: the call counted
@@ -2879,7 +2879,7 @@ def test_a_call_whose_engine_gave_no_events_is_an_unmetered_call(f):
                                 session_id="s", ok=True, error=None)
     refused = EngineResult("", {}, None, 0.0, None, False, "refusing to start: ANTHROPIC_BASE_URL is set")
     for answer, item_id, issue in ((no_events, "LFS-1", 1), (refused, "LFS-2", 2)):
-        f.engine.run = lambda prompt, cwd, allowed_tools, max_turns, timeout, answer=answer: answer
+        f.engine.run = lambda prompt, cwd, allowed_tools, max_turns, timeout, model=None, answer=answer: answer
         item = f.runner().run(item_id, issue=issue)
         assert statuses(item)[-1] == ("plan", "failed") and item.stage("plan").evidence.startswith("systemic: ")
         (call,) = [r for r in agent_calls(f) if r["item"] == item_id]
@@ -3074,7 +3074,7 @@ def test_a_fix_call_that_stops_the_run_commits_and_pushes_nothing(f, stop):
     call starts."""
     run = f.engine.run
 
-    def fix_stops(prompt, cwd, allowed_tools, max_turns, timeout):
+    def fix_stops(prompt, cwd, allowed_tools, max_turns, timeout, model=None):
         result = run(prompt, cwd, allowed_tools, max_turns, timeout)
         if prompt.startswith("PROMPT fix"):
             if stop == "credential shape":
@@ -3142,7 +3142,7 @@ def test_no_agent_call_starts_once_a_call_stopped_the_run(f):
     runner = f.runner()
     runner._stop = (object(), "its raw events hold a github credential shape")
     with pytest.raises(runner_mod.StageError, match="github credential shape"):
-        runner._call(runner_mod.Item(id="LFS-1", issue_url=ISSUE), "PROMPT fix LFS-1\n", CODE_TOOLS)
+        runner._call(runner_mod.Item(id="LFS-1", issue_url=ISSUE), "PROMPT fix LFS-1\n", CODE_TOOLS, "fix")
     assert f.engine.calls == []
 
 
@@ -3362,3 +3362,27 @@ def test_the_check_runs_summary_names_no_home_folder(monkeypatch):
     assert runner_mod._scrub_home(text) == "at ~\\x, ~/y, ~/z and ~\\w"
     monkeypatch.setattr(runner_mod, "_short_path", lambda path: "C:\\Users\\SOMEON~1")  # the 8.3 name of the home
     assert runner_mod._scrub_home("in C:\\Users\\SOMEON~1\\AppData\\Local\\Temp") == "in ~\\AppData\\Local\\Temp"
+
+
+def test_a_call_asks_for_its_roles_model_in_the_committed_config_never_the_runners(f, capsys):
+    """The runner picks each call's model as `replay --agents` recomputes the call's line: from the config of the
+    commit the line names, as routing reads the base's. A per-role model only in the config the runner loaded, such as
+    an uncommitted edit or a checkout older than the base, changes nothing (#39)."""
+    path = f.repo / ".ontofactory" / "config.toml"
+    path.write_text(path.read_text(encoding="utf-8") + '\n[engine]\nmodel = "example-default"\n', encoding="utf-8")
+    git(f.repo, "commit", "-q", "-am", "a default model")
+    git(f.repo, "push", "-q", "origin", "main")
+    f.config.engine = from_dict({"engine": {"model": "example-default", "models": {"plan": "example-planner"}}}).engine
+    f.engine.stream = STREAM.replace(b'"claude-opus-5"', b'"example-default"')  # the events name the deployment
+    asked, run = [], f.engine.run
+    f.engine.run = lambda prompt, cwd, allowed_tools, max_turns, timeout, model=None: (
+        asked.append(model) or run(prompt, cwd, allowed_tools, max_turns, timeout))
+    f.through_decide()
+    lines = [rec for rec, _ in log_lines(f) if rec["kind"] == "agent"]
+    assert "plan" in {rec["role"] for rec in lines}
+    assert set(asked) == {rec["deployment"] for rec in lines} == {"example-default"}
+    record = f.repo / "factory-runs" / "attempts.jsonl"
+    capsys.readouterr()
+    assert cli_main(["replay", "--repo", str(f.repo), "--record", str(record), "--item", "LFS-1", "--at", COMMIT,
+                     "--agents"]) == 0
+    assert capsys.readouterr().out.splitlines() == [f"{rec['seq']} match" for rec in lines]
