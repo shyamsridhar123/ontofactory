@@ -47,7 +47,7 @@
 <p align="center">
   <a href="docs/assets/rubber-hose-explainer.mp4"><img src="docs/assets/rubber-hose-explainer.avif" alt="One Map, a 92-second rubber hose cartoon with subtitles. A note says that big discounts need a manager's OK. The ontology is a map of the business's records, roles and rules, and every agent reads it. A router reads a GitHub issue from Larkspur Field Supply, a fictitious firm, and sends it to the proof lane because it touches money. The factory writes no code until a simulated approver answers its decision card. An executable spec checks the code, and the pull request merges, deploys and passes a smoke test." width="100%"></a>
   <br>
-  <sub>The loop is silent. The <a href="docs/assets/rubber-hose-explainer.mp4">MP4 file</a> (1:32, 16 MB) has the narration and the music.</sub>
+  <sub><b>One Map</b> follows a discount request through the factory. The loop is silent. <a href="docs/assets/rubber-hose-explainer.mp4">Watch with sound</a> (MP4, 1:32, 16 MB).</sub>
 </p>
 
 > [!WARNING]
@@ -80,6 +80,21 @@ Three gaps are open on that Python sandbox path: the larkspur-erp test and smoke
 
 The lifecycle has [twelve stages](docs/how-it-works.md#stages). A human-lane item stops after route. On the Python path, verify runs tests, adds proof checks in the proof lane, and can send failures to a fix agent. A waiting or failed stage stops the run. A proof or receipt alone never merges or deploys a Bend item.
 
+### Video: Two maps for one discount rule
+
+Who can approve a large discount on a Sales Order? In this example, the router reads the issue and selects the proof lane. The agents then use two maps to plan the change: the **code graph** traces calls between functions, and [the ontology](#the-ontology) identifies the discount fields, approval roles and contracts involved.
+
+<p align="center">
+  <a href="docs/assets/ontology-explainer.mp4?raw=true">
+    <picture>
+      <source type="image/avif" media="(prefers-reduced-motion: no-preference)" srcset="docs/assets/ontology-explainer.avif">
+      <img src="docs/assets/ontology-maps.webp" alt="The code graph shows how validate calls apply_rules. The Sales Order ontology lists discount_amount, the Sales Manager role and the contract that governs approval." width="100%">
+    </picture>
+  </a>
+  <br>
+  <sub><a href="docs/assets/ontology-explainer.mp4?raw=true">Download the ontology explainer with sound</a> (MP4, 1:30, 27 MB). The inline version is silent and captioned.</sub>
+</p>
+
 ## What makes it different
 
 ### Routing reads the issue text
@@ -109,7 +124,7 @@ ontofactory builds two maps of an app: an AST code graph, and an ontology of its
 
 ## Quickstart
 
-You need Python 3.11 or later and [uv](https://docs.astral.sh/uv/). This routing quickstart does not need Bend or Docker. `uv sync` installs the Python factory, not the separately provisioned Bend toolchain.
+Try routing a simpler version of the [discount rule from the video](#video-two-maps-for-one-discount-rule). You need Python 3.11 or later and [uv](https://docs.astral.sh/uv/), but not Bend or Docker. `uv sync` installs the Python factory, not the separately provisioned Bend toolchain.
 
 ```bash
 git clone https://github.com/shyamsridhar123/ontofactory.git
