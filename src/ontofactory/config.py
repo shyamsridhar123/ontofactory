@@ -224,6 +224,12 @@ class RepoTestsConfig:
     # names of variables from the factory's environment that these commands get on top of host_env() when the runner
     # starts them, as does prove with [engine] cell off (lifecycle/runner.py command_env)
     pass_env: list[str] = field(default_factory=list)
+    # held-out tests, cell mode only: paths no agent sees (the agent cell's copy leaves them out, and the default
+    # repository tests ignore them) and implement and fix may not change (a trailing / names a directory)
+    heldout_paths: list[str] = field(default_factory=list)
+    # run once in verify after the fix loop passes; a failure fails verify for a person, and its output goes to the
+    # stage evidence, never into a prompt. Empty: none runs
+    heldout_command: str = ""
 
 
 @dataclass
@@ -451,6 +457,9 @@ def _check(config: Config, where: str) -> None:
         problems.append(f"[engine] max_turns must be >= 1, got {config.engine.max_turns}")
     if config.ci.command and not config.project.github_app:
         problems.append("[ci] command needs [project] github_app = true: GitHub takes check runs from an App only")
+    if (config.tests.heldout_paths or config.tests.heldout_command) and not config.engine.cell:
+        problems.append("[tests] heldout_paths and heldout_command need [engine] cell = true: outside the agent cell "
+                        "an agent reads the checkout itself, held-out tests included")
     if not config.project.default_branch:
         problems.append("[project] default_branch must not be empty")
     if problems:
