@@ -216,6 +216,20 @@ ontofactory metrics --router --repo ../larkspur-erp
 
 For the local Python/Bend comparison, use the [campaign driver](getting-started.md#try-bend-in-a-dedicated-sandbox) from the trusted factory checkout, not `metrics`. The guide explains the output directory and optional RDF interpreter.
 
+### Limit one Opus evaluation
+
+The daily limit resets at midnight UTC and normally allows a call already in progress to finish. For one **dedicated checkout** you can also set a persistent evaluation budget. It covers every agent request through this factory's cell for that checkout, including retries, repairs and later runs. This is a model-usage limit at the configured rates, not an Azure invoice cap.
+
+Before any paid call, verify the approved resource and tenant, the actual global standard `claude-opus-5` deployment, its 1M context and its prices. Use `cell = true` and `usd_per_mtok = [5, 6.25, 0.5, 25]`. Keep the same operator, factory version, checkout path and private local storage. Do not share the gateway with another runner. With the reviewed wheel installed, run this once as the operator, replacing `TARGET` with the checkout root and `20` with the approved whole-dollar limit (at most 20):
+
+```sh
+python -I -c "from ontofactory.engine.claude import provision_opus_budget; provision_opus_budget(r'TARGET', 20)"
+```
+
+This creates a checkout binding under `~/.ontofactory/cell/` and a matching SQLite ledger under `cell/log/`. It does not call a model, start a job, approve laws or grant deployment. A repeat cannot replenish the budget. Keep **both** files, including when rotating logs. Do not move the checkout, change hosts, run an older wheel or use another client: those calls are outside this control.
+
+The gateway serializes requests. Before forwarding each, it reserves 1,048,576 input tokens at the five-minute cache-write price plus all requested output tokens at the standard output price. Only standard Messages calls with client-side tools are eligible. The gateway rejects unsupported settings such as fast mode, server tools and one-hour caching. It releases unused funds only after a complete, attributable response. It can stop well before the nominal limit. A network interruption or missing usage leaves the reservation in place, even after restart. Stop and reconcile with the provider; do not delete or reset the ledger. If prices or provider limits change, do not use this policy until reviewed again.
+
 ### Reconcile Bend authoring time and usage
 
 The campaign driver uses a scripted writer. To measure a separate run, keep the item's complete attempt log, the raw event files and a private, isolated export of the gateway log for that item. Run this **read-only** tool from the trusted factory checkout after the run has stopped:

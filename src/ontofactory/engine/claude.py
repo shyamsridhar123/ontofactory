@@ -228,6 +228,51 @@ def _error(last: dict | None, returncode: int, stderr: str) -> str:
     return _join(*parts, stderr)
 
 
+def _campaign_key(checkout):
+    return hashlib.sha256(os.fsencode(os.path.normcase(Path(checkout).resolve()))).hexdigest()
+
+
+def provision_opus_budget(checkout, usd: int) -> str:
+    """Operator only. Provision once, outside the checkout. Never invoked by a runner or a retry."""
+    from .cell import gateway
+    from ..lifecycle.bend_state import _directory
+
+    root = Path(checkout).resolve(strict=True)
+    if not (root / ".git").exists() or CELL_HOME.resolve().is_relative_to(root):
+        raise ValueError("campaign requires a distinct checkout and private operator state")
+    if type(usd) is not int or not 1 <= usd <= 20:
+        raise ValueError("campaign requires 1 to 20 whole USD")
+    key = _campaign_key(root)
+    _directory(CELL_HOME, create=True, private=True)
+    _directory(CELL_LOG, create=True, private=True)
+    # Keep the binding separate: even removal of the whole log directory must stop the next call.
+    with (CELL_HOME / f"opus-{key}.limit").open("x", encoding="ascii") as f:
+        f.write(str(usd))
+        f.flush()
+        os.fsync(f.fileno())
+    gateway.OpusBudget(CELL_LOG, key).create(usd)
+    return key
+
+
+def _opus_campaign(cwd, engine):
+    from .cell import gateway
+
+    key = _campaign_key(cwd)
+    budget = gateway.OpusBudget(CELL_LOG, key)
+    try:
+        limit = int((CELL_HOME / f"opus-{key}.limit").read_text(encoding="ascii"))
+    except FileNotFoundError:
+        try:
+            budget.path.lstat()
+        except FileNotFoundError:
+            return None
+        raise ValueError("missing campaign binding") from None
+    if (not engine.cell or engine.model != gateway.OPUS or engine.usd_per_mtok != gateway.OPUS_RATES
+            or not 1 <= limit <= 20 or budget.balance()[0] != limit * 1_000_000):
+        raise ValueError("campaign requires the selected Opus cell, prices and original budget")
+    return limit, key
+
+
 class ClaudeEngine:
     def __init__(self, command: str = "claude", model: str | None = None, max_turns: int = 60, timeout_s: float = 3600,
                  foundry_resource: str | None = None, azure_tenant: str | None = None, cell: bool = False,
@@ -267,6 +312,11 @@ class ClaudeEngine:
         limit = self.timeout_s if timeout is None else timeout
         resource = self.foundry_resource or os.environ.get(RESOURCE_ENV, "")
         tenant = (self.azure_tenant or os.environ.get(TENANT_ENV, "")).strip()
+        from .cell.gateway import Refused
+        try:
+            campaign = _opus_campaign(cwd, self)
+        except (OSError, ValueError, Refused):
+            return _refused(start, "refusing to start: campaign binding, budget, model or cell unavailable")
         reason = self._refusal(resource, tenant)
         if not reason:
             try:
@@ -280,7 +330,7 @@ class ClaudeEngine:
         if reason:
             return _refused(start, reason)
         if self.cell:
-            return self._run_cell(start, prompt, cwd, argv, resource, tenant, limit)
+            return self._run_cell(start, prompt, cwd, argv, resource, tenant, limit, campaign)
         with tempfile.TemporaryDirectory(prefix="ontofactory-claude-", ignore_cleanup_errors=True) as config:
             env = engine_env(os.environ, config, self.model, resource)
             found = az_tenant(env)
@@ -299,7 +349,7 @@ class ClaudeEngine:
         return result
 
     def _run_cell(self, start: float, prompt: str, cwd: str | Path, argv: list[str], resource: str, tenant: str,
-                  limit: float) -> EngineResult:
+                  limit: float, campaign=None) -> EngineResult:
         """One call in the agent cell: az's tenant checked with the factory's own KEEP variables, the gateway up, its
         token written for as long as the container runs and rewritten every TOKEN_REFRESH_S, the container removed by
         name on the time limit, and any agent container still there after the call removed and reported. The
@@ -311,7 +361,8 @@ class ClaudeEngine:
         if (found or "").lower() != tenant.lower():
             return _refused(start, _wrong_tenant(found, tenant))
         budget = self.day_cap_usd + float(MAX_BUDGET_USD) if self.day_cap_usd else 0.0
-        if error := cell_up(resource, self.model, budget, self.usd_per_mtok):
+        options = (campaign[0], self.usd_per_mtok, campaign[1]) if campaign else (budget, self.usd_per_mtok)
+        if error := cell_up(resource, self.model, *options):
             return _refused(start, f"refusing to start: the cell's gateway is not up: {error}")
         docker = docker_cli()
         if not docker:
@@ -675,7 +726,8 @@ def cell_containers() -> list[str] | None:
     return [name for name in proc.stdout.split() if name.startswith(CELL_PREFIX)]
 
 
-def cell_up(resource: str, model: str, budget_usd: float = 0.0, prices: Sequence[float] = ()) -> str | None:
+def cell_up(resource: str, model: str, budget_usd: float = 0.0, prices: Sequence[float] = (),
+            campaign: str = "") -> str | None:
     """Start the gateway (cell/compose.yaml) for this resource and deployment, with the UTC day's budget (0: none) and
     the prices it meters at (empty: none), or say why not. Compose leaves a gateway that runs with these settings as it
     is and recreates one that runs with others."""
@@ -686,7 +738,8 @@ def cell_up(resource: str, model: str, budget_usd: float = 0.0, prices: Sequence
         return f"the gateway's folders could not be made: {exc}"
     env = {**host_env(), "CELL_UPSTREAM": f"https://{resource}.services.ai.azure.com/anthropic",
            "CELL_DEPLOYMENTS": model, "CELL_SECRET_DIR": str(CELL_SECRET.parent), "CELL_LOG_DIR": str(CELL_LOG),
-           "CELL_BUDGET_USD": f"{budget_usd:g}", "CELL_USD_PER_MTOK": ",".join(f"{p:g}" for p in prices)}
+           "CELL_BUDGET_USD": f"{budget_usd:g}", "CELL_USD_PER_MTOK": ",".join(f"{p:g}" for p in prices),
+           "CELL_OPUS_CAMPAIGN": campaign}
     proc = _docker("compose", "--file", str(CELL / "compose.yaml"), "up", "--detach", "--wait", timeout=300, env=env)
     if proc is None:
         return "no docker CLI at an absolute path on PATH, or it could not run"

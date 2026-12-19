@@ -21,6 +21,9 @@ day's metered cost reaches its budget, it refuses with 402 and sends nothing ups
 upstream at once, so the budget can be passed by at most INFLIGHT replies. A gateway that starts reads the day's cost
 from its log. The runner counts that cost toward [engine] day_cap_usd (lifecycle/runner.py).
 
+An explicitly provisioned Opus campaign also reserves a conservative per-request amount before forwarding.
+That separate ledger survives restarts and midnight. An uncertain response leaves the reservation in place.
+
     python gateway.py
 
 reads CELL_UPSTREAM (https://<resource>.services.ai.azure.com/anthropic), CELL_DEPLOYMENTS (comma-separated),
@@ -30,10 +33,13 @@ cache write, cache read and output, comma-separated; empty: no meter) and CELL_B
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import http.client
 import json
 import os
+import re
+import sqlite3
 import sys
 import threading
 import time
@@ -52,11 +58,98 @@ UPSTREAM_TIMEOUT_S = 600  # between two reads of the reply, not for the whole st
 KINDS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
 INFLIGHT = 2  # requests upstream at once: the budget check sees every reply but these
 
+OPUS = "claude-opus-5"
+OPUS_RATES = (5, 6.25, 0.5, 25)
+CONTEXT = 1_048_576  # conservative upper bound for the standard 1M context
+
 
 class Refused(Exception):
     def __init__(self, status: int, message: str) -> None:
         super().__init__(message)
         self.status = status
+
+
+class OpusBudget:
+    """One checkout, one durable balance. No rollover and no automatic recovery of uncertain charges."""
+
+    def __init__(self, folder: Path, key: str):
+        if not re.fullmatch("[0-9a-f]{64}", key):
+            raise ValueError("invalid campaign key")
+        self.key = key
+        self.path = folder / f"opus-{key}.sqlite3"
+
+    @contextlib.contextmanager
+    def _open(self):
+        # mode=rw: restarting a gateway must never silently create another allowance.
+        try:
+            with contextlib.closing(sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True)) as db:
+                db.execute("PRAGMA synchronous=FULL")
+                with db:
+                    yield db
+        except sqlite3.Error as exc:
+            raise Refused(503, "campaign ledger unavailable") from exc
+
+    def create(self, usd: int):
+        if type(usd) is not int or not 1 <= usd <= 20:
+            raise ValueError("expected a campaign limit of 1 to 20 whole USD")
+        self.path.touch(mode=0o600, exist_ok=False)
+        with self._open() as db:
+            db.execute("CREATE TABLE budget (id TEXT PRIMARY KEY, cap INTEGER, spent INTEGER, pending INTEGER)")
+            db.execute("INSERT INTO budget VALUES (?, ?, 0, 0)", (self.key, usd * 1_000_000))
+
+    def balance(self):
+        with self._open() as db:
+            row = db.execute("SELECT cap,spent,pending FROM budget WHERE id=?", (self.key,)).fetchone()
+            if (not row or any(type(n) is not int or n < 0 for n in row)
+                    or not row[1] + row[2] <= row[0] <= 20_000_000):
+                raise Refused(503, "invalid campaign ledger")
+            return row
+
+    def reserve(self, amount):
+        if type(amount) is not int or amount <= 0:
+            raise ValueError("a positive reservation is required")
+        with self._open() as db:
+            updated = db.execute("UPDATE budget SET pending=? WHERE id=? AND pending=0 AND spent>=0"
+                                 " AND cap<=20000000 AND spent+?<=cap", (amount, self.key, amount))
+            if updated.rowcount != 1:
+                raise Refused(402, "campaign cannot cover another request or has an unreconciled charge")
+
+    def settle(self, reserved, actual):
+        with self._open() as db:
+            if type(actual) is not int or not 0 < actual <= reserved or db.execute(
+                    "UPDATE budget SET spent=spent+?,pending=0 WHERE id=? AND pending=?",
+                    (actual, self.key, reserved)).rowcount != 1:
+                raise Refused(503, "campaign charge requires operator reconciliation")
+
+
+def _standard_object(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs) or (obj.get("type") == "ephemeral" and obj.get("ttl", "5m") != "5m"):
+        raise ValueError("duplicate key or nonstandard cache lifetime")
+    return obj
+
+
+def _reservation(request):
+    """Standard global Messages only. No server tools, premium speeds or extended caching."""
+    allowed = {"model", "messages", "system", "max_tokens", "stream", "tools", "tool_choice", "metadata",
+               "thinking", "output_config", "stop_sequences", "temperature", "top_k", "top_p", "cache_control"}
+    # The pinned CLI always sends this non-compacting edit. Do not enable paid server compaction.
+    if request.get("context_management") == {"edits": [{"type": "clear_thinking_20251015", "keep": "all"}]}:
+        allowed.add("context_management")
+    limit, tools = request.get("max_tokens"), request.get("tools", [])
+    if (request.keys() - allowed or type(limit) is not int or not 1 <= limit <= 128_000
+            or not isinstance(tools, list) or any(not isinstance(t, dict) or "input_schema" not in t
+                                                 or t.get("type", "custom") != "custom" for t in tools)):
+        raise Refused(400, "campaign requires bounded, standard-rate requests with client tools only")
+    # Integer microdollars, rounding up. Budget every input as a five-minute cache write,
+    # plus the entire requested output, even though both share the same context window.
+    return _microdollars(dict(zip(KINDS, (0, CONTEXT, 0, limit))))
+
+
+def _microdollars(counts):
+    # The four fixed prices are exact multiples of a quarter microdollar per token.
+    quarters = sum(counts[k] * int(p * 4) for k, p in zip(KINDS, OPUS_RATES))
+    return (quarters + 3) // 4
 
 
 def message_digest(value: object) -> str | None:
@@ -65,11 +158,13 @@ def message_digest(value: object) -> str | None:
     return None
 
 
-def _accounting(reply: bytes) -> tuple[dict[str, int], str | None]:
+def _accounting(reply: bytes, *, campaign=False) -> tuple[dict[str, int], str | None]:
     """A JSON message or SSE stream. Ambiguous IDs must not change how much the budget meter counts."""
     counts: dict[str, int] = {}
     identifiers = []
     ambiguous = False
+    events = []
+    final_output = False
 
     def decode_object(pairs):
         # Keep the meter's existing last-value semantics, but never join a reply
@@ -84,10 +179,26 @@ def _accounting(reply: bytes) -> tuple[dict[str, int], str | None]:
         try:
             event = json.loads(data, object_pairs_hook=decode_object)
         except ValueError:
+            if campaign:
+                ambiguous = True
             continue
         if not isinstance(event, dict):
+            if campaign:
+                ambiguous = True
             continue
         message = event.get("message")
+        if campaign:
+            kind = event.get("type")
+            if kind in ("message", "message_start", "message_delta", "message_stop", "error"):
+                events.append(kind)
+            if kind in ("message", "message_delta"):
+                final = event.get("usage")
+                final_output = isinstance(final, dict) and type(final.get("output_tokens")) is int
+            if kind in ("message", "message_start"):
+                source = event if kind == "message" else message
+                initial = source.get("usage") if isinstance(source, dict) else None
+                if not isinstance(initial, dict) or not set(KINDS[:3]) <= initial.keys():
+                    ambiguous = True
         if event.get("type") == "message":
             identifiers.append(message_digest(event.get("id")))
         elif event.get("type") == "message_start":
@@ -95,9 +206,21 @@ def _accounting(reply: bytes) -> tuple[dict[str, int], str | None]:
         for found in (event.get("usage"), message.get("usage") if isinstance(message, dict) else None):
             if not isinstance(found, dict):
                 continue
+            if campaign:
+                cache = found.get("cache_creation") or {}
+                tools = found.get("server_tool_use") or {}
+                if (any(k in found and (type(found[k]) is not int or found[k] < 0) for k in KINDS)
+                        or not isinstance(cache, dict) or cache.get("ephemeral_1h_input_tokens")
+                        or not isinstance(tools, dict) or any(tools.values()) or found.get("iterations")
+                        or found.get("service_tier", "standard") != "standard"
+                        or found.get("speed", "standard") != "standard"):
+                    ambiguous = True
             for kind in KINDS:
                 if isinstance(value := found.get(kind), int) and not isinstance(value, bool):
                     counts[kind] = max(counts.get(kind, 0), value)
+    if campaign and (events not in (["message"], ["message_start", "message_delta", "message_stop"])
+                     or not final_output or len(counts) != len(KINDS)):
+        ambiguous = True
     return counts, identifiers[0] if not ambiguous and len(identifiers) == 1 else None
 
 
@@ -131,11 +254,15 @@ def _today() -> str:
 
 class Gateway:
     def __init__(self, upstream: str, deployments, token_file: Path, log_file: Path, prices=(),
-                 budget_usd: float = 0.0) -> None:
+                 budget_usd: float = 0.0, *, campaign="") -> None:
         self.upstream, self.deployments = upstream.rstrip("/"), frozenset(deployments)
         self.token_file, self.log_file = Path(token_file), Path(log_file)
         self.prices, self.budget_usd = tuple(prices), budget_usd  # no prices: no meter; budget 0: no refusal
-        self.lock, self.slots = threading.Lock(), threading.BoundedSemaphore(INFLIGHT)
+        self.campaign = OpusBudget(self.log_file.parent, campaign) if campaign else None
+        if self.campaign and (self.deployments != {OPUS} or self.prices != OPUS_RATES
+                              or self.campaign.balance()[0] != budget_usd * 1_000_000):
+            raise ValueError("campaign deployment, rates or limit changed")
+        self.lock, self.slots = threading.Lock(), threading.BoundedSemaphore(1 if self.campaign else INFLIGHT)
         self.day = _today()
         self.metered = spent(self.log_file, self.day)  # the UTC day's cost so far, at the prices
 
@@ -168,9 +295,9 @@ class Gateway:
         if not target.startswith("/") or url.path != PATH:
             raise Refused(404, f"the gateway passes only POST {PATH}")
         try:
-            request = json.loads(body)
+            request = json.loads(body, object_pairs_hook=_standard_object if self.campaign else None)
         except ValueError:
-            raise Refused(400, "the body is not JSON") from None
+            raise Refused(400, "the body is not supported JSON") from None
         if not isinstance(request, dict):
             raise Refused(400, "the body is not a JSON object")
         if not isinstance(model := request.get("model"), str) or model not in self.deployments:
@@ -210,7 +337,25 @@ def serve(gateway: Gateway, host: str, port: int) -> ThreadingHTTPServer:
                 with gateway.slots:
                     gateway.check_budget()
                     headers["Authorization"] = f"Bearer {gateway.token()}"
+                    if gateway.campaign:
+                        reserved = _reservation(request)
+                        gateway.campaign.reserve(reserved)
                     self.relay(urllib.request.Request(url, data=body, method="POST", headers=headers), record)
+                    if gateway.campaign:
+                        # No second HTTP response after the upstream reply. On uncertainty
+                        # keep the committed reservation and block every later request.
+                        usage = record["usage"]
+                        if (record["status"] != 200 or not record.get("message_id_sha256")
+                                or usage["output_tokens"] > request["max_tokens"]
+                                or sum(usage[k] for k in KINDS[:3]) > CONTEXT):
+                            record["error"] = "campaign charge unconfirmed"
+                        gateway.log(record)
+                        if "error" not in record:
+                            try:
+                                gateway.campaign.settle(reserved, _microdollars(usage))
+                            except Refused:
+                                print("campaign settlement failed; reconcile before resuming", file=sys.stderr, flush=True)
+                        return
             except Refused as exc:
                 return self.refuse(exc, record)
             except (OSError, http.client.HTTPException) as exc:  # the upstream or the caller hung up during the reply
@@ -246,7 +391,7 @@ def serve(gateway: Gateway, host: str, port: int) -> ThreadingHTTPServer:
                             except OSError as exc:
                                 hung_up = exc
             finally:  # a reply cut short is metered as far as it came
-                record["usage"], message_pin = _accounting(bytes(reply))
+                record["usage"], message_pin = _accounting(bytes(reply), campaign=bool(gateway.campaign))
                 if message_pin is not None:
                     record["message_id_sha256"] = message_pin
                 record["cost_usd"] = gateway.charge(record["usage"])
@@ -288,7 +433,7 @@ def main() -> int:
         raise SystemExit(f"CELL_USD_PER_MTOK needs {len(KINDS)} prices ({', '.join(KINDS)}), got {len(prices)}")
     gateway = Gateway(env["CELL_UPSTREAM"], [d for d in env["CELL_DEPLOYMENTS"].split(",") if d],
                       Path(env["CELL_TOKEN_FILE"]), Path(env["CELL_LOG_FILE"]), prices,
-                      float(env.get("CELL_BUDGET_USD") or 0))
+                      float(env.get("CELL_BUDGET_USD") or 0), campaign=env.get("CELL_OPUS_CAMPAIGN", ""))
     print(f"gateway: {PATH} for {', '.join(sorted(gateway.deployments))}; "
           f"metered {gateway.metered:.4f} USD of a {gateway.budget_usd:g} USD budget on {gateway.day}",
           file=sys.stderr, flush=True)
