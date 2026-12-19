@@ -315,7 +315,10 @@ class ClaudeEngine:
         if (found or "").lower() != tenant.lower():
             return _refused(start, _wrong_tenant(found, tenant))
         budget = self.day_cap_usd + float(MAX_BUDGET_USD) if self.day_cap_usd else 0.0
-        deployments = ",".join(sorted({model, self.model, *self.models} - {None, ""}))
+        # a model a call names joins the engine's for good: a call on another config's model, such as an item's older
+        # base, restarts the gateway once, not each time calls switch between the configs
+        self.models = tuple(sorted({*self.models, model}))
+        deployments = ",".join(sorted({self.model, *self.models} - {None, ""}))
         if error := cell_up(resource, deployments, budget, self.usd_per_mtok):
             return _refused(start, f"refusing to start: the cell's gateway is not up: {error}")
         docker = docker_cli()

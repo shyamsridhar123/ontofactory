@@ -359,6 +359,7 @@ class Runner:
         self._published: set[str] = set()  # commits GitHub has
         self._stop: tuple[object, str] | None = None  # (result, why) of the call that stops this run (_call)
         self._stopped: str | None = None  # the stage evidence for it, naming its line once that is written
+        self._asked: dict[tuple[str, str], str | None] = {}  # (item, role) -> the model its last call asked for
         self._git_common: Path | None = None  # git's common folder, which _git_state asks git for once per run
         self._git_seen: dict | None = None  # the git files _git_state reads, as run() found them (_call, _run_stage)
         self._day: tuple[str, float, float] = ("", 0.0, 0.0)  # (UTC day, its day_spent(), item spend) at run()
@@ -1873,9 +1874,10 @@ class Runner:
         else:
             fields = {**dict.fromkeys(("tokens", "cost_usd", "model", "claude_cli")),
                       "error": getattr(result, "error", None) or NOT_COUNTED}
+        asked = (item.id, role)  # a call's line comes before the next call in its role (_planning, _fix)
         rec = self._append(item, "agent", stage=self._stage, role=role, **fields, events=events, events_sha256=digest,
                            prompts_sha256=attempts.dir_digest(self.prompts_dir), brief_sha256=attempts.sha256(brief),
-                           deployment=self._deployment(item, role),
+                           deployment=self._asked.pop(asked) if asked in self._asked else self._deployment(item, role),
                            duration_s=round(getattr(result, "duration_s", None) or 0.0, 3),
                            result=_result_line(getattr(result, "text", None) or ""),
                            engine_env_sha256=getattr(result, "env_sha256", None),
@@ -2019,9 +2021,9 @@ class Runner:
             self._stop = (None, f"systemic: {_git_moved(moved, 'outside any agent call since the run started')}")
             raise StageError(self._stop[1])
         tree_before = self._git_tree() if self.config.engine.cell else None
+        model = self._asked[item.id, role] = self._deployment(item, role)
         result = self.engine.run(prompt, cwd=str(self.repo), allowed_tools=tools,
-                                 max_turns=self.config.engine.max_turns, timeout=self.timeout_s,
-                                 model=self._deployment(item, role))
+                                 max_turns=self.config.engine.max_turns, timeout=self.timeout_s, model=model)
         add_engine_result(item.metrics, result)
         git_after, why = self._git_state(), []
         if not counted(result):
