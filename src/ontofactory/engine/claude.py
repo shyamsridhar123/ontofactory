@@ -231,9 +231,10 @@ def _error(last: dict | None, returncode: int, stderr: str) -> str:
 class ClaudeEngine:
     def __init__(self, command: str = "claude", model: str | None = None, max_turns: int = 60, timeout_s: float = 3600,
                  foundry_resource: str | None = None, azure_tenant: str | None = None, cell: bool = False,
-                 day_cap_usd: float = 0.0, usd_per_mtok: Sequence[float] = ()) -> None:
+                 day_cap_usd: float = 0.0, usd_per_mtok: Sequence[float] = (), models: Sequence[str] = ()) -> None:
         self.command = command
-        self.model = model
+        self.model = model  # a call's model when run gets none
+        self.models = tuple(models)  # the other models a call may name: the cell's gateway passes these and model
         self.max_turns = max_turns
         self.timeout_s = timeout_s
         self.foundry_resource = foundry_resource  # else ANTHROPIC_FOUNDRY_RESOURCE of the factory's environment
@@ -244,10 +245,12 @@ class ClaudeEngine:
         self.day_cap_usd, self.usd_per_mtok = day_cap_usd, tuple(usd_per_mtok)
         self.left: list[tuple[int, int, str]] = []  # (pid, creation time, command line) left running: calls wait
 
-    def argv(self, allowed_tools: Sequence[str], max_turns: int | None = None, binary: str | None = None) -> list[str]:
+    def argv(self, allowed_tools: Sequence[str], max_turns: int | None = None, binary: str | None = None,
+             model: str | None = None) -> list[str]:
         """probe_foundry.py argv() for these tools: --tools carries their base names, --allowedTools the rules. binary,
-        else the resolved command, comes first."""
-        if not self.model:
+        else the resolved command, comes first. model, else the engine's, goes to --model."""
+        model = model or self.model
+        if not model:
             raise ValueError("ClaudeEngine needs a model: on Microsoft Foundry it names the deployment")
         names = ",".join(dict.fromkeys(tool.split("(", 1)[0] for tool in allowed_tools))
         return [binary or resolve_command(self.command), "-p", "--output-format", "stream-json", "--verbose",
@@ -255,23 +258,23 @@ class ClaudeEngine:
                 "--max-turns", str(self.max_turns if max_turns is None else max_turns),
                 "--restricted", "--safe-mode", "--strict-mcp-config", "--no-session-persistence",
                 "--settings", SETTINGS, "--tools", names, "--allowedTools", ",".join(allowed_tools),
-                "--disallowedTools", ",".join(DENY), "--max-budget-usd", MAX_BUDGET_USD, "--model", self.model]
+                "--disallowedTools", ",".join(DENY), "--max-budget-usd", MAX_BUDGET_USD, "--model", model]
 
     def run(self, prompt: str, cwd: str | Path, allowed_tools: Sequence[str], *, max_turns: int | None = None,
-            timeout: float | None = None) -> EngineResult:
-        """One headless session in cwd, in a fresh CLAUDE_CONFIG_DIR. On the time limit the process tree is killed and
-        what stdout held is kept: a call killed after an accounting record still counts. Processes started during the
-        call whose command line names cwd are killed after it. A refused call starts nothing (see the module doc). In
-        cell mode the session runs in the agent cell instead (_run_cell)."""
+            timeout: float | None = None, model: str | None = None) -> EngineResult:
+        """One headless session in cwd, in a fresh CLAUDE_CONFIG_DIR, on model, else the engine's model. On the time
+        limit the process tree is killed and what stdout held is kept: a call killed after an accounting record still
+        counts. Processes started during the call whose command line names cwd are killed after it. A refused call
+        starts nothing (see the module doc). In cell mode the session runs in the agent cell instead (_run_cell)."""
         start = time.monotonic()
+        model = model or self.model
         limit = self.timeout_s if timeout is None else timeout
         resource = self.foundry_resource or os.environ.get(RESOURCE_ENV, "")
         tenant = (self.azure_tenant or os.environ.get(TENANT_ENV, "")).strip()
         reason = self._refusal(resource, tenant)
         if not reason:
             try:
-                argv = self.argv(allowed_tools, max_turns, CELL_CLAUDE) if self.cell else self.argv(allowed_tools,
-                                                                                                    max_turns)
+                argv = self.argv(allowed_tools, max_turns, CELL_CLAUDE if self.cell else None, model)
                 reason = None if self.cell else _binary_problem(argv[0])
             except ValueError as exc:
                 reason = str(exc)
@@ -280,9 +283,9 @@ class ClaudeEngine:
         if reason:
             return _refused(start, reason)
         if self.cell:
-            return self._run_cell(start, prompt, cwd, argv, resource, tenant, limit)
+            return self._run_cell(start, prompt, cwd, argv, resource, tenant, limit, model)
         with tempfile.TemporaryDirectory(prefix="ontofactory-claude-", ignore_cleanup_errors=True) as config:
-            env = engine_env(os.environ, config, self.model, resource)
+            env = engine_env(os.environ, config, model, resource)
             found = az_tenant(env)
             if (found or "").lower() != tenant.lower():
                 return _refused(start, _wrong_tenant(found, tenant))
@@ -299,24 +302,26 @@ class ClaudeEngine:
         return result
 
     def _run_cell(self, start: float, prompt: str, cwd: str | Path, argv: list[str], resource: str, tenant: str,
-                  limit: float) -> EngineResult:
+                  limit: float, model: str) -> EngineResult:
         """One call in the agent cell: az's tenant checked with the factory's own KEEP variables, the gateway up, its
         token written for as long as the container runs and rewritten every TOKEN_REFRESH_S, the container removed by
-        name on the time limit, and any agent container still there after the call removed and reported. The
-        container works on a copy of cwd (copy_checkout), ends itself a minute after the time limit, so one that
-        outlives a killed factory ends too, and only once no agent container is left does bring_back copy its changes
-        into cwd. A path bring_back refuses fails the call."""
+        name on the time limit, and any agent container still there after the call removed and reported. The gateway
+        passes the call's model and every other model the engine knows, so calls on different models leave its
+        settings as they are. The container works on a copy of cwd (copy_checkout), ends itself a minute after the time
+        limit, so one that outlives a killed factory ends too, and only once no agent container is left does
+        bring_back copy its changes into cwd. A path bring_back refuses fails the call."""
         host = host_env()
         found = az_tenant(host)
         if (found or "").lower() != tenant.lower():
             return _refused(start, _wrong_tenant(found, tenant))
         budget = self.day_cap_usd + float(MAX_BUDGET_USD) if self.day_cap_usd else 0.0
-        if error := cell_up(resource, self.model, budget, self.usd_per_mtok):
+        deployments = ",".join(sorted({model, self.model, *self.models} - {None, ""}))
+        if error := cell_up(resource, deployments, budget, self.usd_per_mtok):
             return _refused(start, f"refusing to start: the cell's gateway is not up: {error}")
         docker = docker_cli()
         if not docker:
             return _refused(start, "refusing to start: no docker CLI at an absolute path on PATH")
-        name, env = CELL_PREFIX + os.urandom(6).hex(), cell_env(self.model)
+        name, env = CELL_PREFIX + os.urandom(6).hex(), cell_env(model)
         work = Path(tempfile.mkdtemp(prefix="ontofactory-cell-work-"))
         try:
             stop, refresher = threading.Event(), None
@@ -675,17 +680,17 @@ def cell_containers() -> list[str] | None:
     return [name for name in proc.stdout.split() if name.startswith(CELL_PREFIX)]
 
 
-def cell_up(resource: str, model: str, budget_usd: float = 0.0, prices: Sequence[float] = ()) -> str | None:
-    """Start the gateway (cell/compose.yaml) for this resource and deployment, with the UTC day's budget (0: none) and
-    the prices it meters at (empty: none), or say why not. Compose leaves a gateway that runs with these settings as it
-    is and recreates one that runs with others."""
+def cell_up(resource: str, deployments: str, budget_usd: float = 0.0, prices: Sequence[float] = ()) -> str | None:
+    """Start the gateway (cell/compose.yaml) for this resource and these deployments (comma-separated), with the UTC
+    day's budget (0: none) and the prices it meters at (empty: none), or say why not. Compose leaves a gateway that
+    runs with these settings as it is and recreates one that runs with others."""
     try:
         for folder in (CELL_SECRET.parent, CELL_LOG):
             folder.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         return f"the gateway's folders could not be made: {exc}"
     env = {**host_env(), "CELL_UPSTREAM": f"https://{resource}.services.ai.azure.com/anthropic",
-           "CELL_DEPLOYMENTS": model, "CELL_SECRET_DIR": str(CELL_SECRET.parent), "CELL_LOG_DIR": str(CELL_LOG),
+           "CELL_DEPLOYMENTS": deployments, "CELL_SECRET_DIR": str(CELL_SECRET.parent), "CELL_LOG_DIR": str(CELL_LOG),
            "CELL_BUDGET_USD": f"{budget_usd:g}", "CELL_USD_PER_MTOK": ",".join(f"{p:g}" for p in prices)}
     proc = _docker("compose", "--file", str(CELL / "compose.yaml"), "up", "--detach", "--wait", timeout=300, env=env)
     if proc is None:

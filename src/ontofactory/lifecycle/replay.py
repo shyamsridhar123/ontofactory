@@ -30,6 +30,10 @@ give its digests and assertion floor, and its verdict follows from the floor and
 A bend-verification line checks the protected historical receipt, kernel diagnostics and exact Git anchors in
 every mode. It neither runs a checker nor consults live approval; graph, ontology and lean do not replace evidence.
 Every other line it cannot recompute is a MISMATCH, and under --graph or --ontology an ERROR.
+
+With --agents, replay recomputes the item's agent lines instead of its decision lines. An agent line matches when its
+deployment is the model its role names in the config of the line's commit ([engine] models, else model), and, for a
+counted call, when the model its events report is that model too.
 """
 
 from __future__ import annotations
@@ -60,17 +64,20 @@ ROUTE_INPUTS = ("thresholds", "train_sha256", "feature_version", "questions_sha2
 
 
 def replay(repo: str | Path, record: str | Path, item: str, at: str, *, lean: bool = False,
-           graph: str | Path | None = None, ontology: str | Path | None = None) -> tuple[list[str], int]:
+           graph: str | Path | None = None, ontology: str | Path | None = None,
+           agents: bool = False) -> tuple[list[str], int]:
     """(output lines, exit code) for the decision lines of `item` that ontofactory commit `at` wrote.
     Default: `<seq> match` or `<seq> MISMATCH <detail>`, exit 1 on any mismatch. lean: `<seq> <verdict>`
     of the lean factory. graph or ontology: `<seq> <verdict> graph=<sha256> ontology=<sha256>`, the
     digests of the files the recomputation used (for an input replay built, as saved), and `<seq> ERROR
     <reason>` with exit 1 for a line it cannot recompute, so an ablation that decided nothing is never read
-    as a changed verdict. Native lines report historical matches or mismatches in every mode, never a new verdict."""
+    as a changed verdict. Native lines report historical matches or mismatches in every mode, never a new verdict.
+    agents: the item's agent lines in place of its decision lines, each matched as the default matches (_agent)."""
     if not Path(record).is_file():
         raise FileNotFoundError(f"no factory log at {record}")
     mine = [rec for rec, _ in attempts.read(record) if rec.get("item") == item]
-    lines = [rec for rec in mine if rec.get("kind") == "decision" and rec.get("ontofactory_commit") == at]
+    kind = "agent" if agents else "decision"
+    lines = [rec for rec in mine if rec.get("kind") == kind and rec.get("ontofactory_commit") == at]
     out, code = [], 0
     with tempfile.TemporaryDirectory(prefix="ontofactory-replay-", ignore_cleanup_errors=True) as tmp:
         inputs = Inputs(repo, tmp, graph, ontology)
@@ -102,6 +109,8 @@ def recompute(rec: dict, inputs: Inputs, before: list[dict] = ()) -> dict | str:
     """The fields replay compares, recomputed, or why this commit cannot recompute the line. before: the item's lines
     before rec, which give a router-downgrade line its route line, an agent-escalation line the agent line before it,
     and every line the item's lane (lane_of)."""
+    if rec.get("kind") == "agent":
+        return _agent(rec, inputs)
     if rec.get("rule") == attempts.BEND_VERIFICATION:
         return _historical_bend(rec, inputs)
     from .runner import CHECK_ESCALATION, ESCALATION, FAIL_TO_PASS, FROZEN_CHECK
@@ -127,6 +136,14 @@ def recompute(rec: dict, inputs: Inputs, before: list[dict] = ()) -> dict | str:
             return f"{rule}: no route, escalation or lane line of the item comes before it, so its lane is unknown"
         return {"verdict": "fail" if _checks(inputs, rec, lane)[rule] else "pass", "rule_version": CHECK_RULE_VERSION}
     return f"this ontofactory commit cannot recompute rule {rule!r}"
+
+
+def _agent(rec: dict, inputs: Inputs) -> dict:
+    """An agent line's deployment: the model its role names in the config of the line's commit ([engine] models, else
+    model). A counted call's model, the ids its events report, must be that model too; a call that was not counted
+    reports none."""
+    deployment = inputs.config_at(rec["sha"]).engine.model_for(rec.get("role"))
+    return {"deployment": deployment, **({} if rec.get("model") is None else {"model": deployment})}
 
 
 def _historical_bend(rec: dict, inputs: Inputs) -> dict | str:

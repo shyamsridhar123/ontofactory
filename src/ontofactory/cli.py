@@ -182,14 +182,17 @@ def parser() -> argparse.ArgumentParser:
                                         "failed verify attempts in that log")
     p.add_argument("--router", action="store_true", help="also evaluate the local router on the held-out set")
 
-    p = command("replay", cmd_replay, "recompute an item's decision lines in the factory log from the recorded "
-                                      "inputs and git objects; prints <seq> match or <seq> MISMATCH per line")
+    p = command("replay", cmd_replay, "recompute an item's decision lines, or with --agents its agent lines, in the "
+                                      "factory log from the recorded inputs and git objects; prints <seq> match or "
+                                      "<seq> MISMATCH per line")
     p.add_argument("--record", required=True, help="the factory log: factory-runs/attempts.jsonl or a copy")
     p.add_argument("--item", required=True, help="work item id")
     p.add_argument("--at", required=True, metavar="COMMIT", help="replay the lines this ontofactory commit wrote")
     p.add_argument("--lean", action="store_true", help="print the lean factory's verdict for each line instead")
     p.add_argument("--graph", metavar="FILE", help="a saved code graph to use in place of the one replay builds")
     p.add_argument("--ontology", metavar="FILE", help="a saved ontology to use in place of the one replay builds")
+    p.add_argument("--agents", action="store_true", help="recompute the item's agent lines instead: the model each "
+                                                         "line's role names in the config of the line's commit")
 
     p = command("check", cmd_check, "run the ontofactory check rules on the change between two commits, read from git "
                                     "objects as verify reads it; prints each rule's verdict and findings")
@@ -775,8 +778,10 @@ def cmd_replay(args, repo: Path, config) -> int:
 
     if args.lean and (args.graph or args.ontology):
         raise CliError("--lean prints the lean factory's verdicts and takes no --graph or --ontology")
+    if args.agents and (args.lean or args.graph or args.ontology):
+        raise CliError("--agents recomputes agent lines and takes no --lean, --graph or --ontology")
     out, code = replay(repo, args.record, args.item, args.at, lean=args.lean, graph=args.graph,
-                       ontology=args.ontology)
+                       ontology=args.ontology, agents=args.agents)
     for line in out:
         print(line)
     return code

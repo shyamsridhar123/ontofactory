@@ -106,7 +106,7 @@ class FakeEngine:
         self.stream = STREAM  # the stdout every call answers with, read as ClaudeEngine reads it
         self.tests = True  # implement writes F2P_TEST beside the change
 
-    def run(self, prompt, cwd, allowed_tools, max_turns, timeout):
+    def run(self, prompt, cwd, allowed_tools, max_turns, timeout, model=None):
         _, name, item_id = prompt.split("\n", 1)[0].split()
         self.calls.append(SimpleNamespace(name=name, prompt=prompt, tools=list(allowed_tools), max_turns=max_turns))
         root, spec = Path(cwd), Path(cwd) / "specs" / item_id
@@ -3142,7 +3142,7 @@ def test_no_agent_call_starts_once_a_call_stopped_the_run(f):
     runner = f.runner()
     runner._stop = (object(), "its raw events hold a github credential shape")
     with pytest.raises(runner_mod.StageError, match="github credential shape"):
-        runner._call(runner_mod.Item(id="LFS-1", issue_url=ISSUE), "PROMPT fix LFS-1\n", CODE_TOOLS)
+        runner._call(runner_mod.Item(id="LFS-1", issue_url=ISSUE), "PROMPT fix LFS-1\n", CODE_TOOLS, "fix")
     assert f.engine.calls == []
 
 

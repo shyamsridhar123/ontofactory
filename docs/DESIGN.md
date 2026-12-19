@@ -332,7 +332,7 @@ The Python proof runs in a separate `python -I` process whose working folder is 
 
 ## Engine
 
-`ClaudeEngine(command, model, max_turns).run(prompt, cwd, allowed_tools, max_turns=, timeout=) -> EngineResult` runs Claude Code 2.1.295, the build whose sha256 `engine/claude.py` pins, on the Microsoft Foundry deployment that `model` names. The argv and child environment are the ones recorded before mission gate version 2 froze (`scratch/engine-claude-design.md`, revision 4, in the workspace):
+`ClaudeEngine(command, model, max_turns).run(prompt, cwd, allowed_tools, max_turns=, timeout=, model=) -> EngineResult` runs Claude Code 2.1.295, the build whose sha256 `engine/claude.py` pins, on the Microsoft Foundry deployment that the call's `model` names, else the engine's `model`. The runner gives each call the deployment of its role: `[engine] models`, else `[engine] model`. The argv and child environment are the ones recorded before mission gate version 2 froze (`scratch/engine-claude-design.md`, revision 4, in the workspace):
 
 ```
 claude -p --output-format stream-json --verbose --permission-mode manual --permission-prompts none
@@ -522,6 +522,7 @@ Agent lines carry:
 
 - the four token counts and `cost_usd` of the call's last accounting record;
 - the model ids and the Claude Code version its events report;
+- `deployment`, the deployment that the call's role names in the config (`[engine] models`, else `model`);
 - the reply's `RESULT` line;
 - digests of the prompt templates and of the brief and impact text the agent got;
 - on a fix line, the commit of the fix attempt and the `fingerprint` of the failed attempt it fixes (see [Verification](#verification)).
@@ -556,6 +557,8 @@ How each line is recomputed:
 - Bend-verification line: matches only when the protected historical verification record, kernel diagnostics, tested commit and receipt-bearing commit corroborate the logged decision.
 
 Any other rule is a MISMATCH. `--lean` prints `<seq> <verdict>` of the lean factory instead: `policy.keyword_lane` for a route line, `pass` for a check line and `none` for any other rule. `--graph FILE` and `--ontology FILE` recompute with those files in place of the code graph or the ontology replay builds. They print `<seq> <verdict> graph=<sha256> ontology=<sha256>`, with the digests of the files used (`none` when there is no code graph), or `<seq> ERROR <reason>` with exit 1 for a line they cannot recompute. A route line keeps its lane under either, since routing reads neither.
+
+`--agents` recomputes the item's agent lines that COMMIT wrote, in place of its decision lines, and prints the same `match` and `MISMATCH` lines. An agent line matches when its `deployment` is the deployment that its role names in the config of the line's commit. For a counted call, the model ids that its events report must be that deployment too. A call that was not counted reports no model, so only its `deployment` is compared. This comparison expects the events to name the deployment, as they do when the deployment has the name of its model. `--agents` takes no `--lean`, `--graph` or `--ontology`.
 
 Route lines of rule version 7 or earlier can record `concepts`, `ontology_sha256` and `state_facts`, and those of rule version 6 or earlier `lane_source` `typed-fact` and `typed_fact_*` keys. Replay answers them from a checkout of the commit that wrote them (`--at`).
 

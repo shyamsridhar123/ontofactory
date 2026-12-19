@@ -89,9 +89,10 @@ lane below the keyword rule's is a router-downgrade line after the route line, a
 router-downgrade is in block mode.
 
 Dependencies are injected; None wires the default named on the right:
-  engine.run(prompt, cwd=, allowed_tools=, max_turns=, timeout=) -> result with text, usage
+  engine.run(prompt, cwd=, allowed_tools=, max_turns=, timeout=, model=) -> result with text, usage
       (the four token kinds), cost_usd, model, cli, the raw events as bytes, duration_s, and
-      ok/error when the engine reports failure (claude.EngineResult)   engine.ClaudeEngine
+      ok/error when the engine reports failure (claude.EngineResult); model is the one the call's
+      role names ([engine] models, else model)                              engine.ClaudeEngine
   github: issue_view, issue_comment, issue_add_labels, issue_create, pr_create, pr_edit,
       pr_checks_wait, pr_comment, pr_merge, status; a `calls` list, when present, is
       appended to factory-runs/<item>.gh.jsonl after every stage             engine.GitHub
@@ -790,7 +791,7 @@ class Runner:
         try:
             for name in prompts:
                 prompt, brief = self._render(name, values)
-                calls.append((name, brief, self._call(item, prompt, PROMPT_TOOLS[name])))
+                calls.append((name, brief, self._call(item, prompt, PROMPT_TOOLS[name], name)))
                 if not getattr(calls[-1][2], "ok", True) or self._stop:
                     break
         finally:  # a failed agent run is checked too: what it left behind must not reach the next run
@@ -929,7 +930,7 @@ class Runner:
         cards = self._cards_bytes(item)
         before, upstream, calls = self._snapshot(), upstream_digest(self.repo), []
         try:
-            calls.append((name, brief, self._call(item, prompt, CODE_TOOLS)))
+            calls.append((name, brief, self._call(item, prompt, CODE_TOOLS, name)))
         finally:
             new, _ = self._settle(item, "implement agent", before, upstream, cards, calls, **self._code_rules(item))
         result = _require_ok(calls[0][2])
@@ -1076,7 +1077,7 @@ class Runner:
         cards = self._cards_bytes(item)
         before, upstream, calls = self._snapshot(), upstream_digest(self.repo), []
         try:
-            calls.append(("review_check", brief, self._call(item, prompt, CHECK_REVIEW_TOOLS)))
+            calls.append(("review_check", brief, self._call(item, prompt, CHECK_REVIEW_TOOLS, "review_check")))
         finally:
             self._settle(item, "check reviewer", before, upstream, cards, calls, allowed=[])
         return _result_line(_require_ok(calls[0][2]).text)
@@ -1368,7 +1369,7 @@ class Runner:
         result = commit = guard = None
         try:
             try:
-                result = self._call(item, prompt, CODE_TOOLS)
+                result = self._call(item, prompt, CODE_TOOLS, "fix")
             finally:
                 new, _ = self._settle(item, "fix agent", before, upstream, cards, **self._code_rules(item))
             if getattr(result, "ok", True) and self._stop is None:  # a blocked fixer's new card is kept on the branch;
@@ -1836,9 +1837,10 @@ class Runner:
         counts and the cost_usd of the call's last accounting record, the model ids (as parsed, so drift shows in
         checks 7 and 8) and the Claude Code version its events report, its raw events kept under factory-runs/events/
         byte for byte and hashed, digests of the prompt templates and of the brief and impact text it got, and the
-        reply's RESULT line (what replay recomputes an agent-escalation line from). engine_env_sha256,
-        foundry_resource and azure_tenant ride along for the pilot driver, and survivors names what the engine killed
-        or found still running after the call; the gate reads none of them. A call that
+        reply's RESULT line (what replay recomputes an agent-escalation line from). deployment is the model the call
+        asked for, the one its role names ([engine] models, else model), which `replay --agents` recomputes.
+        engine_env_sha256, foundry_resource and azure_tenant ride along for the pilot driver, and survivors names what
+        the engine killed or found still running after the call; the gate reads none of them. A call that
         is not counted (metrics.counted: a refusal, a start failure, a call cut off before its first accounting
         record, an engine that kept no events) is a failed call: an error, none of the counts and the events that
         arrived, so it is counted as unmetered and never as a call with a null. A counted call that stopped badly
@@ -1860,6 +1862,7 @@ class Runner:
                       "error": getattr(result, "error", None) or NOT_COUNTED}
         rec = self._append(item, "agent", stage=self._stage, role=role, **fields, events=events, events_sha256=digest,
                            prompts_sha256=attempts.dir_digest(self.prompts_dir), brief_sha256=attempts.sha256(brief),
+                           deployment=self.config.engine.model_for(role),
                            duration_s=round(getattr(result, "duration_s", None) or 0.0, 3),
                            result=_result_line(getattr(result, "text", None) or ""),
                            engine_env_sha256=getattr(result, "env_sha256", None),
@@ -1974,13 +1977,14 @@ class Runner:
     def _render(self, name: str, values: dict, required: Sequence[str] = ("ontology_brief",)) -> tuple[str, str]:
         return render_template(name, values, required, self.prompts_dir)
 
-    def _call(self, item: Item, prompt: str, tools: list[str]):
-        """One agent call, counted in the item's metrics. Its log line is written once the stage's
-        guards ran (_settle), or after the fix attempt's commit (_fix). Refused, starting nothing, once a call stopped
-        the run (whatever the caller does next), once the item's calls cost the spend ceiling by Claude Code's
-        estimates, and as systemic when the git files _git_state reads differ from what run() found. A call that is not
-        counted, whose raw events hold a credential shape, or during which one of those files changed stops the run
-        (_stop): no later agent call starts, and the stage fails as systemic once the call's line is written."""
+    def _call(self, item: Item, prompt: str, tools: list[str], role: str):
+        """One agent call, on the model its role names ([engine] models, else model), counted in the item's metrics.
+        Its log line is written once the stage's guards ran (_settle), or after the fix attempt's commit (_fix).
+        Refused, starting nothing, once a call stopped the run (whatever the caller does next), once the item's calls
+        cost the spend ceiling by Claude Code's estimates, and as systemic when the git files _git_state reads differ
+        from what run() found. A call that is not counted, whose raw events hold a credential shape, or during which
+        one of those files changed stops the run (_stop): no later agent call starts, and the stage fails as systemic
+        once the call's line is written."""
         if self._stop is not None:
             raise StageError(self._stopped or self._stop[1])
         if STOP_FILE.exists():
@@ -2003,7 +2007,8 @@ class Runner:
             raise StageError(self._stop[1])
         tree_before = self._git_tree() if self.config.engine.cell else None
         result = self.engine.run(prompt, cwd=str(self.repo), allowed_tools=tools,
-                                 max_turns=self.config.engine.max_turns, timeout=self.timeout_s)
+                                 max_turns=self.config.engine.max_turns, timeout=self.timeout_s,
+                                 model=self.config.engine.model_for(role))
         add_engine_result(item.metrics, result)
         git_after, why = self._git_state(), []
         if not counted(result):
@@ -2561,13 +2566,14 @@ def _sandbox_notes(config: Config) -> list[str]:
 # ---------------------------------------------------------------- default wiring
 def _default_engine(config: Config):
     """Headless Claude Code on Microsoft Foundry (engine/claude.py), the factory's one engine, in the agent cell when
-    [engine] cell is true, where the model gateway meters every call at [engine] usd_per_mtok and refuses past the day
-    cap."""
+    [engine] cell is true, where the model gateway passes every model the config names, meters every call at
+    [engine] usd_per_mtok and refuses past the day cap."""
     from ontofactory.engine.claude import ClaudeEngine
 
     return ClaudeEngine(command=config.engine.command, model=config.engine.model or None,
                         max_turns=config.engine.max_turns, cell=config.engine.cell,
-                        day_cap_usd=config.engine.day_cap_usd, usd_per_mtok=config.engine.usd_per_mtok)
+                        day_cap_usd=config.engine.day_cap_usd, usd_per_mtok=config.engine.usd_per_mtok,
+                        models=tuple(config.engine.models.values()))
 
 
 def _default_github(config: Config):
