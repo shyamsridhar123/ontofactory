@@ -460,6 +460,10 @@ def _check(config: Config, where: str) -> None:
     if (config.tests.heldout_paths or config.tests.heldout_command) and not config.engine.cell:
         problems.append("[tests] heldout_paths and heldout_command need [engine] cell = true: outside the agent cell "
                         "an agent reads the checkout itself, held-out tests included")
+    if bad := [p for p in config.tests.heldout_paths if not p or p.startswith("/") or ":" in p or "\\" in p
+               or any(c in p for c in "*?[") or {"", ".", ".."} & set(p.removesuffix("/").split("/"))]:
+        problems.append("[tests] heldout_paths must be paths from the repository root, with / between parts, no . "
+                        f"or .. part and no *, ? or [, as the path guard compares them: got {bad}")
     if not config.project.default_branch:
         problems.append("[project] default_branch must not be empty")
     if problems:

@@ -250,12 +250,17 @@ def _frozen_check(rec: dict, inputs: Inputs) -> dict | str:
             **{key: edit[key] for key in ("frozen_sha256", "sha256", "floor")}}
 
 
-def _held_out(rec: dict) -> dict:
+def _held_out(rec: dict) -> dict | str:
     """A held-out line's verdict from the exit code and counts it records (runner.suite_passed)."""
-    from .runner import HELD_OUT_VERSION, suite_passed
+    from .runner import HELD_OUT, HELD_OUT_VERSION, suite_passed
 
-    passed = suite_passed(rec.get("exit_code"), rec.get("counts"))
-    return {"verdict": "pass" if passed else "fail", "rule_version": HELD_OUT_VERSION}
+    code, counts = rec.get("exit_code"), rec.get("counts")
+    if not (code is None or type(code) is int):  # type, not isinstance: a bool is no exit code
+        return f"{HELD_OUT}: exit_code is not a whole number or null"
+    if not (counts is None or isinstance(counts, dict)
+            and all(isinstance(k, str) and type(v) is int for k, v in counts.items())):
+        return f"{HELD_OUT}: counts is not null or a map of outcome names to whole numbers"
+    return {"verdict": "pass" if suite_passed(code, counts) else "fail", "rule_version": HELD_OUT_VERSION}
 
 
 def lane_of(lines: list[dict]) -> str | None:
