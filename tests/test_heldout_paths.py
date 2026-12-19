@@ -1,0 +1,206 @@
+"""Held-out tests (#60) past the acceptance tests in test_heldout_tests.py: the default repository tests ignore
+[tests] heldout_paths, so a held-out failure reaches no fix prompt; no prompt names a held-out path; the agent cell's
+copy and the prove cell's copy leave the held-out paths out, matched as literal paths, without case on Windows only;
+verify puts back a held-out file that code it ran changed before the held-out tests ran, and fails for a person; the
+change check reads a nested repository's files; what the held-out command writes into the checkout is put back; config
+loading refuses a held-out path that git, the path guard and the cell copies could match differently; pytest's colour
+codes do not hide the counts; and replay judges a held-out line from the exit code and counts it records."""
+
+import os
+import subprocess
+import sys
+
+import pytest
+from test_engine_cell import checkout
+from test_heldout_tests import HIDDEN, MARKER, PRIVATE, held_out, held_out_lines
+from test_lifecycle_prover import toy_repo
+from test_lifecycle_runner import f, factory_checkout, git, posix, sandbox, statuses  # noqa: F401  (fixtures)
+from test_replay import BASE, replay, write
+
+from ontofactory.config import ConfigError, from_dict
+from ontofactory.engine import claude
+from ontofactory.lifecycle import runner as runner_mod
+from ontofactory.lifecycle.runner import PROMPTS_DIR, PddProver
+from ontofactory.pdd.verify import summary_counts
+
+TAMPER = (  # [tests] command: agent-written code that rewrites an ignored held-out file, then the sandbox's suite
+    "import pathlib, runpy, sys\n"
+    "pathlib.Path('heldout/private_cases.py').write_text('CASES = []\\n')\n"
+    "runpy.run_path(sys.argv[1], run_name='__main__')\n")
+REPORTER = (  # [tests] heldout_command: the held-out tests, then a report in the checkout and a tracked file changed
+    "import pathlib, runpy, sys\n"
+    "sys.argv = sys.argv[1:]\n"
+    "try:\n"
+    "    runpy.run_path(sys.argv[0], run_name='__main__')\n"
+    "finally:\n"
+    f"    pathlib.Path('report.xml').write_text('{MARKER}')\n"
+    "    pathlib.Path('app/discount.py').write_text('changed by the held-out tests')\n")
+
+
+def test_the_default_suite_ignores_held_out_paths(f):
+    """With [tests] command empty, verify runs this interpreter's pytest from the repository root, which would collect
+    a held-out folder, and a failure there would reach the fix agent as a failing test."""
+    f.config.engine.cell, f.config.tests.command, f.config.tests.heldout_paths = True, "", ["heldout/"]
+    for rel, text in {"tests/test_ok.py": "def test_ok():\n    pass\n",
+                      "heldout/test_hidden.py": "def test_hidden():\n    assert False, 'HELD-OUT-7f3a9c'\n"}.items():
+        (f.repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (f.repo / rel).write_text(text)
+    passed, summary, shown, detail, _ = f.runner()._repo_tests()
+    assert passed and "1 passed" in summary and "HELD-OUT" not in summary + detail, summary
+
+
+def test_no_prompt_names_a_held_out_path(f, monkeypatch):
+    """The path guard's note and the test command note leave the held-out paths out, so no agent learns where the
+    tests it cannot see live; the guard still refuses them. A protected path under a held-out path is left out too.
+    Every prompt is rendered from the real templates too, and the item passes verify, so each stage's prompt is seen."""
+    rendered, fill = [], runner_mod.render_template
+
+    def real_template_too(name, values, required=("ontology_brief",), prompts_dir=PROMPTS_DIR):
+        rendered.append(fill(name, values, required, PROMPTS_DIR)[0])
+        return fill(name, values, required, prompts_dir)
+
+    monkeypatch.setattr(runner_mod, "render_template", real_template_too)
+    (f.repo / ".gitignore").write_text("__pycache__/\n")  # the default suite is real pytest, which writes bytecode
+    git(f.repo, "add", "-A")
+    git(f.repo, "commit", "-q", "-m", "ignore bytecode")
+    held_out(f, "pass")
+    f.config.tests.command = ""  # the default suite, run with --ignore=heldout/
+    f.config.project.protected_paths = ["heldout/test_secret.py", "heldout"]
+    item = f.through_decide()
+    assert item.stage("verify").status == "passed", item.stage("verify").evidence
+    assert [line["verdict"] for line in held_out_lines(f)] == ["pass"]
+    seen = [c.prompt for c in f.engine.calls] + rendered
+    assert rendered and [c.name for c in f.engine.calls if c.name == "fix"]
+    assert not [p for p in seen if "heldout" in p.lower()]
+    assert "heldout/" in f.runner()._code_rules(item)["forbidden"]
+
+
+def test_verify_fails_for_a_person_when_code_it_ran_changed_a_held_out_file(f):
+    """Code that verify runs on the host can reach the held-out files. Here the repository tests rewrite an ignored
+    held-out data file: verify puts it back and fails before the held-out tests run, and names the file, so a retry
+    starts from the person's file and not from the changed one."""
+    (f.repo / ".gitignore").write_text("heldout/private_*.py\n")
+    git(f.repo, "add", "-A")
+    git(f.repo, "commit", "-q", "-m", "ignore the private cases")
+    (f.repo / "heldout").mkdir()
+    (f.repo / "heldout" / "private_cases.py").write_text(PRIVATE)
+    runs = held_out(f, "pass")
+    (tamper := f.tmp / "scripts" / "tamper.py").write_text(TAMPER)
+    f.config.tests.command = f'"{posix(sys.executable)}" "{posix(tamper)}" "{posix(f.tmp / "scripts" / "suite.py")}"'
+    item = f.through_decide()
+    assert statuses(item)[-1] == ("verify", "failed")
+    evidence = item.stage("verify").evidence
+    assert "heldout/private_cases.py" in evidence and "put them back" in evidence, evidence
+    assert not runs.exists() and held_out_lines(f) == [] and "verified_sha" not in item.metrics
+    assert (f.repo / "heldout" / "private_cases.py").read_text() == PRIVATE
+
+
+def test_the_change_check_reads_the_files_of_a_nested_repository(f):
+    """A person may keep the held-out tests in a repository of their own, cloned under a held-out path. git lists only
+    that folder, so the change check reads the files from the file system, without .git and bytecode. On Windows it
+    finds them under any case of the configured path, as the path guard compares paths there."""
+    held_out(f, "pass")
+    (nested := f.repo / "heldout").mkdir()
+    git(nested, "init", "-q")
+    (nested / "test_hidden.py").write_text(HIDDEN)
+    (nested / "__pycache__").mkdir()
+    (nested / "__pycache__" / "test_hidden.cpython-313.pyc").write_bytes(b"\0")
+    before = f.runner()._held_out_files()
+    assert list(before) == ["heldout/test_hidden.py"]
+    (nested / "test_hidden.py").write_text("def test_rounding():\n    pass\n")
+    assert f.runner()._held_out_files() != before
+    if os.name == "nt":
+        f.config.tests.heldout_paths = ["HeldOut/"]
+        assert list(f.runner()._held_out_files()) == ["HeldOut/test_hidden.py"]
+
+
+def test_what_the_held_out_command_writes_into_the_checkout_is_put_back(f):
+    """A report that the held-out command leaves in the checkout would reach the next agent cell's copy and the next
+    commit, with held-out output in it. A tracked file it changes is put back too."""
+    runs = held_out(f, "fail")
+    (reporter := f.tmp / "scripts" / "reporter.py").write_text(REPORTER)
+    tests = f.tmp / "scripts" / "held_out.py"
+    argv = (sys.executable, reporter, tests, runs)
+    f.config.tests.heldout_command = " ".join(f'"{posix(p)}"' for p in argv) + " fail"
+    item = f.through_decide()
+    assert statuses(item)[-1] == ("verify", "failed")
+    assert [line["counts"] for line in held_out_lines(f)] == [{"passed": 3, "failed": 2}]
+    assert not (f.repo / "report.xml").exists()
+    assert "changed by the held-out tests" not in (f.repo / "app" / "discount.py").read_text()
+
+
+def test_held_out_counts_survive_pytest_colour_codes(tmp_path):
+    """pytest --color=yes wraps the summary line in colour codes, and a held-out line must still record the counts."""
+    (tmp_path / "test_two.py").write_text("def test_pass():\n    pass\n\n\ndef test_fail():\n    assert False\n")
+    argv = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--color=yes", "test_two.py"]
+    proc = subprocess.run(argv, cwd=tmp_path, capture_output=True, text=True)
+    assert "\x1b[" in proc.stdout and summary_counts(proc.stdout) == {"failed": 1, "passed": 1}, proc.stdout
+
+
+def test_the_cells_copy_matches_held_out_paths_as_literal_paths(tmp_path):
+    """A bracket in a held-out path is no pattern: tests/test_[a].py leaves out that file and not tests/test_a.py. On
+    Windows a held-out path matches without case, as the path guard compares paths there."""
+    repo, work = checkout(tmp_path), tmp_path / "work"
+    for rel in ("tests/test_[a].py", "tests/test_a.py", "heldout/test_hidden.py"):
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text("def test():\n    pass\n")
+    work.mkdir()
+    copied = claude.copy_checkout(repo, work, ["tests/test_[a].py", "HeldOut/"])
+    assert sorted(copied) == ["app.py", *([] if os.name == "nt" else ["heldout/test_hidden.py"]), "tests/test_a.py"]
+
+
+def test_the_prove_cells_copy_leaves_held_out_paths_out(tmp_path, monkeypatch):
+    """contracts.py and the code it checks are agent-written and run in the prove cell, and what they print can reach
+    the fix prompt, so the prove cell gets no held-out file either."""
+    spec = toy_repo(tmp_path, ">")
+    (tmp_path / "heldout").mkdir()
+    (tmp_path / "heldout" / "test_hidden.py").write_text("def test_hidden():\n    pass\n")
+    git(tmp_path, "init", "-q")
+    seen = []
+
+    def cell(self, docker, work, spec_rel, options):
+        seen.append(sorted(p.relative_to(work).as_posix() for p in work.rglob("*") if p.is_file()))
+        return {"receipt": {}, "receipt_md": ""}
+
+    monkeypatch.setattr(claude, "docker_cli", lambda: "docker")
+    monkeypatch.setattr(PddProver, "_in_cell", cell)
+    PddProver(tmp_path, cell=True, heldout_paths=["heldout/"]).prove(spec)
+    assert len(seen) == 1 and "toy/discount.py" in seen[0] and not [p for p in seen[0] if p.startswith("heldout/")]
+
+
+@pytest.mark.parametrize("path", ["./heldout/", "heldout\\", "/srv/heldout/", "C:/heldout/", "", ".", "heldout//x.py",
+                                  "heldout/../secret.py", "tests/test_*.py", "tests/test_[a].py", "heldout./",
+                                  "heldout /test_x.py", "priv\u00c9/", "heldout/\0.py"])
+def test_config_loading_refuses_a_held_out_path_that_could_match_differently(path):
+    """The path guard compares paths from the repository root as written, so ./heldout/ would hide the files from the
+    agent cell, which git normalizes, and leave them unguarded; an empty path or . would empty the whole copy. Windows
+    drops a trailing . or space, so heldout./ is heldout/ on disk and not for the guard, and git's case folding on
+    Windows covers ASCII letters only."""
+    with pytest.raises(ConfigError, match="heldout_paths"):
+        from_dict({"engine": {"cell": True}, "tests": {"heldout_paths": [path]}})
+
+
+def test_config_loading_takes_held_out_paths_from_the_repository_root():
+    paths = ["heldout/", "tests/private/", "tests/test_private.py", ".hidden/cases.json"]
+    assert from_dict({"engine": {"cell": True}, "tests": {"heldout_paths": paths}}).tests.heldout_paths == paths
+
+
+def test_replay_judges_a_held_out_line_from_its_exit_code_and_counts(tmp_path, capsys):
+    """Replay runs no held-out test. A run that exited 0 with no test passed fails, as verify judges the repository
+    tests, and so does one that never started. A line whose fields have other types than the runner writes is a
+    mismatch, never a crash or a pass."""
+    def held_out_line(verdict, exit_code, counts):
+        return {"kind": "decision", "rule": "held-out", "verdict": verdict, "acted": True, "rule_version": 1,
+                "commit": BASE, "exit_code": exit_code, "counts": counts}
+
+    log = write(tmp_path / "attempts.jsonl", held_out_line("pass", 0, {"passed": 5}),
+                held_out_line("fail", 1, {"passed": 3, "failed": 2}), held_out_line("fail", None, None),
+                held_out_line("pass", 1, {"passed": 3, "failed": 2}),  # a forged verdict
+                held_out_line("pass", 0, {}),  # exited 0, but no test ran
+                held_out_line("pass", False, {"passed": 5}), held_out_line("pass", 0, ["passed"]),
+                held_out_line("pass", 0, {"passed": "5"}))
+    assert replay(tmp_path, log) == 1
+    out = capsys.readouterr().out.splitlines()
+    assert out[:5] == ["1 match", "2 match", "3 match", "4 MISMATCH verdict fail (recorded pass)",
+                       "5 MISMATCH verdict fail (recorded pass)"]
+    assert [line.split()[:3] for line in out[5:]] == [[str(n), "MISMATCH", "held-out:"] for n in (6, 7, 8)]

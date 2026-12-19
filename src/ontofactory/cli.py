@@ -579,7 +579,8 @@ def _prove(repo: Path, config, item: str, method: str, run_trusted: bool = True,
     notes = [f"Approvals in this sandbox are simulated: {approver}."] if approver else []
     trusted = command_argv(config.tests.trusted_command) or None
     if cell:  # contracts.py and the code it checks are agent-written: they run in the prove cell, not here
-        prover = PddProver(repo, notes, trusted_command=trusted, cell=True, pass_env=config.tests.pass_env)
+        prover = PddProver(repo, notes, trusted_command=trusted, cell=True, pass_env=config.tests.pass_env,
+                           heldout_paths=config.tests.heldout_paths)  # the copy verify's prove cell gets
         return prover.prove(_spec_dir(repo, config, item), method, run_trusted)
     return prove_spec(_spec_dir(repo, config, item), repo, notes, method=method, crosshair=_crosshair(config),
                       trusted_command=trusted, run_trusted=run_trusted)

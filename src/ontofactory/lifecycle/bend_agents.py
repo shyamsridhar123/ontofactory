@@ -61,7 +61,7 @@ def _safe_files(runner, paths):
     from .runner import PROTECTED, StageError, _under
 
     reserved = (*PROTECTED, "factory-runs/", "tools/", "src/ontofactory/", "CHECK.bend",
-                *runner._record_paths(), *runner.config.project.protected_paths)
+                *runner._record_paths(), *runner.config.project.protected_paths, *runner.config.tests.heldout_paths)
     prefixes = tuple(p.replace("\\", "/").removeprefix("./").casefold() for p in reserved)
     for path in paths:
         if _under(path.casefold(), prefixes):

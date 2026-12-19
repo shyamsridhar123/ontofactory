@@ -127,7 +127,7 @@ from pathlib import Path, PurePosixPath
 
 from ..adapters import words as adapter_words
 from ..config import Config, load_config
-from ..pdd.verify import PYTEST_FLAGS
+from ..pdd.verify import _ANSI, PYTEST_FLAGS
 from ..router.policy import DOWNGRADE
 
 from . import attempts, intake
@@ -202,6 +202,7 @@ LANE_RULES = ("R-MONEY", "R-ACCESS")
 # verification fixes both pilot arms share (gates/MISSION.md, phase 2), each a decision line replay recomputes
 FAIL_TO_PASS, FAIL_TO_PASS_VERSION = "fail-to-pass", 1  # verify's test that fails on the base and passes on the branch
 FROZEN_CHECK, FROZEN_CHECK_VERSION = "frozen-check", 1  # a change to a check frozen with the spec, reviewed
+HELD_OUT, HELD_OUT_VERSION = "held-out", 1  # [tests] heldout_command, run once after verify's fix loop passed
 SAME_STRENGTH = "RESULT: same strength"  # the check reviewer's only reply that accepts a change
 NO_FAIL_TO_PASS = "no test the branch adds or changes fails on the base and passes on the branch"
 # the check a failed verify attempt's fingerprint names first: these two, FAIL_TO_PASS or a check rule id
@@ -341,7 +342,8 @@ class Runner:
         self.prover = prover or PddProver(self.repo, notes=_sandbox_notes(self.config), timeout_s=timeout_s,
                                           card_approvers=self.config.approval.card_approvers,
                                           trusted_command=command_argv(self.config.tests.trusted_command) or None,
-                                          cell=self.config.engine.cell, pass_env=self.config.tests.pass_env)
+                                          cell=self.config.engine.cell, pass_env=self.config.tests.pass_env,
+                                          heldout_paths=self.config.tests.heldout_paths)
         self.clock = clock or SystemClock()
         self.record_path = Path(record_path) if record_path else self.repo / RECORD_FILE
         self.log_path = self.record_path.parent / LOG_FILE
@@ -770,7 +772,8 @@ class Runner:
                or _under(p, self._code_rules(item)["forbidden"])]
         if bad:
             raise StageError(f"the spec names frozen checks at protected paths or outside the repository: "
-                             f"{', '.join(bad)}; a person moves them or changes [project] protected_paths")
+                             f"{', '.join(bad)}; a person moves them or changes [project] protected_paths or "
+                             "[tests] heldout_paths")
         self._planning(item, ("plan_checks",), {**values, "checks": "\n".join(f"- `{p}`" for p in paths)},
                        allowed=paths, who="checks agent")
         missing = [p for p in paths if not (self.repo / p).is_file()]
@@ -973,8 +976,9 @@ class Runner:
             self._log(item, "decision", **native_decision(receipt, commit))
             witness = profiled_witness(gate) or f"fails before this change: {gate['fail_to_pass']}"
             return "passed", f"Bend kernel and application gates passed; {gate['suite']}; {witness}"
+        held = self._held_out_files()  # before verify runs code that agents wrote (_held_out)
         if self._lane(item) != "proof":
-            return self._verify_tests(item)
+            return self._verify_tests(item, held)
         spec_dir = self._spec_dir(item)
         frozen = item.metrics.get("spec_hash")
         if not frozen:
@@ -1021,11 +1025,12 @@ class Runner:
                 suite = f"`{shown}`:" + chr(10) + (detail or summary)
                 values["failing_tests"] = chr(10).join(filter(None, [values["failing_tests"], suite]))
             fixed = self._fix(item, values, problems, attempts, fingerprint)
+        held_out = self._held_out(item, held)
         item.metrics["verified_sha"] = self._git("rev-parse", "HEAD")
         counts = ", ".join(f"{v} {k}" for k, v in proof.receipt.items() if k != "requirements")
         return "passed", (f"{counts}; mutation score {proof.mutation_score}; `{shown}` passed ({summary}); "
                           f"{attempts} fix attempt(s); fails on the base and passes here: {named}; receipt commit "
-                          f"{sha}; {said}")
+                          f"{sha}; {said}{held_out}")
 
     def _check_test_integrity(self, item: Item) -> None:
         """Refuse a branch that deleted tests, removed test functions or assertions, added skip markers, or changed a
@@ -1151,9 +1156,10 @@ class Runner:
             if reset:
                 self._shell(reset, item, self.config.tests.pass_env)
 
-    def _verify_tests(self, item: Item) -> tuple[str, str]:
+    def _verify_tests(self, item: Item, held: Mapping[str, bytes | None]) -> tuple[str, str]:
         """Test lane: the repository tests, with the fix loop; the receipt says no proof was attempted. R-MONEY or
-        R-ACCESS acting here moves the item to the proof lane (_check_escalate) instead of calling the fix agent."""
+        R-ACCESS acting here moves the item to the proof lane (_check_escalate) instead of calling the fix agent. held:
+        _held_out_files() when verify started."""
         attempts, fixed, seen = 0, False, []  # seen: the fingerprint of each failed attempt
         while True:
             self._check_test_integrity(item)
@@ -1193,12 +1199,13 @@ class Runner:
                       "uncovered_requirements": "", "vacuous_clauses": "", "check_findings": findings,
                       "fail_to_pass": "" if named else f2p}
             fixed = self._fix(item, values, problems, attempts, fingerprint)
+        held_out = self._held_out(item, held)
         item.receipt = dict.fromkeys(("proved", "checked", "trusted", "uncovered"), 0)
         item.metrics["mutation_score"] = None
         item.metrics["verified_sha"] = self._git("rev-parse", "HEAD")
         return "passed", (f"test lane, no proof attempted: `{shown}` passed ({summary}); "
                           f"{attempts} fix attempt(s); fails on the base and passes here: {named}; receipt commit "
-                          f"{sha}; {said}")
+                          f"{sha}; {said}{held_out}")
 
     def _pr(self, item: Item) -> tuple[str, str]:
         branch = self._checkout(item)
@@ -1419,7 +1426,7 @@ class Runner:
         from ..pdd.verify import summary_counts
 
         command = self.config.tests.command
-        argv = command_argv(command) if command else [sys.executable, *SUITE]
+        argv = command_argv(command) if command else [sys.executable, *self._suite()]
         shown = self._suite_shown()
         try:
             proc = subprocess.run(argv, cwd=self.repo, capture_output=True, encoding="utf-8", errors="replace",
@@ -1429,20 +1436,86 @@ class Runner:
         except OSError as exc:
             return False, f"could not start: {exc}", shown, "", TESTS_CHECK
         output = proc.stdout + "\n" + proc.stderr
-        counts = summary_counts(output)
-        if proc.returncode == 0 and (counts is None or counts.get("passed", 0) > 0):
+        if suite_passed(proc.returncode, summary_counts(output)):
             return True, _tail(output), shown, "", ""
         return False, _tail(output), shown, failure_excerpt(output), failure_fingerprint(TESTS_CHECK, output)
 
     def _suite_shown(self) -> str:
-        """[tests] command as written, or the default _repo_tests falls back to, as a person types it."""
+        """[tests] command as written, or the default _repo_tests falls back to, as a person types it. The default's
+        --ignore of [tests] heldout_paths (_suite) is left out: prompts name no held-out path."""
         return self.config.tests.command or "python " + " ".join(SUITE)
+
+    def _suite(self) -> list[str]:
+        """The default repository tests after the interpreter: SUITE, with an --ignore for each of [tests]
+        heldout_paths, whose output must never reach a fix agent."""
+        return [*SUITE, *(f"--ignore={path}" for path in self.config.tests.heldout_paths)]
+
+    def _held_out_files(self) -> dict[str, bytes | None]:
+        """Content of each file under [tests] heldout_paths by its path, as the file system finds them: tracked,
+        untracked, ignored or in a nested repository, in any case where the file system ignores case. .git and
+        __pycache__ folders and bytecode are left out. Empty without [tests] heldout_command, the run that _held_out
+        checks them for."""
+        if not self.config.tests.heldout_command:
+            return {}
+        found: dict[str, bytes | None] = {}
+        for held in self.config.tests.heldout_paths:
+            top = self.repo / held
+            files = [top] if top.is_file() else []
+            for root, dirs, names in os.walk(top):
+                dirs[:] = [d for d in dirs if d not in (".git", "__pycache__")]
+                files += [Path(root, name) for name in names]
+            for path in files:
+                rel = path.relative_to(self.repo).as_posix()
+                if not _bytecode(rel):
+                    found[rel] = _read_bytes(path)
+        return found
+
+    def _held_out(self, item: Item, before: Mapping[str, bytes | None]) -> str:
+        """[tests] heldout_command, once, after verify's fix loop passed (#60): tests kept out of every agent call,
+        since the agent cell's and the prove cell's copies leave out [tests] heldout_paths and implement and fix may
+        not change them. Code that verify ran on the host can still reach them, so a held-out file that changed since
+        verify started (before: _held_out_files() then) is put back and fails verify for a person, and the command
+        does not run. What the command writes or changes in the checkout is put back too (_undo), so its output
+        reaches no later agent copy, commit or prompt. A held-out decision line records the exit code and counts. A
+        failure fails verify for a person with no fix attempt, and its output goes to the stage evidence, into no
+        prompt. Returns a note for the evidence; empty with no command."""
+        from ..pdd.verify import summary_counts
+
+        command = self.config.tests.heldout_command
+        if not command:
+            return ""
+        now = self._held_out_files()
+        if changed := sorted(p for p in before.keys() | now.keys() if before.get(p, _CLEAN) != now.get(p, _CLEAN)):
+            self._restore(dict(before), changed)
+            shown = ", ".join(changed[:8]) + (f" and {len(changed) - 8} more" if len(changed) > 8 else "")
+            raise StageError(f"files under [tests] heldout_paths changed during verify, before the held-out tests ran: "
+                             f"{shown}. Code that verify ran on the host can change them. The runner put them back, "
+                             "and a person decides")
+        checkout = self._snapshot()
+        try:
+            proc = subprocess.run(command_argv(command), cwd=self.repo, capture_output=True, encoding="utf-8",
+                                  errors="replace", timeout=self.timeout_s, env=command_env(self.config.tests.pass_env))
+            code, output = proc.returncode, proc.stdout + "\n" + proc.stderr
+        except subprocess.TimeoutExpired:
+            code, output = None, f"timed out after {self.timeout_s:g} s"
+        except (OSError, ValueError) as exc:  # ValueError: a command split_command cannot parse
+            code, output = None, f"could not start: {exc}"
+        self._undo(checkout)
+        counts = summary_counts(output)
+        verdict = "pass" if suite_passed(code, counts) else "fail"
+        self._log(item, "decision", rule=HELD_OUT, verdict=verdict, acted=True, rule_version=HELD_OUT_VERSION,
+                  commit=self._git("rev-parse", "HEAD"), exit_code=code, counts=counts)
+        if verdict == "fail":
+            raise StageError(f"the held-out tests failed after the fix loop passed, so a person decides and no fix "
+                             f"agent runs: `{command}`: {_tail(output)}")
+        return f"; held-out tests passed: {_tail(output, 1)}"
 
     # ------------------------------------------------------------ guards around agent runs
     def _snapshot(self) -> dict[str, bytes | None]:
         """Content of every path git reports as changed or untracked (ignored files and bytecode left out), and of every
-        ignored file under [project] protected_paths: a script there may read one, as a sandbox script reads an ignored
-        .env file (2026-12-05 review), so a stage that plants or changes one fails like any other."""
+        ignored file under [project] protected_paths and [tests] heldout_paths: a script there may read one, as a
+        sandbox script reads an ignored .env file (2026-12-05 review), so a stage that plants or changes one fails like
+        any other."""
         proc = self._git_proc("status", "--porcelain=v1", "-z", "--untracked-files=all")
         if proc.returncode != 0:
             raise StageError(f"git status failed: {(proc.stderr or proc.stdout).strip()}")
@@ -1454,7 +1527,7 @@ class Runner:
             elif len(entry) > 3:
                 paths.add(entry[3:])
             rename_source = not rename_source and len(entry) > 3 and entry[0] in "RC"
-        if protected := self.config.project.protected_paths:
+        if protected := [*self.config.project.protected_paths, *self.config.tests.heldout_paths]:
             proc = self._git_proc("ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", *protected)
             if proc.returncode != 0:
                 raise StageError(f"git ls-files failed: {(proc.stderr or proc.stdout).strip()}")
@@ -1511,9 +1584,10 @@ class Runner:
 
     def _code_rules(self, item: Item) -> dict:
         """Implement and fix: nothing under specs/ (but appending to the item's own cards), the
-        factory's config, the agent and CI settings, the run record or [project] protected_paths."""
+        factory's config, the agent and CI settings, the run record, [project] protected_paths or
+        [tests] heldout_paths."""
         forbidden = [f"{self.config.pdd.specs_dir.strip('/')}/", *PROTECTED, *self._record_paths(),
-                     *self.config.project.protected_paths]
+                     *self.config.project.protected_paths, *self.config.tests.heldout_paths]
         return {"forbidden": forbidden, "exempt": [f"{self._spec_rel(item)}/{CARDS_FILE}"]}
 
     def _undo(self, before: dict) -> None:
@@ -1957,8 +2031,11 @@ class Runner:
 
     def _protected_note(self, item: Item) -> str:
         """The paths the path guard refuses for code stages, stated up front so a plan does not schedule
-        work there (2026-11-26: the LFS-3 plan scheduled an edit to the protected smoke harness)."""
-        paths = ", ".join(f"`{p}`" for p in self._code_rules(item)["forbidden"])
+        work there (2026-11-26: the LFS-3 plan scheduled an edit to the protected smoke harness). Paths under [tests]
+        heldout_paths are left out: prompts name no held-out path, and the guard still refuses them (#60)."""
+        held_out = self.config.tests.heldout_paths
+        paths = ", ".join(f"`{p}`" for p in self._code_rules(item)["forbidden"]
+                          if not _under(p.rstrip("/") + "/", held_out))
         return (f"Paths agents may not change in implement or fix (the runner restores them and fails the "
                 f"stage): {paths}. If the work needs a change there, do not plan or make it: say that a person "
                 f"must change that path, and why.")
@@ -2269,6 +2346,12 @@ def command_env(pass_env: Sequence[str]) -> dict[str, str]:
     return host_env([*pass_env, "NoDefaultCurrentDirectoryInExePath"])
 
 
+def suite_passed(exit_code: int | None, counts: Mapping[str, int] | None) -> bool:
+    """A test command passed: it exited 0 and, when its output has a summary (summary_counts), at least one test
+    passed. Replay judges a held-out line with it too."""
+    return exit_code == 0 and (counts is None or counts.get("passed", 0) > 0)
+
+
 def resolve_program(argv: list[str]) -> list[str]:
     """Replace a bare program name with its match in the PATH folders (claude.on_path), never one in the working
     folder: shutil.which and CreateProcess look there first on Windows, and the factory runs from the checkout that
@@ -2444,9 +2527,6 @@ def _repeats(evidence: str, seen: list[str]) -> str:
     return _clip(evidence, 2000 - len(count)) + count
 
 
-_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-
-
 def _tail(text: str, lines: int = 5) -> str:
     """Last lines of command output, without terminal colour codes (bench colours its test report)."""
     text = _ANSI.sub("", text)
@@ -2567,7 +2647,8 @@ def _default_engine(config: Config):
 
     return ClaudeEngine(command=config.engine.command, model=config.engine.model or None,
                         max_turns=config.engine.max_turns, cell=config.engine.cell,
-                        day_cap_usd=config.engine.day_cap_usd, usd_per_mtok=config.engine.usd_per_mtok)
+                        day_cap_usd=config.engine.day_cap_usd, usd_per_mtok=config.engine.usd_per_mtok,
+                        heldout_paths=config.tests.heldout_paths)
 
 
 def _default_github(config: Config):
@@ -2659,17 +2740,19 @@ class PddProver:
     ontofactory or the standard library at startup. With cell set ([engine] cell) that interpreter runs in
     the prove cell instead of on the host (_prove_in_cell). pass_env is [tests] pass_env, because prove runs [tests]
     trusted_command for the trusted tests. On the host that interpreter gets command_env(pass_env). In cell mode the
-    trusted tests run on the host with it."""
+    trusted tests run on the host with it, and the prove cell's copy leaves out heldout_paths ([tests] heldout_paths),
+    since agent-written code runs there and what it prints can reach the fix prompt."""
 
     def __init__(self, repo: str | Path, notes: Sequence[str] = (), timeout_s: float = 3600.0,
                  python: str = sys.executable, *, card_approvers: Sequence[str] = (),
                  trusted_command: Sequence[str] | None = None, cell: bool = False,
-                 pass_env: Sequence[str] = ()) -> None:
+                 pass_env: Sequence[str] = (), heldout_paths: Sequence[str] = ()) -> None:
         self.repo, self.notes, self.timeout_s, self.python = Path(repo), list(notes), timeout_s, python
         self.card_approvers = [a.strip() for a in card_approvers if a.strip()]
         self.trusted_command = list(trusted_command) if trusted_command else None
         self.cell = cell
         self.pass_env = list(pass_env)
+        self.heldout_paths = tuple(heldout_paths)
 
     def validate_cards(self, spec_dir: str | Path) -> list[str]:
         """Everything that keeps decide waiting. It fails closed: a card heading the parser cannot
@@ -2736,7 +2819,7 @@ class PddProver:
             raise StageError(f"prove could not run: {spec_dir} is outside the checkout") from exc
         work = Path(tempfile.mkdtemp(prefix="ontofactory-check-"))
         try:
-            claude.copy_checkout(self.repo, work)
+            claude.copy_checkout(self.repo, work, self.heldout_paths)
             options, entries = {"notes": self.notes, "method": method, "run_trusted": run_trusted}, []
             if run_trusted and self.trusted_command:
                 entries = _trusted_tests(spec_dir / "contracts.py")

@@ -231,7 +231,8 @@ def _error(last: dict | None, returncode: int, stderr: str) -> str:
 class ClaudeEngine:
     def __init__(self, command: str = "claude", model: str | None = None, max_turns: int = 60, timeout_s: float = 3600,
                  foundry_resource: str | None = None, azure_tenant: str | None = None, cell: bool = False,
-                 day_cap_usd: float = 0.0, usd_per_mtok: Sequence[float] = ()) -> None:
+                 day_cap_usd: float = 0.0, usd_per_mtok: Sequence[float] = (),
+                 heldout_paths: Sequence[str] = ()) -> None:
         self.command = command
         self.model = model
         self.max_turns = max_turns
@@ -242,6 +243,7 @@ class ClaudeEngine:
         # the cell's gateway meters each reply at these prices and refuses once the UTC day's metered cost reaches the
         # day cap plus one call's budget: a call that started under the cap may finish, and nothing more gets through
         self.day_cap_usd, self.usd_per_mtok = day_cap_usd, tuple(usd_per_mtok)
+        self.heldout_paths = tuple(heldout_paths)  # [tests] heldout_paths: the cell's copy leaves them out
         self.left: list[tuple[int, int, str]] = []  # (pid, creation time, command line) left running: calls wait
 
     def argv(self, allowed_tools: Sequence[str], max_turns: int | None = None, binary: str | None = None) -> list[str]:
@@ -324,7 +326,7 @@ class ClaudeEngine:
                 if error := write_token(CELL_SECRET, host):
                     return _refused(start, f"refusing to start: no token for the gateway: {error}")
                 try:
-                    before = copy_checkout(cwd, work)
+                    before = copy_checkout(cwd, work, self.heldout_paths)
                 except OSError as exc:
                     return _refused(start, f"refusing to start: the checkout could not be copied for the cell: {exc}")
                 refresher = threading.Thread(target=_refresh, args=(stop, host), daemon=True)
@@ -513,14 +515,17 @@ def check_argv(work: str | Path, command: Sequence[str]) -> list[str]:
             "--env", "HOME=/tmp", "--env", "PYTHONDONTWRITEBYTECODE=1", CHECK_IMAGE, *command]
 
 
-def copy_checkout(repo: str | Path, dest: Path) -> dict[str, str]:
+def copy_checkout(repo: str | Path, dest: Path, held_out: Sequence[str] = ()) -> dict[str, str]:
     """Copy into dest the files git lists in repo: the tracked ones and the untracked ones that .gitignore does not
-    cover, but no link and nothing that _kept_out names. Returns the sha256 of each copied file by its path. The agent
+    cover, but no link, nothing that _kept_out names and nothing under held_out ([tests] heldout_paths, matched by git
+    as literal paths, without case on Windows). Returns the sha256 of each copied file by its path. The agent
     cell and the prove cell get this copy, never the checkout: Docker Desktop's share ignores case and resolves
     8.3 names, so /work/.GIT and /work/GIT~1 wrote the host's .git through a read-only .git mount (2026-12-05), and a
     hook or config there is code that a later git runs on the host. An ignored file may hold a secret."""
     repo = Path(repo)
-    proc = _git(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+    magic = "exclude,literal,icase" if os.name == "nt" else "exclude,literal"
+    proc = _git(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ".",
+                *(f":({magic}){path}" for path in held_out))
     if proc.returncode:
         raise OSError(f"git ls-files exited {proc.returncode}: {proc.stderr.strip()}")
     root, copied = os.path.realpath(repo), {}
