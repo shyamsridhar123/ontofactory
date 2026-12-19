@@ -127,7 +127,7 @@ from pathlib import Path, PurePosixPath
 
 from ..adapters import words as adapter_words
 from ..config import Config, load_config
-from ..pdd.verify import PYTEST_FLAGS
+from ..pdd.verify import _ANSI, PYTEST_FLAGS
 from ..router.policy import DOWNGRADE
 
 from . import attempts, intake
@@ -1451,24 +1451,34 @@ class Runner:
         return [*SUITE, *(f"--ignore={path}" for path in self.config.tests.heldout_paths)]
 
     def _held_out_files(self) -> dict[str, bytes | None]:
-        """Content of each file under [tests] heldout_paths, tracked, untracked or ignored, by its path; bytecode left
-        out. Empty without [tests] heldout_command, the run that _held_out checks them for."""
-        paths = self.config.tests.heldout_paths
-        if not (paths and self.config.tests.heldout_command):
+        """Content of each file under [tests] heldout_paths by its path, as the file system finds them: tracked,
+        untracked, ignored or in a nested repository, in any case where the file system ignores case. .git and
+        __pycache__ folders and bytecode are left out. Empty without [tests] heldout_command, the run that _held_out
+        checks them for."""
+        if not self.config.tests.heldout_command:
             return {}
-        proc = self._git_proc("ls-files", "-z", "--cached", "--others", "--", *paths)
-        if proc.returncode != 0:
-            raise StageError(f"git ls-files failed: {(proc.stderr or proc.stdout).strip()}")
-        return {p: _read_bytes(self.repo / p) for p in proc.stdout.split("\0") if p and not _bytecode(p)}
+        found: dict[str, bytes | None] = {}
+        for held in self.config.tests.heldout_paths:
+            top = self.repo / held
+            files = [top] if top.is_file() else []
+            for root, dirs, names in os.walk(top):
+                dirs[:] = [d for d in dirs if d not in (".git", "__pycache__")]
+                files += [Path(root, name) for name in names]
+            for path in files:
+                rel = path.relative_to(self.repo).as_posix()
+                if not _bytecode(rel):
+                    found[rel] = _read_bytes(path)
+        return found
 
     def _held_out(self, item: Item, before: Mapping[str, bytes | None]) -> str:
         """[tests] heldout_command, once, after verify's fix loop passed (#60): tests kept out of every agent call,
         since the agent cell's and the prove cell's copies leave out [tests] heldout_paths and implement and fix may
         not change them. Code that verify ran on the host can still reach them, so a held-out file that changed since
-        verify started (before: _held_out_files() then) fails verify for a person, and the command does not run. A
-        held-out decision line records the exit code and counts. A failure fails verify for a person with no fix
-        attempt, and its output goes to the stage evidence, into no prompt. Returns a note for the evidence; empty
-        with no command."""
+        verify started (before: _held_out_files() then) is put back and fails verify for a person, and the command
+        does not run. What the command writes or changes in the checkout is put back too (_undo), so its output
+        reaches no later agent copy, commit or prompt. A held-out decision line records the exit code and counts. A
+        failure fails verify for a person with no fix attempt, and its output goes to the stage evidence, into no
+        prompt. Returns a note for the evidence; empty with no command."""
         from ..pdd.verify import summary_counts
 
         command = self.config.tests.heldout_command
@@ -1476,10 +1486,12 @@ class Runner:
             return ""
         now = self._held_out_files()
         if changed := sorted(p for p in before.keys() | now.keys() if before.get(p, _CLEAN) != now.get(p, _CLEAN)):
+            self._restore(dict(before), changed)
             shown = ", ".join(changed[:8]) + (f" and {len(changed) - 8} more" if len(changed) > 8 else "")
             raise StageError(f"files under [tests] heldout_paths changed during verify, before the held-out tests ran: "
-                             f"{shown}. Code that verify ran on the host can change them: a person restores them and "
-                             "decides")
+                             f"{shown}. Code that verify ran on the host can change them. The runner put them back, "
+                             "and a person decides")
+        checkout = self._snapshot()
         try:
             proc = subprocess.run(command_argv(command), cwd=self.repo, capture_output=True, encoding="utf-8",
                                   errors="replace", timeout=self.timeout_s, env=command_env(self.config.tests.pass_env))
@@ -1488,6 +1500,7 @@ class Runner:
             code, output = None, f"timed out after {self.timeout_s:g} s"
         except (OSError, ValueError) as exc:  # ValueError: a command split_command cannot parse
             code, output = None, f"could not start: {exc}"
+        self._undo(checkout)
         counts = summary_counts(output)
         verdict = "pass" if suite_passed(code, counts) else "fail"
         self._log(item, "decision", rule=HELD_OUT, verdict=verdict, acted=True, rule_version=HELD_OUT_VERSION,
@@ -2018,10 +2031,11 @@ class Runner:
 
     def _protected_note(self, item: Item) -> str:
         """The paths the path guard refuses for code stages, stated up front so a plan does not schedule
-        work there (2026-11-26: the LFS-3 plan scheduled an edit to the protected smoke harness). [tests]
+        work there (2026-11-26: the LFS-3 plan scheduled an edit to the protected smoke harness). Paths under [tests]
         heldout_paths are left out: prompts name no held-out path, and the guard still refuses them (#60)."""
-        held_out = set(self.config.tests.heldout_paths)
-        paths = ", ".join(f"`{p}`" for p in self._code_rules(item)["forbidden"] if p not in held_out)
+        held_out = self.config.tests.heldout_paths
+        paths = ", ".join(f"`{p}`" for p in self._code_rules(item)["forbidden"]
+                          if not _under(p.rstrip("/") + "/", held_out))
         return (f"Paths agents may not change in implement or fix (the runner restores them and fails the "
                 f"stage): {paths}. If the work needs a change there, do not plan or make it: say that a person "
                 f"must change that path, and why.")
@@ -2511,9 +2525,6 @@ def _repeats(evidence: str, seen: list[str]) -> str:
     The evidence is clipped first, so the count stays inside a stage's 2,000 characters."""
     count = f"; {seen.count(seen[-1])} attempt(s) had fingerprint {seen[-1]}"
     return _clip(evidence, 2000 - len(count)) + count
-
-
-_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 
 def _tail(text: str, lines: int = 5) -> str:
