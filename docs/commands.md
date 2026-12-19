@@ -240,7 +240,7 @@ This report never starts an agent, grants approval or sets `live_acceptance` to 
 
 - `--lean` prints the lean factory's verdict for each line instead.
 - `--graph FILE` and `--ontology FILE` recompute with a saved code graph or ontology in place of the ones replay builds.
-- `--agents` recomputes the item's agent lines instead of its decision lines. An agent line matches when its `deployment` is the deployment that its role names in the config of the line's commit (`[engine] models`, else `model`). For a counted call, the model that its events report must be the same deployment. `--agents` takes no `--lean`, `--graph` or `--ontology`.
+- `--agents` recomputes the item's agent lines instead of its decision lines. An agent line matches when its `deployment` is the deployment that its role names in the config of the line's commit (`[engine] models`, else `model`). For a counted call, the model that its events report must be the same deployment. This comparison expects the events to report the deployment's name, as they do when a deployment has the name of its model. A line written before per-role models has no `deployment` and is a MISMATCH. `--agents` takes no `--lean`, `--graph` or `--ontology`.
 
 ```bash
 ontofactory replay --repo ../larkspur-erp --record ../larkspur-erp/factory-runs/attempts.jsonl --item LFS-1 --at "$(git rev-parse HEAD)"

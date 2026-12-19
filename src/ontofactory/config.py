@@ -229,9 +229,11 @@ class RepoTestsConfig:
 @dataclass
 class EngineConfig:
     command: str = "claude"
-    model: str = ""  # the model of every agent role that models leaves out; empty: the CLI's default model
+    # the model of every agent role that models leaves out; empty: none, and the engine refuses a call with no model
+    model: str = ""
     # agent role -> model, for a role that runs on another model. A role is the name of the prompt template its calls
     # render (engine/prompts), such as plan, implement, fix or review_intent. In cell mode the gateway passes them all.
+    # The runner reads both from the config of the commit each agent line names, as replay does (runner._deployment).
     models: dict[str, str] = field(default_factory=dict)
     max_turns: int = 60
     cell: bool = False  # true: each call in the agent cell (engine/claude.py, cell mode), where command is not used
@@ -466,6 +468,9 @@ def _check(config: Config, where: str) -> None:
             problems.append(f"[engine] models: unknown role {unknown[0]!r}; expected one of {', '.join(roles)}")
         if blank := sorted(role for role, model in models.items() if not model.strip()):
             problems.append(f"[engine] models: {blank[0]} names no model; leave it out to use [engine] model")
+        if not config.engine.model and (left := [role for role in roles if role not in models]):
+            problems.append(f"[engine] models leaves out {', '.join(left)}, and [engine] model is empty, so their "
+                            "calls would have no model: set [engine] model")
     if config.ci.command and not config.project.github_app:
         problems.append("[ci] command needs [project] github_app = true: GitHub takes check runs from an App only")
     if not config.project.default_branch:

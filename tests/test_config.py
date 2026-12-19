@@ -248,3 +248,11 @@ def test_a_price_or_day_cap_that_is_not_finite_is_refused():
     for cap in (float("nan"), float("inf")):
         with pytest.raises(ConfigError, match="day_cap_usd"):
             from_dict({"engine": {"day_cap_usd": cap}})
+
+
+def test_per_role_models_that_leave_a_role_with_no_model_are_refused():
+    """With [engine] model empty, a role that [engine] models leaves out would have no model, and its first call would
+    stop the run after the other roles had spent. The config refuses that when it loads (#39)."""
+    with pytest.raises(ConfigError, match=r"\[engine\] models leaves out .*implement.*set \[engine\] model"):
+        from_dict({"engine": {"models": {"plan": "example-planner"}}})
+    assert from_dict({"engine": {"model": "example-default", "models": {"plan": "example-planner"}}}).engine.models

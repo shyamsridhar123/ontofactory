@@ -138,10 +138,12 @@ def recompute(rec: dict, inputs: Inputs, before: list[dict] = ()) -> dict | str:
     return f"this ontofactory commit cannot recompute rule {rule!r}"
 
 
-def _agent(rec: dict, inputs: Inputs) -> dict:
+def _agent(rec: dict, inputs: Inputs) -> dict | str:
     """An agent line's deployment: the model its role names in the config of the line's commit ([engine] models, else
-    model). A counted call's model, the ids its events report, must be that model too; a call that was not counted
-    reports none."""
+    model), which the runner picked the same way (runner._deployment). A counted call's model, the ids its events
+    report, must be that model too; a call that was not counted reports none."""
+    if "deployment" not in rec:
+        return "the line records no deployment: lines written before per-role models have none"
     deployment = inputs.config_at(rec["sha"]).engine.model_for(rec.get("role"))
     return {"deployment": deployment, **({} if rec.get("model") is None else {"model": deployment})}
 

@@ -132,7 +132,7 @@ A requirement takes the weakest label of the clauses and trusted entries its int
 
 ## The engine
 
-The agents run headless in Claude Code 2.1.295, the build whose sha256 `engine/claude.py` pins. They run on the Microsoft Foundry deployment that `[engine] model` names, such as `claude-opus-5`. Claude Code signs in through the operator's `az login`, with no API key.
+The agents run headless in Claude Code 2.1.295, the build whose sha256 `engine/claude.py` pins. They run on the Microsoft Foundry deployment that `[engine] model` names, such as `claude-opus-5`, or on the deployment that [`[engine] models`](configuration.md) names for their role. Claude Code signs in through the operator's `az login`, with no API key.
 
 Each call is fenced:
 
