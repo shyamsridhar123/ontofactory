@@ -223,3 +223,13 @@ def test_cell_up_hands_the_gateway_its_budget_and_prices(monkeypatch, tmp_path):
     monkeypatch.setattr(claude, "CELL_LOG", tmp_path / "log")
     assert claude.cell_up("res", MODEL, 30.0, PRICES) is None
     assert (seen[0]["CELL_BUDGET_USD"], seen[0]["CELL_USD_PER_MTOK"]) == ("30", "5,6.25,0.5,25")
+
+
+def test_a_model_from_another_config_joins_the_gateways_deployments_for_good(cell, monkeypatch, tmp_path):
+    """A call may name a model the engine was not built with, such as one that an item's older base names (#39). It
+    joins the gateway's deployments for good, so calls that switch between the configs restart the gateway once."""
+    monkeypatch.setattr(claude.subprocess, "Popen", through(FakeProc(OK)))
+    cell_engine, repo = engine(), checkout(tmp_path)
+    for model in ("example-older", MODEL, "example-older"):
+        assert cell_engine.run("p", repo, CODE_TOOLS, model=model).ok
+    assert [step[2] for step in cell.steps if step[0] == "up"] == [",".join(sorted(["example-older", MODEL]))] * 3

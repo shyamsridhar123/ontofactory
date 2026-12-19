@@ -432,7 +432,7 @@ class FakeEngine:
     def __init__(self):
         self.prompts = []
 
-    def run(self, prompt, cwd, allowed_tools, max_turns, timeout):
+    def run(self, prompt, cwd, allowed_tools, max_turns, timeout, model=None):
         self.prompts.append(prompt.split("\n", 1)[0])
         spec = Path(cwd) / "specs" / "LFS-1"
         if prompt.startswith("You are the planning agent"):

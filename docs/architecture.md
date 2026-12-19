@@ -119,7 +119,7 @@ The discount pilot's checker, compiler, application-test and smoke cells use pin
 | The operator's Windows machine | The Python runner. Docker Desktop runs the agent cell, model gateway and Linux containers. Larkspur has its Python prove/test/smoke cells; Bend uses separate checker/compiler and application-test/smoke cells. Task Scheduler starts the configured shift. |
 | Operator-owned local storage | Bend enrollment, approval/evidence ledgers and release policy under `~/.ontofactory/`, outside candidate reach. The authorized disposable deployment directory retains the executable, adapter and recovery state. |
 | GitHub | Issues, PRs, reviews, branch protection and App checks: `factory-ci` for the configured Python path, `ontofactory-bend-ci` for enrolled target releases. The factory's own `bend-regression` Actions job is a separate regression check, not release authorization. |
-| Azure | The Claude model that `[engine] model` names on Microsoft Foundry, such as `claude-opus-5`, for the agents. Microsoft Decision-1.1 for routing. |
+| Azure | The Claude model that `[engine] model` names on Microsoft Foundry, such as `claude-opus-5`, for the agents, or the model that `[engine] models` names for an agent role. Microsoft Decision-1.1 for routing. |
 
 ## Status and limits on 2026-12-06
 
