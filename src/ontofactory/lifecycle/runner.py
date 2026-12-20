@@ -1504,7 +1504,7 @@ class Runner:
             return ""
         if note := self._put_back_held_out(before):
             raise StageError(f"{note}. The held-out tests did not run")
-        rules, checkout = self._rule_files(), self._snapshot()
+        (rules, blind), checkout = self._rule_files(), self._snapshot()
         env = {**command_env(self.config.tests.pass_env), "PYTHONDONTWRITEBYTECODE": "1"}  # beside a held-out file,
         # bytecode would lie under no held-out path
         try:
@@ -1517,7 +1517,7 @@ class Runner:
             code, output = None, f"could not start: {exc}"
         stuck = None
         try:  # before the line: posting it can fail, and the clean-up must not take it back
-            self._put_back_rules(rules)
+            self._put_back_rules(rules, blind)
             self._undo(checkout)
         except (OSError, StageError) as exc:  # a read-only file, or git failing: the line still records the run
             stuck = exc
@@ -1632,25 +1632,39 @@ class Runner:
         self._restore(before, sorted(p for p in before.keys() | after.keys()
                                      if before.get(p, _CLEAN) != after.get(p, _CLEAN) and not _under(p, keep)))
 
-    def _rule_files(self) -> dict[str, bytes | None]:
-        """Each .gitignore in the checkout by path, with its content, whether git sees it or not. .git folders, links
-        and junctions are not entered."""
+    def _rule_files(self) -> tuple[dict[str, bytes | None], list[str]]:
+        """Each .gitignore in the checkout by path, with its content, whether git sees it or not (None for a link,
+        which git does not read), and the folders that could not be read, each ending in /. .git folders, links,
+        junctions and nested repositories are not entered."""
         junction = getattr(os.path, "isjunction", lambda _: False)  # Python 3.12 and later
         found: dict[str, bytes | None] = {}
-        for root, dirs, names in os.walk(self.repo):  # ponytail: walks the whole checkout, ignored folders too
+        blind: list[str] = []
+        # ponytail: walks the whole checkout, ignored folders too, since git lists no file that a rule hides
+        for root, dirs, names in os.walk(self.repo, onerror=lambda exc: blind.append(exc.filename)):
+            if Path(root) != self.repo and ".git" in (*dirs, *names):  # a nested repository, which _undo skips too
+                dirs[:] = []
+                continue
             dirs[:] = [d for d in dirs if d != ".git" and not (os.path.islink(p := Path(root, d)) or junction(p))]
             if ".gitignore" in names:
                 rule = Path(root, ".gitignore")
-                found[rule.relative_to(self.repo).as_posix()] = _read_bytes(rule)
-        return found
+                found[rule.relative_to(self.repo).as_posix()] = None if rule.is_symlink() else _read_bytes(rule)
+        return found, [Path(b).relative_to(self.repo).as_posix() + "/" for b in blind if b]
 
-    def _put_back_rules(self, before: Mapping[str, bytes | None]) -> None:
+    def _put_back_rules(self, before: Mapping[str, bytes | None], blind: Sequence[str]) -> None:
         """Give each .gitignore the content that `before` (_rule_files()) has, and remove each new one, so that git
         ignores what it ignored then. Else a file that a changed rule stopped hiding would look new to _undo and be
-        removed, and one that a new rule hides would stay."""
-        now = self._rule_files()
-        changed = sorted(p for p in before.keys() | now.keys() if before.get(p, _CLEAN) != now.get(p, _CLEAN))
-        self._restore({**dict.fromkeys(now), **before}, changed)
+        removed, and one that a new rule hides would stay. New paths go first: on Windows a new spelling can name an
+        old file. A link is removed, never written through. A .gitignore in the run record's folder, or in a folder
+        that could not be read before (blind), stays as it is."""
+        now, keep = self._rule_files()[0], [*blind, *self._record_paths()]
+        for p in sorted(now.keys() - before.keys()):
+            if not _under(p, keep):
+                _remove(self.repo / p)
+        for p, content in sorted(before.items()):
+            if content is not None and now.get(p) != content and not _under(p, keep):
+                _remove(target := self.repo / p)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(content)
 
     def _restore(self, before: dict, paths: list[str]) -> None:
         """Put each of paths back as the snapshot `before` has it, else as HEAD has it, else remove it. Paths not in

@@ -4,10 +4,10 @@ copy and the prove cell's copy leave the held-out paths out, matched as literal 
 verify puts back a held-out file that code it ran changed, under its own name, also when verify fails, breaks or would
 escalate first, and fails for a person; no commit takes a change under a held-out path, with a Bend lease too; the
 change check reads a nested repository's files; what the held-out command writes into the checkout is put back, each
-.gitignore as it was first, also when the held-out line cannot be posted, and a clean-up that fails keeps the
-held-out line; the held-out command writes no bytecode; config loading refuses a held-out path that git, the path
-guard and the cell copies could match differently; pytest's colour codes do not hide the counts; and replay judges a
-held-out line from the exit code and counts it records."""
+.gitignore as it was first, under any case and never through a link, also when the held-out line cannot be posted,
+and a clean-up that fails keeps the held-out line; the held-out command writes no bytecode; config loading refuses a
+held-out path that git, the path guard and the cell copies could match differently; pytest's colour codes do not hide
+the counts; and replay judges a held-out line from the exit code and counts it records."""
 
 import os
 import subprocess
@@ -53,6 +53,18 @@ RENAME = (  # [tests] command: agent-written code that gives a held-out file ano
     "import os, runpy, sys\n"
     "os.rename('heldout/Cases.csv', 'heldout/cases.csv')\n"
     "runpy.run_path(sys.argv[1], run_name='__main__')\n")
+RECASE = (  # [tests] heldout_command: gives a folder another case, then runs the held-out tests
+    "import os, runpy, sys\n"
+    "os.rename('Cache', 'cache.tmp')\n"
+    "os.rename('cache.tmp', 'cache')\n"
+    "sys.argv = sys.argv[1:]\n"
+    "runpy.run_path(sys.argv[0], run_name='__main__')\n")
+RELINK = (  # [tests] heldout_command: makes cache/.gitignore a link to a file outside the checkout, then the tests
+    "import os, runpy, sys\n"
+    "os.remove('cache/.gitignore')\n"
+    "os.symlink(sys.argv[1], 'cache/.gitignore')\n"
+    "sys.argv = sys.argv[2:]\n"
+    "runpy.run_path(sys.argv[0], run_name='__main__')\n")
 
 
 def tamper(f):
@@ -201,6 +213,46 @@ def test_a_held_out_command_that_changes_gitignore_files_leaves_the_files_they_h
     assert item.stage("verify").status == "passed", item.stage("verify").evidence
     assert {rel: (f.repo / rel).read_text() if (f.repo / rel).exists() else None for rel in person} == person
     assert not (f.repo / "logs" / ".gitignore").exists() and (f.repo / ".gitignore").read_text() == rules
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only there do both spellings name one file")
+def test_a_held_out_command_that_gives_a_folder_another_case_leaves_its_files(f):
+    """On Windows Cache/.gitignore and cache/.gitignore name one file. Writing the old spelling back and then removing
+    the new one would remove the rule, and then the person's file that it hid."""
+    (f.repo / "Cache").mkdir()
+    (f.repo / "Cache" / ".gitignore").write_text("*\n")
+    (f.repo / "Cache" / "history.log").write_text("a person's history")
+    runs = held_out(f, "pass")
+    (recase := f.tmp / "scripts" / "recase.py").write_text(RECASE)
+    argv = (sys.executable, recase, f.tmp / "scripts" / "held_out.py", runs)
+    f.config.tests.heldout_command = " ".join(f'"{posix(p)}"' for p in argv) + " pass"
+    item = f.through_decide()
+    assert item.stage("verify").status == "passed", item.stage("verify").evidence
+    assert (f.repo / "cache" / "history.log").read_text() == "a person's history"
+    assert (f.repo / "cache" / ".gitignore").read_text() == "*\n"
+
+
+def test_the_clean_up_replaces_a_gitignore_link_and_writes_nothing_through_it(f):
+    """Code that the held-out command runs can make a .gitignore a link to a file outside the checkout. The clean-up
+    removes the link and writes the rule back as a file, so it changes nothing outside."""
+    (outside := f.tmp / "outside.txt").write_text("a file outside the checkout")
+    try:
+        (f.tmp / "link-probe").symlink_to(outside)
+    except OSError:
+        pytest.skip("this machine cannot make links")
+    (f.repo / "cache").mkdir()
+    (f.repo / "cache" / ".gitignore").write_text("*\n")
+    (f.repo / "cache" / "data.bin").write_text("a person's cache")
+    runs = held_out(f, "pass")
+    (relink := f.tmp / "scripts" / "relink.py").write_text(RELINK)
+    argv = (sys.executable, relink, outside, f.tmp / "scripts" / "held_out.py", runs)
+    f.config.tests.heldout_command = " ".join(f'"{posix(p)}"' for p in argv) + " pass"
+    item = f.through_decide()
+    assert item.stage("verify").status == "passed", item.stage("verify").evidence
+    assert outside.read_text() == "a file outside the checkout"
+    assert not (f.repo / "cache" / ".gitignore").is_symlink()
+    assert (f.repo / "cache" / ".gitignore").read_text() == "*\n"
+    assert (f.repo / "cache" / "data.bin").read_text() == "a person's cache"
 
 
 @pytest.mark.parametrize("error", [PermissionError(13, "Access is denied", "report.xml"),
