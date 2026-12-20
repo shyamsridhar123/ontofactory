@@ -112,7 +112,7 @@ def _call(runner, item, role, values, paths=()):
     emptied = ()
     try:
         _require_cell(runner)
-        calls.append((role, brief, runner._call(item, prompt, tools)))
+        calls.append((role, brief, runner._call(item, prompt, tools, role)))
     finally:
         try:
             # Runner paths can match descendants. A literal file permission never owns a directory,

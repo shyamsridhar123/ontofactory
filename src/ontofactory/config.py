@@ -235,7 +235,12 @@ class RepoTestsConfig:
 @dataclass
 class EngineConfig:
     command: str = "claude"
-    model: str = ""  # empty: the CLI's default model
+    # the model of every agent role that models leaves out; empty: none, and the engine refuses a call with no model
+    model: str = ""
+    # agent role -> model, for a role that runs on another model. A role is the name of the prompt template its calls
+    # render (engine/prompts), such as plan, implement, fix or review_intent. In cell mode the gateway passes them all.
+    # The runner reads both from the config of the commit each agent line names, as replay does (runner._deployment).
+    models: dict[str, str] = field(default_factory=dict)
     max_turns: int = 60
     cell: bool = False  # true: each call in the agent cell (engine/claude.py, cell mode), where command is not used
     # the most the repository's agent calls may cost in a UTC day by Claude Code's estimates, and in cell mode by the
@@ -245,6 +250,10 @@ class EngineConfig:
     # cell mode: US dollars per million tokens of input, cache write, cache read and output, the deployment's prices,
     # at which the model gateway meters each reply (engine/cell/gateway.py). Empty: the gateway meters nothing.
     usd_per_mtok: tuple = ()
+
+    def model_for(self, role: str) -> str | None:
+        """The model an agent call in this role asks for: its models entry, else model; None when neither is set."""
+        return self.models.get(role) or self.model or None
 
 
 @dataclass
@@ -425,8 +434,10 @@ def _coerce(default: object, value: object, where: str) -> object:
     if isinstance(default, tuple) and isinstance(value, list) and all(
             isinstance(v, (int, float)) and not isinstance(v, bool) for v in value):
         return tuple(float(v) for v in value)
+    if isinstance(default, dict) and isinstance(value, dict) and all(isinstance(v, str) for v in value.values()):
+        return dict(value)
     kind = {float: "a number", int: "an integer", str: "a string", list: "a list of strings",
-            tuple: "a list of numbers"}[type(default)]
+            tuple: "a list of numbers", dict: "a table of strings"}[type(default)]
     raise ConfigError(f"{where}: expected {kind}, got {value!r}")
 
 
@@ -455,6 +466,17 @@ def _check(config: Config, where: str) -> None:
                         f"output), got {list(prices)}")
     if config.engine.max_turns < 1:
         problems.append(f"[engine] max_turns must be >= 1, got {config.engine.max_turns}")
+    if models := config.engine.models:
+        from .engine.claude import PROMPTS
+
+        roles = sorted(path.stem for path in PROMPTS.glob("*.md"))
+        if unknown := sorted(models.keys() - set(roles)):
+            problems.append(f"[engine] models: unknown role {unknown[0]!r}; expected one of {', '.join(roles)}")
+        if blank := sorted(role for role, model in models.items() if not model.strip()):
+            problems.append(f"[engine] models: {blank[0]} names no model; leave it out to use [engine] model")
+        if not config.engine.model and (left := [role for role in roles if role not in models]):
+            problems.append(f"[engine] models leaves out {', '.join(left)}, and [engine] model is empty, so their "
+                            "calls would have no model: set [engine] model")
     if config.ci.command and not config.project.github_app:
         problems.append("[ci] command needs [project] github_app = true: GitHub takes check runs from an App only")
     if (config.tests.heldout_paths or config.tests.heldout_command) and not config.engine.cell:

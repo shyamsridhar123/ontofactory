@@ -89,9 +89,10 @@ lane below the keyword rule's is a router-downgrade line after the route line, a
 router-downgrade is in block mode.
 
 Dependencies are injected; None wires the default named on the right:
-  engine.run(prompt, cwd=, allowed_tools=, max_turns=, timeout=) -> result with text, usage
+  engine.run(prompt, cwd=, allowed_tools=, max_turns=, timeout=, model=) -> result with text, usage
       (the four token kinds), cost_usd, model, cli, the raw events as bytes, duration_s, and
-      ok/error when the engine reports failure (claude.EngineResult)   engine.ClaudeEngine
+      ok/error when the engine reports failure (claude.EngineResult); model is the one the call's
+      role names in the config of its line's commit (_deployment)          engine.ClaudeEngine
   github: issue_view, issue_comment, issue_add_labels, issue_create, pr_create, pr_edit,
       pr_checks_wait, pr_comment, pr_merge, status; a `calls` list, when present, is
       appended to factory-runs/<item>.gh.jsonl after every stage             engine.GitHub
@@ -360,6 +361,7 @@ class Runner:
         self._published: set[str] = set()  # commits GitHub has
         self._stop: tuple[object, str] | None = None  # (result, why) of the call that stops this run (_call)
         self._stopped: str | None = None  # the stage evidence for it, naming its line once that is written
+        self._asked: dict[tuple[str, str], str | None] = {}  # (item, role) -> the model its last call asked for
         self._git_common: Path | None = None  # git's common folder, which _git_state asks git for once per run
         self._git_seen: dict | None = None  # the git files _git_state reads, as run() found them (_call, _run_stage)
         self._day: tuple[str, float, float] = ("", 0.0, 0.0)  # (UTC day, its day_spent(), item spend) at run()
@@ -793,7 +795,7 @@ class Runner:
         try:
             for name in prompts:
                 prompt, brief = self._render(name, values)
-                calls.append((name, brief, self._call(item, prompt, PROMPT_TOOLS[name])))
+                calls.append((name, brief, self._call(item, prompt, PROMPT_TOOLS[name], name)))
                 if not getattr(calls[-1][2], "ok", True) or self._stop:
                     break
         finally:  # a failed agent run is checked too: what it left behind must not reach the next run
@@ -932,7 +934,7 @@ class Runner:
         cards = self._cards_bytes(item)
         before, upstream, calls = self._snapshot(), upstream_digest(self.repo), []
         try:
-            calls.append((name, brief, self._call(item, prompt, CODE_TOOLS)))
+            calls.append((name, brief, self._call(item, prompt, CODE_TOOLS, name)))
         finally:
             new, _ = self._settle(item, "implement agent", before, upstream, cards, calls, **self._code_rules(item))
         result = _require_ok(calls[0][2])
@@ -1081,7 +1083,7 @@ class Runner:
         cards = self._cards_bytes(item)
         before, upstream, calls = self._snapshot(), upstream_digest(self.repo), []
         try:
-            calls.append(("review_check", brief, self._call(item, prompt, CHECK_REVIEW_TOOLS)))
+            calls.append(("review_check", brief, self._call(item, prompt, CHECK_REVIEW_TOOLS, "review_check")))
         finally:
             self._settle(item, "check reviewer", before, upstream, cards, calls, allowed=[])
         return _result_line(_require_ok(calls[0][2]).text)
@@ -1375,7 +1377,7 @@ class Runner:
         result = commit = guard = None
         try:
             try:
-                result = self._call(item, prompt, CODE_TOOLS)
+                result = self._call(item, prompt, CODE_TOOLS, "fix")
             finally:
                 new, _ = self._settle(item, "fix agent", before, upstream, cards, **self._code_rules(item))
             if getattr(result, "ok", True) and self._stop is None:  # a blocked fixer's new card is kept on the branch;
@@ -1719,16 +1721,29 @@ class Runner:
 
     def _append(self, item: Item, kind: str, **fields) -> dict:
         """Append one line and return it. Its commit (sha) is the route base on a route line, the head on a line
-        that has one, else the item's previous line's, else the base the item's branch starts from."""
+        that has one, else the item's previous line's, else the base the item's branch starts from (_sha)."""
         lines = attempts.read(self.log_path)
         if self._tail is not None and (lines[-1][1] if lines else None) != self._tail:
             raise ValueError(f"{self.log_path} changed since this runner last wrote it: refusing to append")
         sha = (fields.get("head") or (fields.get("base") if fields.get("rule") == "route" else None)
-               or next((r["sha"] for r, _ in reversed(lines) if r["item"] == item.id), None) or self._base(item))
+               or self._sha(item, lines))
         line = {"ts": self._now(), "item": item.id, "sha": sha, "kind": kind,
                 "ontofactory_commit": self._factory_commit(), **fields}
         rec, self._tail = attempts.append(self.log_path, line, lines)
         return rec
+
+    def _sha(self, item: Item, lines: list[tuple[dict, str]]) -> str:
+        """The commit of the item's next line that names no head and is no route line, such as an agent line: the
+        item's previous line's, else the base the item's branch starts from."""
+        return next((r["sha"] for r, _ in reversed(lines) if r["item"] == item.id), None) or self._base(item)
+
+    def _deployment(self, item: Item, role: str) -> str | None:
+        """The model an agent call in this role asks for, picked as `replay --agents` recomputes its line: the role's
+        model ([engine] models, else model) in the config of the commit the line names, never the working tree's, as
+        routing reads the base's. The agents cannot change that config: .ontofactory/ is protected."""
+        sha = self._sha(item, attempts.read(self.log_path))
+        with tempfile.TemporaryDirectory(prefix="ontofactory-config-", ignore_cleanup_errors=True) as tmp:
+            return Inputs(self.repo, tmp).config_at(sha).engine.model_for(role)
 
     def _anchor(self) -> None:
         """Post the ontofactory/log/<item> status of every line not yet anchored, oldest first: the
@@ -1910,9 +1925,10 @@ class Runner:
         counts and the cost_usd of the call's last accounting record, the model ids (as parsed, so drift shows in
         checks 7 and 8) and the Claude Code version its events report, its raw events kept under factory-runs/events/
         byte for byte and hashed, digests of the prompt templates and of the brief and impact text it got, and the
-        reply's RESULT line (what replay recomputes an agent-escalation line from). engine_env_sha256,
-        foundry_resource and azure_tenant ride along for the pilot driver, and survivors names what the engine killed
-        or found still running after the call; the gate reads none of them. A call that
+        reply's RESULT line (what replay recomputes an agent-escalation line from). deployment is the model the call
+        asked for, the one its role names in the config of the line's commit (_deployment), which `replay --agents`
+        recomputes. engine_env_sha256, foundry_resource and azure_tenant ride along for the pilot driver, and survivors
+        names what the engine killed or found still running after the call; the gate reads none of them. A call that
         is not counted (metrics.counted: a refusal, a start failure, a call cut off before its first accounting
         record, an engine that kept no events) is a failed call: an error, none of the counts and the events that
         arrived, so it is counted as unmetered and never as a call with a null. A counted call that stopped badly
@@ -1932,8 +1948,10 @@ class Runner:
         else:
             fields = {**dict.fromkeys(("tokens", "cost_usd", "model", "claude_cli")),
                       "error": getattr(result, "error", None) or NOT_COUNTED}
+        asked = (item.id, role)  # a call's line comes before the next call in its role (_planning, _fix)
         rec = self._append(item, "agent", stage=self._stage, role=role, **fields, events=events, events_sha256=digest,
                            prompts_sha256=attempts.dir_digest(self.prompts_dir), brief_sha256=attempts.sha256(brief),
+                           deployment=self._asked.pop(asked) if asked in self._asked else self._deployment(item, role),
                            duration_s=round(getattr(result, "duration_s", None) or 0.0, 3),
                            result=_result_line(getattr(result, "text", None) or ""),
                            engine_env_sha256=getattr(result, "env_sha256", None),
@@ -2051,13 +2069,14 @@ class Runner:
     def _render(self, name: str, values: dict, required: Sequence[str] = ("ontology_brief",)) -> tuple[str, str]:
         return render_template(name, values, required, self.prompts_dir)
 
-    def _call(self, item: Item, prompt: str, tools: list[str]):
-        """One agent call, counted in the item's metrics. Its log line is written once the stage's
-        guards ran (_settle), or after the fix attempt's commit (_fix). Refused, starting nothing, once a call stopped
-        the run (whatever the caller does next), once the item's calls cost the spend ceiling by Claude Code's
-        estimates, and as systemic when the git files _git_state reads differ from what run() found. A call that is not
-        counted, whose raw events hold a credential shape, or during which one of those files changed stops the run
-        (_stop): no later agent call starts, and the stage fails as systemic once the call's line is written."""
+    def _call(self, item: Item, prompt: str, tools: list[str], role: str):
+        """One agent call, on the model its role names (_deployment), counted in the item's metrics.
+        Its log line is written once the stage's guards ran (_settle), or after the fix attempt's commit (_fix).
+        Refused, starting nothing, once a call stopped the run (whatever the caller does next), once the item's calls
+        cost the spend ceiling by Claude Code's estimates, and as systemic when the git files _git_state reads differ
+        from what run() found. A call that is not counted, whose raw events hold a credential shape, or during which
+        one of those files changed stops the run (_stop): no later agent call starts, and the stage fails as systemic
+        once the call's line is written."""
         if self._stop is not None:
             raise StageError(self._stopped or self._stop[1])
         if STOP_FILE.exists():
@@ -2079,8 +2098,9 @@ class Runner:
             self._stop = (None, f"systemic: {_git_moved(moved, 'outside any agent call since the run started')}")
             raise StageError(self._stop[1])
         tree_before = self._git_tree() if self.config.engine.cell else None
+        model = self._asked[item.id, role] = self._deployment(item, role)
         result = self.engine.run(prompt, cwd=str(self.repo), allowed_tools=tools,
-                                 max_turns=self.config.engine.max_turns, timeout=self.timeout_s)
+                                 max_turns=self.config.engine.max_turns, timeout=self.timeout_s, model=model)
         add_engine_result(item.metrics, result)
         git_after, why = self._git_state(), []
         if not counted(result):
@@ -2641,14 +2661,14 @@ def _sandbox_notes(config: Config) -> list[str]:
 # ---------------------------------------------------------------- default wiring
 def _default_engine(config: Config):
     """Headless Claude Code on Microsoft Foundry (engine/claude.py), the factory's one engine, in the agent cell when
-    [engine] cell is true, where the model gateway meters every call at [engine] usd_per_mtok and refuses past the day
-    cap."""
+    [engine] cell is true, where the model gateway passes every model the config names, meters every call at
+    [engine] usd_per_mtok and refuses past the day cap."""
     from ontofactory.engine.claude import ClaudeEngine
 
     return ClaudeEngine(command=config.engine.command, model=config.engine.model or None,
                         max_turns=config.engine.max_turns, cell=config.engine.cell,
                         day_cap_usd=config.engine.day_cap_usd, usd_per_mtok=config.engine.usd_per_mtok,
-                        heldout_paths=config.tests.heldout_paths)
+                        models=tuple(config.engine.models.values()), heldout_paths=config.tests.heldout_paths)
 
 
 def _default_github(config: Config):
