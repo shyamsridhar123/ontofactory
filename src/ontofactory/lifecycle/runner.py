@@ -981,11 +981,12 @@ class Runner:
         held = self._held_out_files()  # before verify runs code that agents wrote (_held_out)
         try:
             result = (self._verify_tests if self._lane(item) != "proof" else self._verify_proof)(item, held)
-        except StageError as exc:  # failed or paused first: a retry must not start from changed files
+        except Exception as exc:  # failed, paused or broke first: a retry must not start from changed files
             if note := self._put_back_held_out(held):
-                raise StageError(f"{note}. Verify had already failed: {exc}") from exc
+                said = exc if isinstance(exc, StageError) else f"{type(exc).__name__}: {exc}"
+                raise StageError(f"{note}. Verify had already failed: {said}") from exc
             raise
-        if note := self._put_back_held_out(held):  # the test lane moved the item to the proof lane
+        if note := self._put_back_held_out(held):  # _held_out's clean-up does not see into a nested repository
             raise StageError(note)
         return result
 
@@ -1197,6 +1198,8 @@ class Runner:
                 if not acted:
                     break
                 if moved := [rule for rule in LANE_RULES if rule in acted]:
+                    if note := self._put_back_held_out(held):  # before _check_escalate removes verify
+                        raise StageError(note)
                     return self._check_escalate(item, moved, said)
                 problems, fingerprint = _flagged(acted), next(iter(acted))  # a block rule fails verify while it fires
                 findings = "\n".join(problems)
@@ -1490,8 +1493,8 @@ class Runner:
         verify started (before: _held_out_files() then) is put back and fails verify for a person, and the command
         does not run. What the command writes or changes in the checkout is put back too (_undo), so its output
         reaches no later agent copy, commit or prompt. A held-out decision line records the exit code and counts,
-        before that clean-up, which can fail on a read-only file. A failure fails verify for a person with no fix
-        attempt, and its output goes to the stage evidence, into no prompt. Returns a note for the evidence; empty
+        after that clean-up, also when it failed, as on a read-only file. A failure fails verify for a person with no
+        fix attempt, and its output goes to the stage evidence, into no prompt. Returns a note for the evidence; empty
         with no command."""
         from ..pdd.verify import summary_counts
 
@@ -1501,23 +1504,28 @@ class Runner:
         if note := self._put_back_held_out(before):
             raise StageError(f"{note}. The held-out tests did not run")
         checkout = self._snapshot()
+        env = {**command_env(self.config.tests.pass_env), "PYTHONDONTWRITEBYTECODE": "1"}  # beside a held-out file,
+        # bytecode would lie under no held-out path
         try:
             proc = subprocess.run(command_argv(command), cwd=self.repo, capture_output=True, encoding="utf-8",
-                                  errors="replace", timeout=self.timeout_s, env=command_env(self.config.tests.pass_env))
+                                  errors="replace", timeout=self.timeout_s, env=env)
             code, output = proc.returncode, proc.stdout + "\n" + proc.stderr
         except subprocess.TimeoutExpired:
             code, output = None, f"timed out after {self.timeout_s:g} s"
         except (OSError, ValueError) as exc:  # ValueError: a command split_command cannot parse
             code, output = None, f"could not start: {exc}"
+        stuck = None
+        try:  # before the line: posting it can fail, and the clean-up must not take it back
+            self._undo(checkout)
+        except OSError as exc:  # a read-only file that the command wrote: the line still records the run
+            stuck = exc
         counts = summary_counts(_ANSI.sub("", output))  # pytest --color=yes colours the summary line
         verdict = "pass" if suite_passed(code, counts) else "fail"
         self._log(item, "decision", rule=HELD_OUT, verdict=verdict, acted=True, rule_version=HELD_OUT_VERSION,
                   commit=self._git("rev-parse", "HEAD"), exit_code=code, counts=counts)
-        try:
-            self._undo(checkout)
-        except OSError as exc:
+        if stuck is not None:
             raise StageError(f"the held-out tests ran ({verdict}), but the runner could not put back all that they "
-                             f"wrote or changed in the checkout: {exc}. A person decides") from exc
+                             f"wrote or changed in the checkout: {stuck}. A person decides") from stuck
         if verdict == "fail":
             raise StageError(f"the held-out tests failed after the fix loop passed, so a person decides and no fix "
                              f"agent runs: `{command}`: {_tail(output)}")
@@ -1617,12 +1625,19 @@ class Runner:
 
     def _undo(self, before: dict) -> None:
         """Put back every path changed since the snapshot `before`, leaving the run record and the factory log, which
-        the runner wrote since, as they are. A changed .gitignore goes back first: a file that it stopped ignoring
-        would otherwise look new and be removed."""
+        the runner wrote since, as they are. Changed .gitignore files go back first, those that were there before
+        the new ones: a file that a changed rule stopped ignoring would otherwise look new and be removed, and so
+        would a nested .gitignore that a parent rule hid."""
+        def there(p: str) -> bool:  # when `before` was taken: in it with content, else unchanged in HEAD
+            if p in before:
+                return before[p] is not None
+            return self._git_proc("cat-file", "-e", f"HEAD:{p}").returncode == 0
+
         changed = self._changed_since(before)
-        if rules := [p for p in changed if p.rsplit("/", 1)[-1] == ".gitignore"]:
-            self._restore(before, rules)
-            changed = self._changed_since(before)
+        for old in (True, False):
+            if rules := [p for p in changed if p.rsplit("/", 1)[-1] == ".gitignore" and there(p) is old]:
+                self._restore(before, rules)
+                changed = self._changed_since(before)
         self._restore(before, changed)
 
     def _changed_since(self, before: dict) -> list[str]:
@@ -1631,7 +1646,10 @@ class Runner:
                       if before.get(p, _CLEAN) != after.get(p, _CLEAN) and not _under(p, keep))
 
     def _restore(self, before: dict, paths: list[str]) -> None:
-        for p in paths:
+        """Put each of paths back as the snapshot `before` has it, else as HEAD has it, else remove it. Paths not in
+        before go first: on Windows Cases.csv and cases.csv are one file, which removing the new name after writing
+        the old one back would remove."""
+        for p in sorted(paths, key=lambda p: p in before):
             target = self.repo / p
             if p in before:  # changed before the stage too (a person's edit): put that version back
                 if before[p] is None:
@@ -2288,8 +2306,8 @@ class Runner:
                                                 "-c", "commit.gpgsign=false", *args)
             except (ValueError, OSError) as exc:
                 raise StageError(str(exc)) from exc
-            if args and args[0] == "add":
-                command.remove("--literal-pathspecs")  # _exclude_record supplies host-owned exclusion pathspecs.
+            if args and args[0] in ("add", "reset"):
+                command.remove("--literal-pathspecs")  # _exclude_record and _commit supply host-owned pathspecs.
             if env is not None:
                 if (env.get("GIT_CONFIG_KEY_0") != "http.https://github.com/.extraheader"
                         or not isinstance(env.get("GIT_CONFIG_VALUE_0"), str)):

@@ -1,11 +1,13 @@
 """Held-out tests (#60) past the acceptance tests in test_heldout_tests.py: the default repository tests ignore
 [tests] heldout_paths, so a held-out failure reaches no fix prompt; no prompt names a held-out path; the agent cell's
 copy and the prove cell's copy leave the held-out paths out, matched as literal paths, without case on Windows only;
-verify puts back a held-out file that code it ran changed, also when verify fails first, and fails for a person; no
-commit takes a change under a held-out path; the change check reads a nested repository's files; what the held-out
-command writes into the checkout is put back, a .gitignore first, and a clean-up that fails keeps the held-out line;
-config loading refuses a held-out path that git, the path guard and the cell copies could match differently; pytest's
-colour codes do not hide the counts; and replay judges a held-out line from the exit code and counts it records."""
+verify puts back a held-out file that code it ran changed, under its own name, also when verify fails, breaks or would
+escalate first, and fails for a person; no commit takes a change under a held-out path, with a Bend lease too; the
+change check reads a nested repository's files; what the held-out command writes into the checkout is put back, a
+.gitignore that was there first, also when the held-out line cannot be posted, and a clean-up that fails keeps the
+held-out line; the held-out command writes no bytecode; config loading refuses a held-out path that git, the path
+guard and the cell copies could match differently; pytest's colour codes do not hide the counts; and replay judges a
+held-out line from the exit code and counts it records."""
 
 import os
 import subprocess
@@ -13,7 +15,7 @@ import sys
 
 import pytest
 from test_engine_cell import checkout
-from test_heldout_tests import HIDDEN, MARKER, PRIVATE, held_out, held_out_lines
+from test_heldout_tests import HIDDEN, MARKER, PRIVATE, held_out, held_out_lines, run_in
 from test_lifecycle_prover import toy_repo
 from test_lifecycle_runner import f, factory_checkout, git, posix, sandbox, statuses  # noqa: F401  (fixtures)
 from test_replay import BASE, replay, write
@@ -45,6 +47,21 @@ LOOSEN = (  # [tests] heldout_command: drops the rule that hides a person's note
     "pathlib.Path('.gitignore').write_text('')\n"
     "sys.argv = sys.argv[1:]\n"
     "runpy.run_path(sys.argv[0], run_name='__main__')\n")
+RENAME = (  # [tests] command: agent-written code that gives a held-out file another case, then the sandbox's suite
+    "import os, runpy, sys\n"
+    "os.rename('heldout/Cases.csv', 'heldout/cases.csv')\n"
+    "runpy.run_path(sys.argv[1], run_name='__main__')\n")
+
+
+def tamper(f):
+    """An ignored held-out data file, and a [tests] command that rewrites it (TAMPER) before the sandbox's suite."""
+    (f.repo / ".gitignore").write_text("heldout/private_*.py\n")
+    git(f.repo, "add", "-A")
+    git(f.repo, "commit", "-q", "-m", "ignore the private cases")
+    (f.repo / "heldout").mkdir()
+    (f.repo / "heldout" / "private_cases.py").write_text(PRIVATE)
+    (script := f.tmp / "scripts" / "tamper.py").write_text(TAMPER)
+    f.config.tests.command = f'"{posix(sys.executable)}" "{posix(script)}" "{posix(f.tmp / "scripts" / "suite.py")}"'
 
 
 def test_the_default_suite_ignores_held_out_paths(f):
@@ -89,14 +106,8 @@ def test_verify_fails_for_a_person_when_code_it_ran_changed_a_held_out_file(f):
     """Code that verify runs on the host can reach the held-out files. Here the repository tests rewrite an ignored
     held-out data file: verify puts it back and fails before the held-out tests run, and names the file, so a retry
     starts from the person's file and not from the changed one."""
-    (f.repo / ".gitignore").write_text("heldout/private_*.py\n")
-    git(f.repo, "add", "-A")
-    git(f.repo, "commit", "-q", "-m", "ignore the private cases")
-    (f.repo / "heldout").mkdir()
-    (f.repo / "heldout" / "private_cases.py").write_text(PRIVATE)
     runs = held_out(f, "pass")
-    (tamper := f.tmp / "scripts" / "tamper.py").write_text(TAMPER)
-    f.config.tests.command = f'"{posix(sys.executable)}" "{posix(tamper)}" "{posix(f.tmp / "scripts" / "suite.py")}"'
+    tamper(f)
     item = f.through_decide()
     assert statuses(item)[-1] == ("verify", "failed")
     evidence = item.stage("verify").evidence
@@ -155,14 +166,8 @@ def test_no_commit_takes_a_file_that_code_verify_ran_added_under_a_held_out_path
 def test_a_verify_that_fails_first_puts_back_a_held_out_file_that_code_it_ran_changed(f):
     """Here the fix loop gives up before the held-out tests can run. The changed file goes back all the same, so the
     next verify does not take it for the person's file."""
-    (f.repo / ".gitignore").write_text("heldout/private_*.py\n")
-    git(f.repo, "add", "-A")
-    git(f.repo, "commit", "-q", "-m", "ignore the private cases")
-    (f.repo / "heldout").mkdir()
-    (f.repo / "heldout" / "private_cases.py").write_text(PRIVATE)
     held_out(f, "pass")
-    (tamper := f.tmp / "scripts" / "tamper.py").write_text(TAMPER)
-    f.config.tests.command = f'"{posix(sys.executable)}" "{posix(tamper)}" "{posix(f.tmp / "scripts" / "suite.py")}"'
+    tamper(f)
     f.config.pdd.max_fix_attempts = 0
     item = f.through_decide()
     assert statuses(item)[-1] == ("verify", "failed")
@@ -172,12 +177,15 @@ def test_a_verify_that_fails_first_puts_back_a_held_out_file_that_code_it_ran_ch
 
 
 def test_a_held_out_command_that_loosens_gitignore_leaves_the_files_it_hid(f):
-    """What the held-out command changes is put back, a .gitignore first: else a file that it stopped ignoring would
-    look new to the clean-up and be removed."""
-    (f.repo / ".gitignore").write_text("notes.txt\n")
+    """What the held-out command changes is put back, a .gitignore that was there first: else a file that it stopped
+    ignoring would look new to the clean-up and be removed, and so would a nested .gitignore that a parent rule hid."""
+    (f.repo / ".gitignore").write_text("notes.txt\nreports/\n")
     git(f.repo, "add", "-A")
-    git(f.repo, "commit", "-q", "-m", "ignore a person's notes")
+    git(f.repo, "commit", "-q", "-m", "ignore a person's notes and reports")
     (f.repo / "notes.txt").write_text("a person's notes")
+    (f.repo / "reports").mkdir()
+    (f.repo / "reports" / ".gitignore").write_text("*.csv\n")
+    (f.repo / "reports" / "history.csv").write_text("a person's history")
     runs = held_out(f, "pass")
     (loosen := f.tmp / "scripts" / "loosen.py").write_text(LOOSEN)
     argv = (sys.executable, loosen, f.tmp / "scripts" / "held_out.py", runs)
@@ -185,12 +193,14 @@ def test_a_held_out_command_that_loosens_gitignore_leaves_the_files_it_hid(f):
     item = f.through_decide()
     assert item.stage("verify").status == "passed", item.stage("verify").evidence
     assert (f.repo / "notes.txt").read_text() == "a person's notes"
-    assert (f.repo / ".gitignore").read_text() == "notes.txt\n"
+    assert (f.repo / "reports" / ".gitignore").read_text() == "*.csv\n"
+    assert (f.repo / "reports" / "history.csv").read_text() == "a person's history"
+    assert (f.repo / ".gitignore").read_text() == "notes.txt\nreports/\n"
 
 
 def test_a_clean_up_that_fails_after_the_held_out_tests_keeps_their_line(f, monkeypatch):
     """On Windows, a read-only report that the held-out command leaves cannot be removed. The held-out line is logged
-    before the clean-up, and verify fails for a person with the reason."""
+    after the clean-up all the same, and verify fails for a person with the reason."""
     held_out(f, "pass")
 
     def stuck(self, before):
@@ -201,6 +211,96 @@ def test_a_clean_up_that_fails_after_the_held_out_tests_keeps_their_line(f, monk
     assert statuses(item)[-1] == ("verify", "failed")
     assert [line["verdict"] for line in held_out_lines(f)] == ["pass"]
     assert "report.xml" in item.stage("verify").evidence, item.stage("verify").evidence
+
+
+def test_a_held_out_line_that_cannot_be_posted_leaves_no_output_behind(f, monkeypatch):
+    """GitHub can refuse the status of the held-out line once the line is written. The clean-up has run by then, so
+    what the held-out command wrote reaches no later commit or agent copy."""
+    runs = held_out(f, "pass")
+    (reporter := f.tmp / "scripts" / "reporter.py").write_text(REPORTER)
+    argv = (sys.executable, reporter, f.tmp / "scripts" / "held_out.py", runs)
+    f.config.tests.heldout_command = " ".join(f'"{posix(p)}"' for p in argv) + " pass"
+    log = runner_mod.Runner._log
+
+    def refused(self, item, kind, **fields):
+        log(self, item, kind, **fields)
+        if fields.get("rule") == runner_mod.HELD_OUT:
+            raise RuntimeError("GitHub refused the status")
+
+    monkeypatch.setattr(runner_mod.Runner, "_log", refused)
+    item = f.through_decide()
+    assert statuses(item)[-1] == ("verify", "failed")
+    assert [line["verdict"] for line in held_out_lines(f)] == ["pass"]
+    assert not (f.repo / "report.xml").exists()
+
+
+def test_a_test_lane_verify_fails_before_it_escalates_when_a_held_out_file_changed(f, monkeypatch):
+    """R-MONEY or R-ACCESS acting in the test lane moves the item to the proof lane, which removes verify. A held-out
+    file that code verify ran changed fails verify before that, for a person, and goes back."""
+    runs = held_out(f, "pass")
+    tamper(f)
+    monkeypatch.setattr(runner_mod.Runner, "_check", lambda self, item: ({"R-MONEY": ["a money change"]}, "checked"))
+    item = run_in(f, "test")
+    assert statuses(item)[-1] == ("verify", "failed")
+    assert "heldout/private_cases.py" in item.stage("verify").evidence, item.stage("verify").evidence
+    assert item.route["lane"] == "test" and not runs.exists()
+    assert (f.repo / "heldout" / "private_cases.py").read_text() == PRIVATE
+
+
+def test_a_verify_that_breaks_puts_back_a_held_out_file_that_code_it_ran_changed(f, monkeypatch):
+    """An error that is no stage failure can end verify too, such as GitHub refusing a status. The changed held-out
+    file goes back all the same, and the evidence names it with the error."""
+    held_out(f, "pass")
+    tamper(f)
+
+    def broken(self, item):
+        raise OSError("the check could not start")
+
+    monkeypatch.setattr(runner_mod.Runner, "_check", broken)
+    item = run_in(f, "test")
+    assert statuses(item)[-1] == ("verify", "failed")
+    evidence = item.stage("verify").evidence
+    assert "heldout/private_cases.py" in evidence and "OSError: the check could not start" in evidence, evidence
+    assert (f.repo / "heldout" / "private_cases.py").read_text() == PRIVATE
+
+
+def test_a_held_out_file_given_another_case_goes_back_under_its_name(f):
+    """On Windows both names are one file. Writing the old name back and then removing the new name would remove the
+    person's file, so a path that was not there goes first."""
+    held_out(f, "pass")
+    (f.repo / "heldout").mkdir()
+    (f.repo / "heldout" / "Cases.csv").write_text("a person's cases")
+    (rename := f.tmp / "scripts" / "rename.py").write_text(RENAME)
+    f.config.tests.command = f'"{posix(sys.executable)}" "{posix(rename)}" "{posix(f.tmp / "scripts" / "suite.py")}"'
+    f.config.pdd.max_fix_attempts = 0
+    item = f.through_decide()
+    assert statuses(item)[-1] == ("verify", "failed")
+    assert os.listdir(f.repo / "heldout") == ["Cases.csv"]
+    assert (f.repo / "heldout" / "Cases.csv").read_text() == "a person's cases"
+
+
+def test_the_held_out_command_writes_no_bytecode(f):
+    """A held-out path can be one file. pytest would cache its compiled test beside it, in a __pycache__ folder under
+    no held-out path, where the next commit and agent copy could take it."""
+    held_out(f)
+    (script := f.tmp / "scripts" / "no_bytecode.py").write_text(
+        "import sys\nsys.exit(0 if sys.dont_write_bytecode else 1)\n")
+    f.config.tests.heldout_command = f'"{posix(sys.executable)}" "{posix(script)}"'
+    item = f.through_decide()
+    assert item.stage("verify").status == "passed", item.stage("verify").evidence
+
+
+def test_bend_commits_leave_held_out_changes_out_too(f):
+    """With a Bend lease the runner's git reads pathspecs literally, but for those that it supplies to git add and git
+    reset itself, so a held-out change stays out of an enrolled item's commits as well."""
+    held_out(f)
+    runner = f.runner()
+    runner._bend_lease = object()  # _git_proc asks only whether a lease is held
+    (f.repo / "heldout").mkdir()
+    (f.repo / "heldout" / "test_new.py").write_text(HIDDEN)
+    (f.repo / "notes.md").write_text("a change")
+    assert runner._commit("a commit")
+    assert git(f.repo, "show", "--name-only", "--format=", "HEAD").split() == ["notes.md"]
 
 
 def test_held_out_counts_survive_pytest_colour_codes(f):
