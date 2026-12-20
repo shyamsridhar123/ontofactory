@@ -46,7 +46,6 @@ _OUTCOME_WORDS = r"(?:passed|failed|errors?|skipped|xfailed|xpassed|deselected|w
 _PYTEST_SUMMARY = re.compile(rf"^=*\s*((?:\d+ {_OUTCOME_WORDS}(?:, )?)+|no tests ran) in [\d.]+s\b.*$", re.M)
 _UNITTEST_RAN = re.compile(r"^Ran (\d+) tests? in ", re.M)
 _UNITTEST_END = re.compile(r"^(OK|FAILED)(?: \((.*)\))?\s*$", re.M)
-_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")  # terminal colour codes, as pytest --color=yes writes them
 _UNITTEST_KEYS = {"failures": "failed", "errors": "failed", "skipped": "skipped",
                   "expected failures": "xfailed", "unexpected successes": "xpassed"}
 
@@ -546,7 +545,6 @@ def outcome(output: str, returncode: int, pytest: bool = True) -> str:
 
 
 def summary_counts(output: str) -> dict[str, int] | None:
-    output = _ANSI.sub("", output)
     pytest_lines = _PYTEST_SUMMARY.findall(output)
     if pytest_lines:
         words = re.findall(r"(\d+) ([a-z]+)", pytest_lines[-1])

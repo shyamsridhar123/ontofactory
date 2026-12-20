@@ -128,7 +128,7 @@ from pathlib import Path, PurePosixPath
 
 from ..adapters import words as adapter_words
 from ..config import Config, load_config
-from ..pdd.verify import _ANSI, PYTEST_FLAGS
+from ..pdd.verify import PYTEST_FLAGS
 from ..router.policy import DOWNGRADE
 
 from . import attempts, intake
@@ -1503,7 +1503,7 @@ class Runner:
         except (OSError, ValueError) as exc:  # ValueError: a command split_command cannot parse
             code, output = None, f"could not start: {exc}"
         self._undo(checkout)
-        counts = summary_counts(output)
+        counts = summary_counts(_ANSI.sub("", output))  # pytest --color=yes colours the summary line
         verdict = "pass" if suite_passed(code, counts) else "fail"
         self._log(item, "decision", rule=HELD_OUT, verdict=verdict, acted=True, rule_version=HELD_OUT_VERSION,
                   commit=self._git("rev-parse", "HEAD"), exit_code=code, counts=counts)
@@ -2545,6 +2545,9 @@ def _repeats(evidence: str, seen: list[str]) -> str:
     The evidence is clipped first, so the count stays inside a stage's 2,000 characters."""
     count = f"; {seen.count(seen[-1])} attempt(s) had fingerprint {seen[-1]}"
     return _clip(evidence, 2000 - len(count)) + count
+
+
+_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 
 def _tail(text: str, lines: int = 5) -> str:

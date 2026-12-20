@@ -21,7 +21,6 @@ from ontofactory.config import ConfigError, from_dict
 from ontofactory.engine import claude
 from ontofactory.lifecycle import runner as runner_mod
 from ontofactory.lifecycle.runner import PROMPTS_DIR, PddProver
-from ontofactory.pdd.verify import summary_counts
 
 TAMPER = (  # [tests] command: agent-written code that rewrites an ignored held-out file, then the sandbox's suite
     "import pathlib, runpy, sys\n"
@@ -129,12 +128,18 @@ def test_what_the_held_out_command_writes_into_the_checkout_is_put_back(f):
     assert "changed by the held-out tests" not in (f.repo / "app" / "discount.py").read_text()
 
 
-def test_held_out_counts_survive_pytest_colour_codes(tmp_path):
-    """pytest --color=yes wraps the summary line in colour codes, and a held-out line must still record the counts."""
-    (tmp_path / "test_two.py").write_text("def test_pass():\n    pass\n\n\ndef test_fail():\n    assert False\n")
-    argv = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--color=yes", "test_two.py"]
-    proc = subprocess.run(argv, cwd=tmp_path, capture_output=True, text=True)
-    assert "\x1b[" in proc.stdout and summary_counts(proc.stdout) == {"failed": 1, "passed": 1}, proc.stdout
+def test_held_out_counts_survive_pytest_colour_codes(f):
+    """pytest --color=yes wraps the summary line in colour codes, and the held-out line must still record the counts.
+    The runner takes the codes off itself, because tools/bend_eval_python.py pins the bytes of pdd/verify.py."""
+    held_out(f)
+    tests = f.tmp / "scripts" / "test_two.py"
+    tests.write_text("def test_pass():\n    pass\n\n\ndef test_fail():\n    assert False\n")
+    argv = [posix(sys.executable), "-m", "pytest", "-q", "-p", "no:cacheprovider", "--color=yes", posix(tests)]
+    assert "\x1b[" in subprocess.run(argv, cwd=f.tmp, capture_output=True, text=True).stdout
+    f.config.tests.heldout_command = " ".join(f'"{a}"' for a in argv)
+    item = f.through_decide()
+    assert statuses(item)[-1] == ("verify", "failed")
+    assert [line["counts"] for line in held_out_lines(f)] == [{"failed": 1, "passed": 1}]
 
 
 def test_the_cells_copy_matches_held_out_paths_as_literal_paths(tmp_path):
