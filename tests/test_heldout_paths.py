@@ -3,8 +3,8 @@
 copy and the prove cell's copy leave the held-out paths out, matched as literal paths, without case on Windows only;
 verify puts back a held-out file that code it ran changed, under its own name, also when verify fails, breaks or would
 escalate first, and fails for a person; no commit takes a change under a held-out path, with a Bend lease too; the
-change check reads a nested repository's files; what the held-out command writes into the checkout is put back, a
-.gitignore that was there first, also when the held-out line cannot be posted, and a clean-up that fails keeps the
+change check reads a nested repository's files; what the held-out command writes into the checkout is put back, each
+.gitignore as it was first, also when the held-out line cannot be posted, and a clean-up that fails keeps the
 held-out line; the held-out command writes no bytecode; config loading refuses a held-out path that git, the path
 guard and the cell copies could match differently; pytest's colour codes do not hide the counts; and replay judges a
 held-out line from the exit code and counts it records."""
@@ -42,9 +42,11 @@ PLANT = (  # [tests] command: agent-written code that adds a file under the held
     "pathlib.Path('heldout').mkdir(exist_ok=True)\n"
     "pathlib.Path('heldout/results.xml').write_text('planted')\n"
     "runpy.run_path(sys.argv[1], run_name='__main__')\n")
-LOOSEN = (  # [tests] heldout_command: drops the rule that hides a person's notes, then runs the held-out tests
+LOOSEN = (  # [tests] heldout_command: changes the rules that hide a person's files, then runs the held-out tests
     "import pathlib, runpy, sys\n"
     "pathlib.Path('.gitignore').write_text('')\n"
+    "pathlib.Path('logs/.gitignore').write_text('!history.log\\n')\n"
+    "pathlib.Path('cache/.gitignore').write_text('')\n"
     "sys.argv = sys.argv[1:]\n"
     "runpy.run_path(sys.argv[0], run_name='__main__')\n")
 RENAME = (  # [tests] command: agent-written code that gives a held-out file another case, then the sandbox's suite
@@ -176,35 +178,41 @@ def test_a_verify_that_fails_first_puts_back_a_held_out_file_that_code_it_ran_ch
     assert (f.repo / "heldout" / "private_cases.py").read_text() == PRIVATE
 
 
-def test_a_held_out_command_that_loosens_gitignore_leaves_the_files_it_hid(f):
-    """What the held-out command changes is put back, a .gitignore that was there first: else a file that it stopped
-    ignoring would look new to the clean-up and be removed, and so would a nested .gitignore that a parent rule hid."""
-    (f.repo / ".gitignore").write_text("notes.txt\nreports/\n")
+def test_a_held_out_command_that_changes_gitignore_files_leaves_the_files_they_hid(f):
+    """The clean-up compares what git sees, and .gitignore files decide that. So each .gitignore first gets its content
+    from before the command back, seen by git or not, and each new one goes. Else a person's file that a changed rule
+    stopped hiding would look new and be removed: notes.txt behind a loosened rule, a nested .gitignore that the root
+    rule hid, history.log behind a new rule that the root rule hides once it is back, and cache/data.bin behind a
+    .gitignore that hides itself."""
+    rules = "notes.txt\nreports/\nlogs/.gitignore\nlogs/history.log\n"
+    (f.repo / ".gitignore").write_text(rules)
     git(f.repo, "add", "-A")
-    git(f.repo, "commit", "-q", "-m", "ignore a person's notes and reports")
-    (f.repo / "notes.txt").write_text("a person's notes")
-    (f.repo / "reports").mkdir()
-    (f.repo / "reports" / ".gitignore").write_text("*.csv\n")
-    (f.repo / "reports" / "history.csv").write_text("a person's history")
+    git(f.repo, "commit", "-q", "-m", "ignore a person's files")
+    person = {"notes.txt": "a person's notes", "reports/.gitignore": "*.csv\n", "reports/history.csv": "a history",
+              "logs/history.log": "a person's log", "cache/.gitignore": "*\n", "cache/data.bin": "a person's cache"}
+    for rel, text in person.items():
+        (f.repo / rel).parent.mkdir(exist_ok=True)
+        (f.repo / rel).write_text(text)
     runs = held_out(f, "pass")
     (loosen := f.tmp / "scripts" / "loosen.py").write_text(LOOSEN)
     argv = (sys.executable, loosen, f.tmp / "scripts" / "held_out.py", runs)
     f.config.tests.heldout_command = " ".join(f'"{posix(p)}"' for p in argv) + " pass"
     item = f.through_decide()
     assert item.stage("verify").status == "passed", item.stage("verify").evidence
-    assert (f.repo / "notes.txt").read_text() == "a person's notes"
-    assert (f.repo / "reports" / ".gitignore").read_text() == "*.csv\n"
-    assert (f.repo / "reports" / "history.csv").read_text() == "a person's history"
-    assert (f.repo / ".gitignore").read_text() == "notes.txt\nreports/\n"
+    assert {rel: (f.repo / rel).read_text() if (f.repo / rel).exists() else None for rel in person} == person
+    assert not (f.repo / "logs" / ".gitignore").exists() and (f.repo / ".gitignore").read_text() == rules
 
 
-def test_a_clean_up_that_fails_after_the_held_out_tests_keeps_their_line(f, monkeypatch):
-    """On Windows, a read-only report that the held-out command leaves cannot be removed. The held-out line is logged
-    after the clean-up all the same, and verify fails for a person with the reason."""
+@pytest.mark.parametrize("error", [PermissionError(13, "Access is denied", "report.xml"),
+                                   runner_mod.StageError("git checkout HEAD -- report.xml failed: index.lock exists")],
+                         ids=["read-only", "git"])
+def test_a_clean_up_that_fails_after_the_held_out_tests_keeps_their_line(f, monkeypatch, error):
+    """On Windows, a read-only report that the held-out command leaves cannot be removed, and git can fail to check a
+    file out. The held-out line is logged all the same, and verify fails for a person with the reason."""
     held_out(f, "pass")
 
     def stuck(self, before):
-        raise PermissionError(13, "Access is denied", "report.xml")
+        raise error
 
     monkeypatch.setattr(runner_mod.Runner, "_undo", stuck)
     item = f.through_decide()

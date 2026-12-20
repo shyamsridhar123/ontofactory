@@ -1491,10 +1491,11 @@ class Runner:
         since the agent cell's and the prove cell's copies leave out [tests] heldout_paths and implement and fix may
         not change them. Code that verify ran on the host can still reach them, so a held-out file that changed since
         verify started (before: _held_out_files() then) is put back and fails verify for a person, and the command
-        does not run. What the command writes or changes in the checkout is put back too (_undo), so its output
-        reaches no later agent copy, commit or prompt. A held-out decision line records the exit code and counts,
-        after that clean-up, also when it failed, as on a read-only file. A failure fails verify for a person with no
-        fix attempt, and its output goes to the stage evidence, into no prompt. Returns a note for the evidence; empty
+        does not run. What the command writes or changes in the checkout is put back too, so its output reaches no
+        later agent copy, commit or prompt: each .gitignore as it was first (_put_back_rules), so that git sees what
+        it saw, then the rest (_undo). A held-out decision line records the exit code and counts, after that
+        clean-up, also when it failed, as on a read-only file. A failure fails verify for a person with no fix
+        attempt, and its output goes to the stage evidence, into no prompt. Returns a note for the evidence; empty
         with no command."""
         from ..pdd.verify import summary_counts
 
@@ -1503,7 +1504,7 @@ class Runner:
             return ""
         if note := self._put_back_held_out(before):
             raise StageError(f"{note}. The held-out tests did not run")
-        checkout = self._snapshot()
+        rules, checkout = self._rule_files(), self._snapshot()
         env = {**command_env(self.config.tests.pass_env), "PYTHONDONTWRITEBYTECODE": "1"}  # beside a held-out file,
         # bytecode would lie under no held-out path
         try:
@@ -1516,8 +1517,9 @@ class Runner:
             code, output = None, f"could not start: {exc}"
         stuck = None
         try:  # before the line: posting it can fail, and the clean-up must not take it back
+            self._put_back_rules(rules)
             self._undo(checkout)
-        except OSError as exc:  # a read-only file that the command wrote: the line still records the run
+        except (OSError, StageError) as exc:  # a read-only file, or git failing: the line still records the run
             stuck = exc
         counts = summary_counts(_ANSI.sub("", output))  # pytest --color=yes colours the summary line
         verdict = "pass" if suite_passed(code, counts) else "fail"
@@ -1624,26 +1626,31 @@ class Runner:
         return {"forbidden": forbidden, "exempt": [f"{self._spec_rel(item)}/{CARDS_FILE}"]}
 
     def _undo(self, before: dict) -> None:
-        """Put back every path changed since the snapshot `before`, leaving the run record and the factory log, which
-        the runner wrote since, as they are. Changed .gitignore files go back first, those that were there before
-        the new ones: a file that a changed rule stopped ignoring would otherwise look new and be removed, and so
-        would a nested .gitignore that a parent rule hid."""
-        def there(p: str) -> bool:  # when `before` was taken: in it with content, else unchanged in HEAD
-            if p in before:
-                return before[p] is not None
-            return self._git_proc("cat-file", "-e", f"HEAD:{p}").returncode == 0
-
-        changed = self._changed_since(before)
-        for old in (True, False):
-            if rules := [p for p in changed if p.rsplit("/", 1)[-1] == ".gitignore" and there(p) is old]:
-                self._restore(before, rules)
-                changed = self._changed_since(before)
-        self._restore(before, changed)
-
-    def _changed_since(self, before: dict) -> list[str]:
+        """Put back every path an agent changed since the snapshot `before`, leaving the run record and the factory
+        log, which the runner wrote since, as they are."""
         after, keep = self._snapshot(), self._record_paths()
-        return sorted(p for p in before.keys() | after.keys()
-                      if before.get(p, _CLEAN) != after.get(p, _CLEAN) and not _under(p, keep))
+        self._restore(before, sorted(p for p in before.keys() | after.keys()
+                                     if before.get(p, _CLEAN) != after.get(p, _CLEAN) and not _under(p, keep)))
+
+    def _rule_files(self) -> dict[str, bytes | None]:
+        """Each .gitignore in the checkout by path, with its content, whether git sees it or not. .git folders, links
+        and junctions are not entered."""
+        junction = getattr(os.path, "isjunction", lambda _: False)  # Python 3.12 and later
+        found: dict[str, bytes | None] = {}
+        for root, dirs, names in os.walk(self.repo):  # ponytail: walks the whole checkout, ignored folders too
+            dirs[:] = [d for d in dirs if d != ".git" and not (os.path.islink(p := Path(root, d)) or junction(p))]
+            if ".gitignore" in names:
+                rule = Path(root, ".gitignore")
+                found[rule.relative_to(self.repo).as_posix()] = _read_bytes(rule)
+        return found
+
+    def _put_back_rules(self, before: Mapping[str, bytes | None]) -> None:
+        """Give each .gitignore the content that `before` (_rule_files()) has, and remove each new one, so that git
+        ignores what it ignored then. Else a file that a changed rule stopped hiding would look new to _undo and be
+        removed, and one that a new rule hides would stay."""
+        now = self._rule_files()
+        changed = sorted(p for p in before.keys() | now.keys() if before.get(p, _CLEAN) != now.get(p, _CLEAN))
+        self._restore({**dict.fromkeys(now), **before}, changed)
 
     def _restore(self, before: dict, paths: list[str]) -> None:
         """Put each of paths back as the snapshot `before` has it, else as HEAD has it, else remove it. Paths not in
