@@ -979,8 +979,19 @@ class Runner:
             witness = profiled_witness(gate) or f"fails before this change: {gate['fail_to_pass']}"
             return "passed", f"Bend kernel and application gates passed; {gate['suite']}; {witness}"
         held = self._held_out_files()  # before verify runs code that agents wrote (_held_out)
-        if self._lane(item) != "proof":
-            return self._verify_tests(item, held)
+        try:
+            result = (self._verify_tests if self._lane(item) != "proof" else self._verify_proof)(item, held)
+        except StageError as exc:  # failed or paused first: a retry must not start from changed files
+            if note := self._put_back_held_out(held):
+                raise StageError(f"{note}. Verify had already failed: {exc}") from exc
+            raise
+        if note := self._put_back_held_out(held):  # the test lane moved the item to the proof lane
+            raise StageError(note)
+        return result
+
+    def _verify_proof(self, item: Item, held: Mapping[str, bytes | None]) -> tuple[str, str]:
+        """Proof lane: the proof and the repository tests, with the fix loop, then the held-out tests. held:
+        _held_out_files() when verify started."""
         spec_dir = self._spec_dir(item)
         frozen = item.metrics.get("spec_hash")
         if not frozen:
@@ -1478,21 +1489,17 @@ class Runner:
         not change them. Code that verify ran on the host can still reach them, so a held-out file that changed since
         verify started (before: _held_out_files() then) is put back and fails verify for a person, and the command
         does not run. What the command writes or changes in the checkout is put back too (_undo), so its output
-        reaches no later agent copy, commit or prompt. A held-out decision line records the exit code and counts. A
-        failure fails verify for a person with no fix attempt, and its output goes to the stage evidence, into no
-        prompt. Returns a note for the evidence; empty with no command."""
+        reaches no later agent copy, commit or prompt. A held-out decision line records the exit code and counts,
+        before that clean-up, which can fail on a read-only file. A failure fails verify for a person with no fix
+        attempt, and its output goes to the stage evidence, into no prompt. Returns a note for the evidence; empty
+        with no command."""
         from ..pdd.verify import summary_counts
 
         command = self.config.tests.heldout_command
         if not command:
             return ""
-        now = self._held_out_files()
-        if changed := sorted(p for p in before.keys() | now.keys() if before.get(p, _CLEAN) != now.get(p, _CLEAN)):
-            self._restore(dict(before), changed)
-            shown = ", ".join(changed[:8]) + (f" and {len(changed) - 8} more" if len(changed) > 8 else "")
-            raise StageError(f"files under [tests] heldout_paths changed during verify, before the held-out tests ran: "
-                             f"{shown}. Code that verify ran on the host can change them. The runner put them back, "
-                             "and a person decides")
+        if note := self._put_back_held_out(before):
+            raise StageError(f"{note}. The held-out tests did not run")
         checkout = self._snapshot()
         try:
             proc = subprocess.run(command_argv(command), cwd=self.repo, capture_output=True, encoding="utf-8",
@@ -1502,15 +1509,31 @@ class Runner:
             code, output = None, f"timed out after {self.timeout_s:g} s"
         except (OSError, ValueError) as exc:  # ValueError: a command split_command cannot parse
             code, output = None, f"could not start: {exc}"
-        self._undo(checkout)
         counts = summary_counts(_ANSI.sub("", output))  # pytest --color=yes colours the summary line
         verdict = "pass" if suite_passed(code, counts) else "fail"
         self._log(item, "decision", rule=HELD_OUT, verdict=verdict, acted=True, rule_version=HELD_OUT_VERSION,
                   commit=self._git("rev-parse", "HEAD"), exit_code=code, counts=counts)
+        try:
+            self._undo(checkout)
+        except OSError as exc:
+            raise StageError(f"the held-out tests ran ({verdict}), but the runner could not put back all that they "
+                             f"wrote or changed in the checkout: {exc}. A person decides") from exc
         if verdict == "fail":
             raise StageError(f"the held-out tests failed after the fix loop passed, so a person decides and no fix "
                              f"agent runs: `{command}`: {_tail(output)}")
         return f"; held-out tests passed: {_tail(output, 1)}"
+
+    def _put_back_held_out(self, before: Mapping[str, bytes | None]) -> str:
+        """Put back each file under [tests] heldout_paths that changed since before (_held_out_files() when verify
+        started), and name them; empty when none changed. Code that verify runs on the host can change them."""
+        now = self._held_out_files()
+        changed = sorted(p for p in before.keys() | now.keys() if before.get(p, _CLEAN) != now.get(p, _CLEAN))
+        if not changed:
+            return ""
+        self._restore(dict(before), changed)
+        shown = ", ".join(changed[:8]) + (f" and {len(changed) - 8} more" if len(changed) > 8 else "")
+        return (f"files under [tests] heldout_paths changed during verify: {shown}. Code that verify ran on the host "
+                "can change them. The runner put them back, and a person decides")
 
     # ------------------------------------------------------------ guards around agent runs
     def _snapshot(self) -> dict[str, bytes | None]:
@@ -1593,11 +1616,19 @@ class Runner:
         return {"forbidden": forbidden, "exempt": [f"{self._spec_rel(item)}/{CARDS_FILE}"]}
 
     def _undo(self, before: dict) -> None:
-        """Put back every path an agent changed since the snapshot `before`, leaving the run record and the factory
-        log, which the runner wrote since, as they are."""
+        """Put back every path changed since the snapshot `before`, leaving the run record and the factory log, which
+        the runner wrote since, as they are. A changed .gitignore goes back first: a file that it stopped ignoring
+        would otherwise look new and be removed."""
+        changed = self._changed_since(before)
+        if rules := [p for p in changed if p.rsplit("/", 1)[-1] == ".gitignore"]:
+            self._restore(before, rules)
+            changed = self._changed_since(before)
+        self._restore(before, changed)
+
+    def _changed_since(self, before: dict) -> list[str]:
         after, keep = self._snapshot(), self._record_paths()
-        self._restore(before, sorted(p for p in before.keys() | after.keys()
-                                     if before.get(p, _CLEAN) != after.get(p, _CLEAN) and not _under(p, keep)))
+        return sorted(p for p in before.keys() | after.keys()
+                      if before.get(p, _CLEAN) != after.get(p, _CLEAN) and not _under(p, keep))
 
     def _restore(self, before: dict, paths: list[str]) -> None:
         for p in paths:
@@ -2200,9 +2231,13 @@ class Runner:
         return branch
 
     def _commit(self, message: str) -> str | None:
-        """Stage everything except the run record and the factory's own outputs and commit;
-        None when nothing changed."""
+        """Stage everything except the run record, the factory's own outputs and [tests] heldout_paths, and commit;
+        None when nothing changed. Verify puts back a held-out file that code it ran changed (_put_back_held_out),
+        which it could not do from a commit."""
         self._git("add", "-A", "--", ".", *self._exclude_record())
+        if held := self.config.tests.heldout_paths:  # unstaged after: git refuses an exclude that names an ignored path
+            magic = "literal,icase" if os.name == "nt" else "literal"
+            self._git("reset", "-q", "--", *(f":({magic}){path}" for path in held))
         if self._git_proc("diff", "--cached", "--quiet").returncode == 0:
             return None
         self._git("commit", "--no-verify", "-m", message)

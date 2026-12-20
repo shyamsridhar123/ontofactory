@@ -1,10 +1,11 @@
 """Held-out tests (#60) past the acceptance tests in test_heldout_tests.py: the default repository tests ignore
 [tests] heldout_paths, so a held-out failure reaches no fix prompt; no prompt names a held-out path; the agent cell's
 copy and the prove cell's copy leave the held-out paths out, matched as literal paths, without case on Windows only;
-verify puts back a held-out file that code it ran changed before the held-out tests ran, and fails for a person; the
-change check reads a nested repository's files; what the held-out command writes into the checkout is put back; config
-loading refuses a held-out path that git, the path guard and the cell copies could match differently; pytest's colour
-codes do not hide the counts; and replay judges a held-out line from the exit code and counts it records."""
+verify puts back a held-out file that code it ran changed, also when verify fails first, and fails for a person; no
+commit takes a change under a held-out path; the change check reads a nested repository's files; what the held-out
+command writes into the checkout is put back, a .gitignore first, and a clean-up that fails keeps the held-out line;
+config loading refuses a held-out path that git, the path guard and the cell copies could match differently; pytest's
+colour codes do not hide the counts; and replay judges a held-out line from the exit code and counts it records."""
 
 import os
 import subprocess
@@ -34,6 +35,16 @@ REPORTER = (  # [tests] heldout_command: the held-out tests, then a report in th
     "finally:\n"
     f"    pathlib.Path('report.xml').write_text('{MARKER}')\n"
     "    pathlib.Path('app/discount.py').write_text('changed by the held-out tests')\n")
+PLANT = (  # [tests] command: agent-written code that adds a file under the held-out path, then the sandbox's suite
+    "import pathlib, runpy, sys\n"
+    "pathlib.Path('heldout').mkdir(exist_ok=True)\n"
+    "pathlib.Path('heldout/results.xml').write_text('planted')\n"
+    "runpy.run_path(sys.argv[1], run_name='__main__')\n")
+LOOSEN = (  # [tests] heldout_command: drops the rule that hides a person's notes, then runs the held-out tests
+    "import pathlib, runpy, sys\n"
+    "pathlib.Path('.gitignore').write_text('')\n"
+    "sys.argv = sys.argv[1:]\n"
+    "runpy.run_path(sys.argv[0], run_name='__main__')\n")
 
 
 def test_the_default_suite_ignores_held_out_paths(f):
@@ -126,6 +137,70 @@ def test_what_the_held_out_command_writes_into_the_checkout_is_put_back(f):
     assert [line["counts"] for line in held_out_lines(f)] == [{"passed": 3, "failed": 2}]
     assert not (f.repo / "report.xml").exists()
     assert "changed by the held-out tests" not in (f.repo / "app" / "discount.py").read_text()
+
+
+def test_no_commit_takes_a_file_that_code_verify_ran_added_under_a_held_out_path(f):
+    """Verify commits its receipt before the held-out tests run. A file that the repository tests added under a
+    held-out path stays out of that commit, because verify cannot put a committed file back."""
+    held_out(f, "pass")
+    (plant := f.tmp / "scripts" / "plant.py").write_text(PLANT)
+    f.config.tests.command = f'"{posix(sys.executable)}" "{posix(plant)}" "{posix(f.tmp / "scripts" / "suite.py")}"'
+    item = f.through_decide()
+    assert statuses(item)[-1] == ("verify", "failed")
+    assert "heldout/results.xml" in item.stage("verify").evidence, item.stage("verify").evidence
+    assert not (f.repo / "heldout" / "results.xml").exists()
+    assert git(f.repo, "log", "--all", "--format=%h", "--", "heldout") == ""
+
+
+def test_a_verify_that_fails_first_puts_back_a_held_out_file_that_code_it_ran_changed(f):
+    """Here the fix loop gives up before the held-out tests can run. The changed file goes back all the same, so the
+    next verify does not take it for the person's file."""
+    (f.repo / ".gitignore").write_text("heldout/private_*.py\n")
+    git(f.repo, "add", "-A")
+    git(f.repo, "commit", "-q", "-m", "ignore the private cases")
+    (f.repo / "heldout").mkdir()
+    (f.repo / "heldout" / "private_cases.py").write_text(PRIVATE)
+    held_out(f, "pass")
+    (tamper := f.tmp / "scripts" / "tamper.py").write_text(TAMPER)
+    f.config.tests.command = f'"{posix(sys.executable)}" "{posix(tamper)}" "{posix(f.tmp / "scripts" / "suite.py")}"'
+    f.config.pdd.max_fix_attempts = 0
+    item = f.through_decide()
+    assert statuses(item)[-1] == ("verify", "failed")
+    evidence = item.stage("verify").evidence
+    assert "heldout/private_cases.py" in evidence and "still failing" in evidence, evidence
+    assert (f.repo / "heldout" / "private_cases.py").read_text() == PRIVATE
+
+
+def test_a_held_out_command_that_loosens_gitignore_leaves_the_files_it_hid(f):
+    """What the held-out command changes is put back, a .gitignore first: else a file that it stopped ignoring would
+    look new to the clean-up and be removed."""
+    (f.repo / ".gitignore").write_text("notes.txt\n")
+    git(f.repo, "add", "-A")
+    git(f.repo, "commit", "-q", "-m", "ignore a person's notes")
+    (f.repo / "notes.txt").write_text("a person's notes")
+    runs = held_out(f, "pass")
+    (loosen := f.tmp / "scripts" / "loosen.py").write_text(LOOSEN)
+    argv = (sys.executable, loosen, f.tmp / "scripts" / "held_out.py", runs)
+    f.config.tests.heldout_command = " ".join(f'"{posix(p)}"' for p in argv) + " pass"
+    item = f.through_decide()
+    assert item.stage("verify").status == "passed", item.stage("verify").evidence
+    assert (f.repo / "notes.txt").read_text() == "a person's notes"
+    assert (f.repo / ".gitignore").read_text() == "notes.txt\n"
+
+
+def test_a_clean_up_that_fails_after_the_held_out_tests_keeps_their_line(f, monkeypatch):
+    """On Windows, a read-only report that the held-out command leaves cannot be removed. The held-out line is logged
+    before the clean-up, and verify fails for a person with the reason."""
+    held_out(f, "pass")
+
+    def stuck(self, before):
+        raise PermissionError(13, "Access is denied", "report.xml")
+
+    monkeypatch.setattr(runner_mod.Runner, "_undo", stuck)
+    item = f.through_decide()
+    assert statuses(item)[-1] == ("verify", "failed")
+    assert [line["verdict"] for line in held_out_lines(f)] == ["pass"]
+    assert "report.xml" in item.stage("verify").evidence, item.stage("verify").evidence
 
 
 def test_held_out_counts_survive_pytest_colour_codes(f):
