@@ -7,11 +7,15 @@ change check reads a nested repository's files; what the held-out command writes
 .gitignore as it was first, under any case and never through a link, also when the held-out line cannot be posted,
 and a clean-up that fails keeps the held-out line; the held-out command writes no bytecode; config loading refuses a
 held-out path that git, the path guard and the cell copies could match differently; pytest's colour codes do not hide
-the counts; and replay judges a held-out line from the exit code and counts it records."""
+the counts; replay judges a held-out line from the exit code and counts it records; verify's runs at the base set
+aside only an unstaged edit that verify found when it started, and refuse a staged one; and verify puts back each
+held-out file alone, as it found it, and names one that cannot go back, with a copy in git."""
 
 import os
+import re
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 from test_engine_cell import checkout
@@ -23,7 +27,7 @@ from test_replay import BASE, replay, write
 from ontofactory.config import ConfigError, from_dict
 from ontofactory.engine import claude
 from ontofactory.lifecycle import runner as runner_mod
-from ontofactory.lifecycle.runner import PROMPTS_DIR, PddProver
+from ontofactory.lifecycle.runner import PROMPTS_DIR, PddProver, StageError
 
 TAMPER = (  # [tests] command: agent-written code that rewrites an ignored held-out file, then the sandbox's suite
     "import pathlib, runpy, sys\n"
@@ -444,3 +448,125 @@ def test_replay_judges_a_held_out_line_from_its_exit_code_and_counts(tmp_path, c
     assert out[:5] == ["1 match", "2 match", "3 match", "4 MISMATCH verdict fail (recorded pass)",
                        "5 MISMATCH verdict fail (recorded pass)"]
     assert [line.split()[:3] for line in out[5:]] == [[str(n), "MISMATCH", "held-out:"] for n in (6, 7, 8)]
+
+
+TRACKED_TAMPER = (  # [tests] command: agent-written code that rewrites tracked held-out data, then the suite
+    "import pathlib, runpy, sys\n"
+    "pathlib.Path('heldout/cases.json').write_text('[2]\\n')\n"
+    "runpy.run_path(sys.argv[1], run_name='__main__')\n")
+
+
+def test_verify_puts_back_a_tracked_held_out_file_that_code_it_ran_changed_without_a_held_out_command(f):
+    """The runs at the base set aside a person's edit that verify found when it started, never a change that code
+    verify ran made. That change goes back, and verify fails for a person, with [tests] heldout_command or without it
+    (PR #112 review)."""
+    (f.repo / "heldout").mkdir()
+    (f.repo / "heldout" / "cases.json").write_text("[1]\n")
+    git(f.repo, "add", "-A")
+    git(f.repo, "commit", "-q", "-m", "held-out data")
+    git(f.repo, "push", "-q", "origin", "main")
+    held_out(f)
+    (script := f.tmp / "scripts" / "tamper.py").write_text(TRACKED_TAMPER)
+    f.config.tests.command = f'"{posix(sys.executable)}" "{posix(script)}" "{posix(f.tmp / "scripts" / "suite.py")}"'
+    item = f.through_decide()
+    assert statuses(item)[-1] == ("verify", "failed"), statuses(item)
+    assert "heldout/cases.json" in item.stage("verify").evidence
+    assert (f.repo / "heldout" / "cases.json").read_text() == "[1]\n"
+    assert "verified_sha" not in item.metrics
+
+
+def committed_held_out_files(f, *names):
+    (f.repo / "heldout").mkdir()
+    for name in names:
+        (f.repo / "heldout" / name).write_text("committed\n")
+    git(f.repo, "add", "-A")
+    git(f.repo, "commit", "-q", "-m", "held-out tests")
+    held_out(f)
+    return f.repo / "heldout"
+
+
+def test_the_runs_at_the_base_set_aside_only_what_verify_found_and_refuse_a_staged_change(f):
+    """An edit and a deletion that verify found when it started go back to HEAD for the runs and come back after, and
+    a change made after verify started stays as it is, for _at_base to refuse. On Windows the config may spell the
+    folder in another case than git. A staged change is refused before any run, and the index keeps it (PR #112
+    review)."""
+    heldout = committed_held_out_files(f, "edited.py", "deleted.py", "later.py", "staged.py")
+    (heldout / "edited.py").write_text("edited\n")
+    (heldout / "deleted.py").unlink()
+    runner = f.runner()
+    held = runner._held_out_files()
+    (heldout / "later.py").write_text("changed during verify\n")
+    names = ("edited.py", "deleted.py", "later.py")
+    with runner._held_out_edits_aside(held):
+        assert [(heldout / n).read_text() for n in names] == ["committed\n", "committed\n", "changed during verify\n"]
+    assert [(heldout / n).read_text() if (heldout / n).exists() else None for n in names] == [
+        "edited\n", None, "changed during verify\n"]
+    if os.name == "nt":
+        f.config.tests.heldout_paths = ["HeldOut/"]
+        with runner._held_out_edits_aside(runner._held_out_files()):
+            assert (heldout / "edited.py").read_text() == "committed\n"
+        f.config.tests.heldout_paths = ["heldout/"]
+    (heldout / "staged.py").write_text("staged\n")
+    git(f.repo, "add", "heldout/staged.py")
+    with pytest.raises(StageError, match="heldout/staged.py"):
+        with runner._held_out_edits_aside(runner._held_out_files()):
+            pass
+    assert git(f.repo, "show", ":heldout/staged.py") == "staged"
+    assert (heldout / "edited.py").read_text() == "edited\n"
+
+
+def test_each_held_out_edit_goes_back_alone_and_one_that_cannot_is_named_with_a_copy(f, monkeypatch):
+    """One file that cannot go back keeps no other from going back, and the error names it with the git blob that
+    holds a copy. verify's own put-back, which tries again from what verify found when it started, names it too until
+    it can write it (PR #112 review)."""
+    heldout = committed_held_out_files(f, "a_deleted.py", "b_locked.py", "c_edited.py")
+    (heldout / "a_deleted.py").unlink()
+    (heldout / "b_locked.py").write_text("edited\n")
+    (heldout / "c_edited.py").write_text("edited\n")
+    runner = f.runner()
+    held = runner._held_out_files()
+    real = Path.write_bytes
+
+    def locked(self, data):
+        if self.name == "b_locked.py":
+            raise PermissionError(13, "locked", str(self))
+        return real(self, data)
+
+    monkeypatch.setattr(Path, "write_bytes", locked)
+    with pytest.raises(StageError, match="heldout/b_locked.py") as caught:
+        with runner._held_out_edits_aside(held):
+            pass
+    assert not (heldout / "a_deleted.py").exists() and (heldout / "c_edited.py").read_text() == "edited\n"
+    copy = re.search(r"git cat-file -p (\w+)", str(caught.value)).group(1)
+    assert git(f.repo, "cat-file", "-p", copy) == "edited"
+    assert "could not put back heldout/b_locked.py" in runner._put_back_held_out(held)
+    monkeypatch.undo()
+    assert "heldout/b_locked.py" in runner._put_back_held_out(held)
+    assert (heldout / "b_locked.py").read_text() == "edited\n"
+
+
+def test_verify_puts_back_a_held_out_file_as_it_found_it_never_from_head(f):
+    """A tracked held-out file that a person deleted, and that code verify ran wrote again, goes again: the put-back
+    works from what verify found when it started and checks nothing out from HEAD (PR #112 review)."""
+    heldout = committed_held_out_files(f, "deleted.py")
+    (heldout / "deleted.py").unlink()
+    runner = f.runner()
+    held = runner._held_out_files()
+    (heldout / "deleted.py").write_text("written during verify\n")
+    assert "heldout/deleted.py" in runner._put_back_held_out(held)
+    assert not (heldout / "deleted.py").exists()
+
+
+def test_the_held_out_inventory_refuses_a_folder_it_cannot_read(f, monkeypatch):
+    """Files in a folder that verify could not read when it started would look new later, and the put-back would
+    remove them, so a folder there that cannot be read is an error (PR #112 review)."""
+    committed_held_out_files(f, "test_x.py")
+
+    def walk(top, onerror=None, **kwargs):
+        if onerror:
+            onerror(PermissionError(13, "Access is denied", str(top)))
+        return iter(())
+
+    monkeypatch.setattr(runner_mod.os, "walk", walk)
+    with pytest.raises(StageError, match="cannot read"):
+        f.runner()._held_out_files()

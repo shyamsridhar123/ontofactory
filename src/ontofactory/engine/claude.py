@@ -363,7 +363,7 @@ class ClaudeEngine:
             unlisted = [] if left is not None else ["the cell's containers could not be listed after the call"]
             result.survivors = [f"container {leftover}" for leftover in left or ()] + unlisted
             try:
-                refused = (bring_back(work, cwd, before) if left is not None
+                refused = (bring_back(work, cwd, before, self.heldout_paths) if left is not None
                            else ["all of them: a container may still write the copy"])
             except OSError as exc:
                 refused = [f"all of them: {exc}"]
@@ -547,13 +547,15 @@ def copy_checkout(repo: str | Path, dest: Path, held_out: Sequence[str] = ()) ->
     return copied
 
 
-def bring_back(work: Path, repo: str | Path, before: Mapping[str, str]) -> list[str]:
+def bring_back(work: Path, repo: str | Path, before: Mapping[str, str], held_out: Sequence[str] = ()) -> list[str]:
     """Copy into repo what an agent call changed in its copy, work: new, changed and deleted files (before is what
     copy_checkout returned). Returns the paths it refused: a link, anything that is not a regular file, a .gitignore,
-    and a path that _kept_out names or that resolves into .git or factory-runs/ or out of the checkout. On Windows
-    .GIT and git's 8.3 name GIT~1 are .git too, so the resolved path decides. Ignore rules decide what the path guard
-    and the commits see, so a new, changed or deleted .gitignore at any depth is refused (2026-12-06 review). A new
-    file that the checkout's .gitignore covers, and bytecode, stay in the copy and are not listed."""
+    and a path that _kept_out names or that is or resolves into .git, factory-runs/, a path in held_out ([tests]
+    heldout_paths, which the copy left out, also where one holds a repository of its own) or out of the checkout. On
+    Windows .GIT and git's 8.3 name GIT~1 are .git too, so the resolved path decides. Ignore rules decide what the
+    path guard and the commits see, so a new, changed or deleted .gitignore at any depth is refused (2026-12-06
+    review). Other new files that the checkout's .gitignore covers, and bytecode, stay in the copy and are not
+    listed, except under a held-out path, where they are refused too."""
     repo, after, refused = Path(repo), {}, []
     for folder, dirs, files in os.walk(work):
         for name in [*dirs, *files]:
@@ -565,13 +567,13 @@ def bring_back(work: Path, repo: str | Path, before: Mapping[str, str]) -> list[
             elif name in files:
                 after[path.relative_to(work).as_posix()] = _sha256(path)
     root = os.path.realpath(repo)
-    outside = [os.path.realpath(repo / name) for name in KEPT_OUT]
+    outside = [f(repo / name) for name in (*KEPT_OUT, *held_out) for f in (os.path.realpath, os.path.abspath)]
     changed = [p for p in sorted(before.keys() | after.keys()) if before.get(p) != after.get(p)]
     ignored = _ignored(repo, [p for p in changed if p not in before])
     for rel in sorted(changed, key=lambda p: p in after):  # deletions first, so a file can take a folder's place
-        target = os.path.realpath(repo / rel)
-        if (_kept_out(rel) or rel.rsplit("/", 1)[-1].rstrip(" .").lower() == ".gitignore"
-                or not _inside(target, root) or any(_inside(target, o) or _same(target, o) for o in outside)):
+        target, spelled = os.path.realpath(repo / rel), os.path.abspath(repo / rel)
+        if (_kept_out(rel) or rel.rsplit("/", 1)[-1].rstrip(" .").lower() == ".gitignore" or not _inside(target, root)
+                or any(_inside(t, o) or _same(t, o) for o in outside for t in (target, spelled))):
             refused.append(rel)
         elif rel in ignored or "__pycache__/" in f"/{rel}" or rel.endswith(".pyc"):
             continue

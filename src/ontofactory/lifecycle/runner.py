@@ -120,7 +120,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from functools import cache
@@ -978,7 +978,7 @@ class Runner:
             self._log(item, "decision", **native_decision(receipt, commit))
             witness = profiled_witness(gate) or f"fails before this change: {gate['fail_to_pass']}"
             return "passed", f"Bend kernel and application gates passed; {gate['suite']}; {witness}"
-        held = self._held_out_files()  # before verify runs code that agents wrote (_held_out)
+        held = self._held_out_files()  # before verify runs code that agents wrote on the host
         try:
             result = (self._verify_tests if self._lane(item) != "proof" else self._verify_proof)(item, held)
         except Exception as exc:  # failed, paused or broke first: a retry must not start from changed files
@@ -986,7 +986,8 @@ class Runner:
                 said = exc if isinstance(exc, StageError) else f"{type(exc).__name__}: {exc}"
                 raise StageError(f"{note}. Verify had already failed: {said}") from exc
             raise
-        if note := self._put_back_held_out(held):  # _held_out's clean-up does not see into a nested repository
+        if note := self._put_back_held_out(held):  # a last check, after _held_out's own clean-up
+            item.metrics.pop("verified_sha", None)
             raise StageError(note)
         return result
 
@@ -1013,7 +1014,7 @@ class Runner:
             problems, findings = proof.problems() + ([] if suite_ok else [f"`{shown}` failed: {summary}"]), ""
             if suite_ok and proof.problems():  # a failed suite keeps its fingerprint, with its test and exception type
                 fingerprint = proof.fingerprint(self._spec_rel(item))
-            named, f2p = self._fail_to_pass(item) if not problems else (None, "")
+            named, f2p = self._fail_to_pass(item, held) if not problems else (None, "")
             if not problems and not named:
                 problems, fingerprint = [NO_FAIL_TO_PASS], FAIL_TO_PASS
             if not problems:
@@ -1100,21 +1101,23 @@ class Runner:
             self._settle(item, "check reviewer", before, upstream, cards, calls, allowed=[])
         return _result_line(_require_ok(calls[0][2]).text)
 
-    def _fail_to_pass(self, item: Item) -> tuple[str | None, str]:
+    def _fail_to_pass(self, item: Item, held: Mapping[str, bytes | None]) -> tuple[str | None, str]:
         """The test verify names: each test the branch adds or changes (integrity.changed_tests) runs alone at HEAD, and
         when it passes there, at the base with the branch's test files laid over it, until one fails at the base. One
         fail-to-pass decision line records every run; replay recomputes it from the tests base..HEAD adds or changes and
-        the outcomes it records. Returns (the test, the receipt's section about it), or (None, what the fix agent is
-        told)."""
+        the outcomes it records. Both runs see the committed files under [tests] heldout_paths (_held_out_edits_aside;
+        held: _held_out_files() when verify started). Returns (the test, the receipt's section about it), or (None,
+        what the fix agent is told)."""
         base, head = self._base(item), self._git("rev-parse", "HEAD")
         tried = []
-        for test in changed_tests(self.repo, base, head):
-            run = {"test": test, "head": self._one_test(test), "base": None}
-            if run["head"] == "passed":
-                run["base"] = self._at_base(item, base, head, test)
-            tried.append(run)
-            if run["base"] == "failed":
-                break
+        with self._held_out_edits_aside(held):
+            for test in changed_tests(self.repo, base, head):
+                run = {"test": test, "head": self._one_test(test), "base": None}
+                if run["head"] == "passed":
+                    run["base"] = self._at_base(item, base, head, test)
+                tried.append(run)
+                if run["base"] == "failed":
+                    break
         named = item.metrics["fail_to_pass"] = first_fail_to_pass(tried)
         self._log(item, "decision", rule=FAIL_TO_PASS, verdict="pass" if named else "fail", acted=True,
                   rule_version=FAIL_TO_PASS_VERSION, base=base, commit=head, tests=tried, named=named)
@@ -1170,6 +1173,47 @@ class Runner:
             if reset:
                 self._shell(reset, item, self.config.tests.pass_env)
 
+    @contextlib.contextmanager
+    def _held_out_edits_aside(self, held: Mapping[str, bytes | None]) -> Iterator[None]:
+        """Set each tracked file under [tests] heldout_paths that differs from HEAD, as it did when verify started
+        (held), back to HEAD, and put each one back after, also when another fails: a person's edit there, which no
+        factory commit takes (_commit), would make _at_base refuse the checkout, and its checkout -f would drop it.
+        git keeps a copy of each edit, which the error names if one cannot go back. A staged change there is refused
+        first; a link or other entry that is not a regular file and a change made during verify stay as they are,
+        and _at_base refuses them."""
+        paths = self.config.tests.heldout_paths
+
+        def listed(*args: str) -> list[str]:  # NUL-separated and unstripped: a path may start with a space
+            proc = self._git_proc(*args)
+            if proc.returncode != 0:
+                raise StageError(f"git {args[0]} failed: {(proc.stderr or proc.stdout).strip()}")
+            return [p for p in proc.stdout.split("\0") if p and _under(p, paths)]
+
+        if staged := (listed("diff", "--cached", "--name-only", "-z", "--no-renames") if paths else []):
+            raise StageError(f"verify cannot run a test at the base: changes under [tests] heldout_paths are staged "
+                             f"({_clip(', '.join(staged), 300)}); unstage them and keep them in the working tree")
+        start = {os.path.normcase(p): b for p, b in held.items()}  # git and the config may spell a folder apart
+        kept = {p: start.get(os.path.normcase(p))
+                for p in (listed("diff", "--name-only", "-z", "--no-renames", "--diff-filter=MD") if paths else [])
+                if _plain(self.repo / p) and _read_bytes(self.repo / p) == start.get(os.path.normcase(p))}
+        files = [p for p in kept if kept[p] is not None]
+        ids = self._git("hash-object", "-w", "--no-filters", "--", *files).split() if files else []
+        copies = dict(zip(files, ids, strict=True))
+        try:
+            if kept:
+                self._git("checkout", "-q", "--", *(f":(literal){p}" for p in kept))
+            yield
+        finally:
+            lost = []
+            for p in kept:  # one at a time, so that one which fails keeps no other from going back
+                try:
+                    self._restore(kept, [p])
+                except OSError as exc:
+                    lost.append(f"{p} ({exc}" + (f"; git cat-file -p {copies[p]} prints it)" if p in copies else ")"))
+            if lost:  # _verify tries once more from held
+                raise StageError(f"verify could not put back a local change under [tests] heldout_paths: "
+                                 f"{'; '.join(lost)}")
+
     def _verify_tests(self, item: Item, held: Mapping[str, bytes | None]) -> tuple[str, str]:
         """Test lane: the repository tests, with the fix loop; the receipt says no proof was attempted. R-MONEY or
         R-ACCESS acting here moves the item to the proof lane (_check_escalate) instead of calling the fix agent. held:
@@ -1183,7 +1227,7 @@ class Runner:
             if not attempts:  # reset with fix_attempts, so both counts describe this verify loop
                 item.metrics["fixed_then_failed"] = 0  # fix attempts that said FIXED and whose next verify run failed
             problems, findings = ([] if passed else [f"`{shown}` failed: {summary}"]), ""
-            named, f2p = self._fail_to_pass(item) if passed else (None, "")
+            named, f2p = self._fail_to_pass(item, held) if passed else (None, "")
             if passed and not named:
                 problems, fingerprint = [NO_FAIL_TO_PASS], FAIL_TO_PASS
             if not problems:
@@ -1469,15 +1513,16 @@ class Runner:
     def _held_out_files(self) -> dict[str, bytes | None]:
         """Content of each file under [tests] heldout_paths by its path, as the file system finds them: tracked,
         untracked, ignored or in a nested repository, in any case where the file system ignores case. .git and
-        __pycache__ folders and bytecode are left out. Empty without [tests] heldout_command, the run that _held_out
-        checks them for."""
-        if not self.config.tests.heldout_command:
-            return {}
+        __pycache__ folders and bytecode are left out. A folder there that cannot be read is an error."""
+        def unreadable(exc: OSError) -> None:  # a folder left out would look new later, and its files would go
+            if not isinstance(exc, (FileNotFoundError, NotADirectoryError)):  # a path that matches no folder
+                raise StageError(f"cannot read {exc.filename} under [tests] heldout_paths: {exc.strerror}")
+
         found: dict[str, bytes | None] = {}
         for held in self.config.tests.heldout_paths:
             top = self.repo / held
             files = [top] if top.is_file() else []
-            for root, dirs, names in os.walk(top):
+            for root, dirs, names in os.walk(top, onerror=unreadable):
                 dirs[:] = [d for d in dirs if d not in (".git", "__pycache__")]
                 files += [Path(root, name) for name in names]
             for path in files:
@@ -1535,22 +1580,31 @@ class Runner:
 
     def _put_back_held_out(self, before: Mapping[str, bytes | None]) -> str:
         """Put back each file under [tests] heldout_paths that changed since before (_held_out_files() when verify
-        started), and name them; empty when none changed. Code that verify runs on the host can change them."""
+        started), each one alone and as before has it, never from HEAD: a file that was not there goes. Names them,
+        and each one that could not go back; empty when none changed. Code that verify runs on the host can change
+        them."""
         now = self._held_out_files()
         changed = sorted(p for p in before.keys() | now.keys() if before.get(p, _CLEAN) != now.get(p, _CLEAN))
         if not changed:
             return ""
-        self._restore(dict(before), changed)
+        lost = []
+        for p in sorted(changed, key=lambda p: p in before):  # new spellings first, as _restore orders them
+            try:
+                self._restore({p: before.get(p)}, [p])
+            except OSError as exc:
+                lost.append(f"{p} ({exc})")
         shown = ", ".join(changed[:8]) + (f" and {len(changed) - 8} more" if len(changed) > 8 else "")
         return (f"files under [tests] heldout_paths changed during verify: {shown}. Code that verify ran on the host "
-                "can change them. The runner put them back, and a person decides")
+                "can change them. The runner put them back, and a person decides"
+                + (f". It could not put back {'; '.join(lost)}" if lost else ""))
 
     # ------------------------------------------------------------ guards around agent runs
     def _snapshot(self) -> dict[str, bytes | None]:
-        """Content of every path git reports as changed or untracked (ignored files and bytecode left out), and of every
+        """Content of every path git reports as changed or untracked (ignored files and bytecode left out), of every
         ignored file under [project] protected_paths and [tests] heldout_paths: a script there may read one, as a
         sandbox script reads an ignored .env file (2026-12-05 review), so a stage that plants or changes one fails like
-        any other."""
+        any other; and of every file under [tests] heldout_paths as the file system finds it (_held_out_files), since
+        git lists a repository of its own there as one folder (PR #112 review)."""
         proc = self._git_proc("status", "--porcelain=v1", "-z", "--untracked-files=all")
         if proc.returncode != 0:
             raise StageError(f"git status failed: {(proc.stderr or proc.stdout).strip()}")
@@ -1567,7 +1621,9 @@ class Runner:
             if proc.returncode != 0:
                 raise StageError(f"git ls-files failed: {(proc.stderr or proc.stdout).strip()}")
             paths.update(proc.stdout.split("\0"))
-        return {p: _read_bytes(self.repo / p) for p in paths if p and not _bytecode(p)}
+        # ponytail: holds the bytes of every held-out file; keep digests instead if held-out folders grow large
+        return {**{p: _read_bytes(self.repo / p) for p in paths if p and not _bytecode(p)},
+                **self._held_out_files()}
 
     def _guard_paths(self, who: str, before: dict, allowed: Sequence[str] | None = None,
                      forbidden: Sequence[str] = (), exempt: Iterable[str] = ()) -> None:
@@ -1641,7 +1697,7 @@ class Runner:
         blind: list[str] = []
         # ponytail: walks the whole checkout, ignored folders too, since git lists no file that a rule hides
         for root, dirs, names in os.walk(self.repo, onerror=lambda exc: blind.append(exc.filename)):
-            if Path(root) != self.repo and ".git" in (*dirs, *names):  # a nested repository, which _undo skips too
+            if Path(root) != self.repo and ".git" in (*dirs, *names):  # a nested repository
                 dirs[:] = []
                 continue
             dirs[:] = [d for d in dirs if d != ".git" and not (os.path.islink(p := Path(root, d)) or junction(p))]
@@ -2723,6 +2779,11 @@ def _links(root: Path) -> list[str]:
     junction = getattr(os.path, "isjunction", lambda _: False)  # Python 3.12 and later
     return sorted(Path(folder, name).relative_to(root).as_posix() for folder, dirs, files in os.walk(root)
                   for name in (*dirs, *files) if os.path.islink(Path(folder, name)) or junction(Path(folder, name)))
+
+
+def _plain(path: Path) -> bool:
+    """path is a regular file that is no link, or nothing."""
+    return not os.path.lexists(path) or (path.is_file() and not path.is_symlink())
 
 
 def _remove(path: Path) -> None:
