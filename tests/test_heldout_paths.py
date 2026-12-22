@@ -9,10 +9,16 @@ and a clean-up that fails keeps the held-out line; the held-out command writes n
 held-out path that git, the path guard and the cell copies could match differently; pytest's colour codes do not hide
 the counts; replay judges a held-out line from the exit code and counts it records; verify's runs at the base set
 aside only an unstaged edit that verify found when it started, and refuse a staged one; and verify puts back each
-held-out file alone, as it found it, and names one that cannot go back, with a copy in git."""
+held-out file alone, as it found it, and names one that cannot go back, with a copy in git. A link or a file in a
+held-out folder's place stays out of the commits. At verify's last check, a held-out path that cannot be read stays as
+it is and is named, and the others go back. There and in the clean-up after the held-out command, a new link or
+junction goes, and nothing is written or removed through one. A clean-up that stops names the paths that are not back,
+also when the held-out line cannot be posted, and Ctrl-C in the held-out command carries a note when the clean-up
+fails. The notes fit in the stage evidence."""
 
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -475,10 +481,25 @@ def test_verify_puts_back_a_tracked_held_out_file_that_code_it_ran_changed_witho
     assert "verified_sha" not in item.metrics
 
 
+WINDOWS = pytest.mark.skipif(os.name != "nt", reason="only Windows has junctions")
+KINDS = ["link", pytest.param("junction", marks=WINDOWS)]
+
+
+def lead(link, target, kind="link"):
+    """Make link lead to target, as a symbolic link or as a junction, which needs no special right on Windows."""
+    if kind == "junction":
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True)
+        return
+    try:
+        link.symlink_to(target, target_is_directory=target.is_dir())
+    except OSError:
+        pytest.skip("this machine cannot make links")
+
+
 def committed_held_out_files(f, *names):
-    (f.repo / "heldout").mkdir()
-    for name in names:
-        (f.repo / "heldout" / name).write_text("committed\n")
+    for file in (f.repo / "heldout" / name for name in names):
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text("committed\n")
     git(f.repo, "add", "-A")
     git(f.repo, "commit", "-q", "-m", "held-out tests")
     held_out(f)
@@ -570,3 +591,339 @@ def test_the_held_out_inventory_refuses_a_folder_it_cannot_read(f, monkeypatch):
     monkeypatch.setattr(runner_mod.os, "walk", walk)
     with pytest.raises(StageError, match="cannot read"):
         f.runner()._held_out_files()
+
+
+@pytest.mark.parametrize("kind", [*KINDS, "file"])
+def test_a_commit_leaves_out_a_link_or_a_file_in_a_held_out_folders_place(f, kind):
+    """A person may keep the held-out tests outside the checkout and link their folder in. git sees only the link,
+    whose target is a path on the person's machine, so it stays out of the factory's commits too, and so does a file
+    of that name (PR #112 review)."""
+    (outside := f.tmp / "outside").mkdir()
+    (outside / "test_hidden.py").write_text(HIDDEN)
+    if kind == "file":
+        (f.repo / "heldout").write_text(posix(outside))
+    else:
+        lead(f.repo / "heldout", outside, kind)
+    held_out(f)
+    (f.repo / "notes.md").write_text("a change")
+    assert f.runner()._commit("a commit")
+    assert git(f.repo, "show", "--name-only", "--format=", "HEAD").split() == ["notes.md"]
+    assert (f.repo / "heldout").is_file() if kind == "file" else (f.repo / "heldout" / "test_hidden.py").exists()
+
+
+@pytest.mark.parametrize("call, path", [("walk", "heldout/sub"), ("is_file", "heldout/sub/x.py"),
+                                        ("_read_bytes", "heldout/sub/x.py")], ids=["folder", "path", "file"])
+def test_a_held_out_path_that_cannot_be_read_at_the_last_check_stays_as_it_is(f, monkeypatch, call, path):
+    """When verify ends, a folder there that cannot be read hides which of its files changed, one that cannot be
+    entered hides what a held-out path below it is, and another process can lock a file. The put-back writes and
+    removes nothing there, since a write that stops halfway would leave an empty file. Another changed file goes back,
+    and the note names both (PR #112 review)."""
+    heldout = committed_held_out_files(f, "b.py")
+    (heldout / "sub").mkdir()
+    (heldout / "sub" / "x.py").write_text("a person's test\n")
+    if call == "is_file":
+        f.config.tests.heldout_paths = [path, "heldout/b.py"]
+    owner = {"walk": runner_mod.os, "is_file": Path, "_read_bytes": runner_mod}[call]
+    runner, real = f.runner(), getattr(owner, call)
+    held = runner._held_out_files()
+    for name in ("b.py", "sub/x.py"):
+        (heldout / name).write_text("changed by code verify ran\n")
+
+    def walk(top, onerror=None, **kwargs):
+        for root, dirs, names in real(top, onerror=onerror, **kwargs):
+            if Path(root).name == "sub":
+                onerror(PermissionError(13, "Access is denied", root))
+            else:
+                yield root, dirs, names
+
+    def denied(target, **kwargs):
+        if target.name == "x.py":
+            raise PermissionError(13, "Access is denied", str(target))
+        return real(target, **kwargs)
+
+    monkeypatch.setattr(owner, call, walk if call == "walk" else denied)
+    note = runner._put_back_held_out(held)
+    monkeypatch.undo()
+    assert "heldout/b.py" in note and f"could not put back {path} (" in note, note
+    assert (heldout / "b.py").read_text() == "committed\n"
+    assert (heldout / "sub" / "x.py").read_text() == "changed by code verify ran\n"
+
+
+@pytest.mark.parametrize("paths", [["heldout/"], ["heldout/b.py", "heldout/link.py"]], ids=["folder", "path"])
+def test_a_new_link_to_nothing_under_a_held_out_path_goes(f, paths):
+    """Code that verify runs can leave a link there whose target does not exist. It has no content to compare, but it
+    was not there when verify started, so it goes, and verify fails and names it, also in the place of a held-out path
+    that matched no file (PR #112 review)."""
+    heldout = committed_held_out_files(f, "b.py")
+    f.config.tests.heldout_paths = paths
+    runner = f.runner()
+    held = runner._held_out_files()
+    lead(heldout / "link.py", heldout / "absent.py")
+    assert "heldout/link.py" in runner._put_back_held_out(held)
+    assert not (heldout / "link.py").is_symlink()
+
+
+@pytest.mark.parametrize("kind, paths, place, stuck", [
+    ("link", ["heldout/"], "heldout", False), ("link", ["heldout/"], "heldout/sub.pyc", False),
+    ("link", ["heldout/sub.pyc/a.py", "heldout/sub.pyc/b.py"], "heldout", False),
+    ("link", ["heldout/"], "heldout", True),
+    pytest.param("junction", ["heldout/"], "heldout", False, marks=WINDOWS),
+    pytest.param("junction", ["heldout/"], "heldout/sub.pyc", False, marks=WINDOWS),
+    pytest.param("junction", ["heldout/sub.pyc/a.py", "heldout/sub.pyc/b.py"], "heldout", False, marks=WINDOWS),
+    pytest.param("junction", ["heldout/"], "heldout/sub.pyc", True, marks=WINDOWS)])
+def test_the_put_back_goes_through_no_new_link_in_a_folders_place(f, monkeypatch, kind, paths, place, stuck):
+    """During verify a folder can give way to a link to another one: the held-out folder, one in it or one above it. The
+    folder behind the link can hold a person's files. The link goes and the tests are back, also one with the same
+    content behind the link, and nothing there changes. When the link cannot go, the note names it, and what lies below
+    it stays as it is. A link is no bytecode, whatever the folder's name was (PR #112 review)."""
+    heldout, outside = committed_held_out_files(f, "sub.pyc/a.py", "sub.pyc/b.py"), f.tmp / "outside"
+    (behind := outside / "sub.pyc" if place == "heldout" else outside).mkdir(parents=True)
+    mine = {"a.py": "committed\n", "b.py": "a person's file\n", "other.txt": "a person's file\n"}
+    for name, content in mine.items():
+        (behind / name).write_text(content)
+    f.config.tests.heldout_paths = paths
+    runner, real, link = f.runner(), runner_mod._remove, f.repo / place
+    held = runner._held_out_files()
+    shutil.rmtree(link)
+    lead(link, outside, kind)
+
+    def remove(path):
+        if stuck and path == link:
+            raise PermissionError(13, "held open", str(path))
+        real(path)
+
+    monkeypatch.setattr(runner_mod, "_remove", remove)
+    note = runner._put_back_held_out(held)
+    assert {p.name: p.read_text() for p in behind.iterdir()} == mine, note
+    assert (link.resolve() == outside.resolve()) == stuck, note
+    assert (f"could not put back {place} (held open)" in note) == stuck, note
+    assert stuck or {p.name: p.read_text() for p in (heldout / "sub.pyc").iterdir()} == dict.fromkeys(
+        ["a.py", "b.py"], "committed\n"), note
+
+
+@pytest.mark.parametrize("kind", ["file", *KINDS])
+def test_the_put_back_goes_through_no_link_in_a_files_place(f, kind):
+    """A held-out file can give way to a link to a person's file or folder, and a person's own link there, to a file
+    that is not made yet, can get its file. Writing the first back would go through the link, and the runner keeps no
+    copy of the second. Both stay as they are, and the note names them. The clean-up after the held-out command knows
+    which links are new, so there the file comes back (PR #112 review)."""
+    heldout, mine = committed_held_out_files(f, "b.py"), f.tmp / "mine"
+    if kind != "file":
+        mine.mkdir()
+    (file := mine if kind == "file" else mine / "b.py").write_text("a person's file\n")
+    lead(heldout / "own.py", f.tmp / "later.py")
+    runner = f.runner()
+    held, state = runner._held_out_files(), runner._checkout_state()
+    (heldout / "b.py").unlink()
+    lead(heldout / "b.py", mine, kind)
+    (f.tmp / "later.py").write_text("made by code verify ran\n")
+    note = runner._put_back_held_out(held)
+    assert file.read_text() == "a person's file\n" and (heldout / "own.py").is_symlink(), note
+    assert "could not put back heldout/b.py (it is a link" in note and "heldout/own.py (it is a link" in note, note
+    (f.tmp / "later.py").unlink()
+    runner._clean_up(*state)
+    assert file.read_text() == "a person's file\n" and (heldout / "own.py").is_symlink()
+    assert (heldout / "b.py").read_text() == "committed\n"
+
+
+@pytest.mark.parametrize("folder", ["heldout/node_modules", "node_modules"])
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_link_that_a_command_makes_goes_and_the_files_behind_it_stay(f, kind, folder):
+    """npm links the packages of a workspace into node_modules, with junctions on Windows. git and os.walk go into a
+    junction, so the package's files look new there, and removing them would remove the package (PR #112 review)."""
+    committed_held_out_files(f, "a.py")
+    package, link = f.repo / "packages" / "shared", f.repo / folder / "shared"
+    for path in (package, link.parent):
+        path.mkdir(parents=True)
+    (package / "index.js").write_text("a person's file\n")
+    runner = f.runner()
+    held, state = runner._held_out_files(), runner._checkout_state()
+    lead(link, package, kind)
+    runner._clean_up(*state)
+    assert (package / "index.js").read_text() == "a person's file\n" and not os.path.lexists(link)
+    if folder != "node_modules":
+        lead(link, package, kind)
+        assert f"{folder}/shared. " in runner._put_back_held_out(held)
+        assert (package / "index.js").read_text() == "a person's file\n" and not os.path.lexists(link)
+
+
+@pytest.mark.parametrize("behind", ["a person's file\n", "a person's edit\n", "committed with the held-out file\n"])
+@pytest.mark.parametrize("kind", KINDS)
+def test_the_clean_up_goes_through_no_new_link_in_a_folders_place(f, kind, behind):
+    """The held-out command can put a link in the place of a folder. A folder that git sees comes back with a person's
+    edit in it, also when the file behind the link has the same content or the committed one, for which git reports no
+    change. For an ignored folder nothing tells what was in it, so the clean-up stops and names the link. Nothing behind
+    either link changes (PR #112 review)."""
+    (code := f.repo / "lib" / "code.py").parent.mkdir()
+    code.write_text("committed with the held-out file\n")
+    committed_held_out_files(f, "a.py")
+    code.write_text("a person's edit\n")
+    (cache := f.repo / "cache").mkdir()
+    (cache / ".gitignore").write_text("*\n")
+    (outside := f.tmp / "outside").mkdir()
+    (outside / "code.py").write_text(behind)
+    (rules := f.tmp / "rules").mkdir()
+    (rules / ".gitignore").write_text("a person's file\n")
+    runner = f.runner()
+    state = runner._checkout_state()
+    for folder, target in ((code.parent, outside), (cache, rules)):
+        shutil.rmtree(folder)
+        lead(folder, target, kind)
+    stopped = ""
+    try:
+        runner._clean_up(*state)
+    except StageError as exc:
+        stopped = str(exc)
+    assert (rules / ".gitignore").read_text() == "a person's file\n", stopped
+    assert "cannot put back cache/.gitignore, because cache is a link now" in stopped
+    cache.unlink()  # a person puts it right
+    runner._clean_up(*state)
+    assert [p.name for p in outside.iterdir()] == ["code.py"] and (outside / "code.py").read_text() == behind
+    assert code.read_text() == "a person's edit\n" and (cache / ".gitignore").read_text() == "*\n"
+
+
+@pytest.mark.parametrize("path", ["heldout/a.py", "lib/code.py"])
+def test_the_clean_up_goes_through_no_new_link_in_a_files_place(f, path):
+    """The held-out command can put a link in the place of a file with a person's edit. The link goes, the edit comes
+    back, and the file that the link leads to stays as it is (PR #112 review)."""
+    (f.repo / "lib").mkdir()
+    (f.repo / "lib" / "code.py").write_text("committed with the held-out file\n")
+    committed_held_out_files(f, "a.py")
+    (file := f.repo / path).write_text("a person's edit\n")
+    (outside := f.tmp / "outside.py").write_text("a person's file\n")
+    runner = f.runner()
+    state = runner._checkout_state()
+    file.unlink()
+    lead(file, outside)
+    runner._clean_up(*state)
+    assert outside.read_text() == "a person's file\n"
+    assert not file.is_symlink() and file.read_text() == "a person's edit\n"
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_the_clean_up_keeps_a_link_that_was_there_before(f, kind):
+    """A person's own links must not look new, although git shows some of them late: a junction to an empty folder, or
+    to one that is not there yet, once the held-out command writes a file behind it. A link behind another one, a link
+    in a folder with a repository of its own and an ignored link in the place of a tracked folder stay too (PR #112
+    review)."""
+    for folder in (f.repo / "vendor" / "dep", f.repo / "hidden"):
+        folder.mkdir(parents=True)
+        (folder / "code.py").write_text("committed with the held-out file\n")
+    committed_held_out_files(f, "a.py")
+    shutil.rmtree(f.repo / "vendor" / "dep")
+    shutil.rmtree(f.repo / "hidden")
+    git(f.repo / "vendor", "init", "-q")
+    (f.repo / ".git" / "info" / "exclude").write_text("/hidden\n")
+    for name in ("empty", "later", "consumer", "package"):
+        (f.tmp / name).mkdir()
+    (f.tmp / "package" / "code.py").write_text("a person's file\n")
+    own = {"own": "empty", "early": "later", "lib": "consumer", "lib/dep": "package", "vendor/dep": "package",
+           "vendor/own": "empty", "vendor/early": "later",
+           "hidden": "package/code.py" if kind == "link" else "package"}
+    for link, target in own.items():
+        lead(f.repo / link, f.tmp / target, kind)
+    (f.tmp / "later").rmdir()
+    runner = f.runner()
+    state = runner._checkout_state()
+    (f.tmp / "later").mkdir()
+    for name in ("empty", "later"):
+        (f.tmp / name / "report.xml").write_text("written by the held-out command\n")
+    runner._clean_up(*state)
+    assert {link: (f.repo / link).resolve() for link in own} == {link: (f.tmp / own[link]).resolve() for link in own}
+    assert (f.tmp / "package" / "code.py").read_text() == "a person's file\n"
+
+
+def test_a_note_names_what_is_not_back_first_and_fits_in_the_stage_evidence(f, monkeypatch):
+    """The stage evidence is cut at 2,000 characters. The note names each path that is not back before the others, and
+    it cuts a long list and says how many paths there are (PR #112 review)."""
+    names = [f"test_{i:02}_{'x' * 80}.py" for i in range(20)]
+    heldout = committed_held_out_files(f, *names, "z.py")
+    runner, real, locked = f.runner(), Path.write_bytes, ["z.py"]
+    held = runner._held_out_files()
+
+    def write(self, data):
+        if self.name in locked:
+            raise PermissionError(13, "The process cannot access the file because it is being used by another process",
+                                  str(self))
+        return real(self, data)
+
+    for test in heldout.iterdir():
+        test.write_text("changed by code verify ran\n")
+    monkeypatch.setattr(Path, "write_bytes", write)
+    note = runner._put_back_held_out(held)
+    assert note.index("heldout/z.py (The process") < note.index(names[0]) and "(20 in all)" in note, note
+    assert (heldout / names[-1]).read_text() == "committed\n" and len(note) < 1000
+    for test in heldout.iterdir():
+        test.write_text("changed by code verify ran\n")
+    locked += names
+    note = runner._put_back_held_out(held)
+    assert "(21 in all)" in note and len(note) < 1000, note
+
+
+@pytest.mark.parametrize("call, path", [("_read_bytes", "heldout/a.py"), ("_read_bytes", "report.xml"),
+                                        ("_git", "app/discount.py")])
+def test_a_clean_up_that_stops_names_every_path_that_is_not_back(f, monkeypatch, call, path):
+    """After the held-out command another process can still hold a file open, so that the runner cannot read it or git
+    cannot check it out. The clean-up stops there, and verify fails for a person. The evidence names the other paths
+    too, since a retry would commit them, and report.xml holds the held-out tests' output (PR #112 review)."""
+    committed_held_out_files(f, "a.py")
+    runs = held_out(f, "pass")
+    (reporter := f.tmp / "scripts" / "reporter.py").write_text(REPORTER)
+    argv = (sys.executable, reporter, f.tmp / "scripts" / "held_out.py", runs)
+    f.config.tests.heldout_command = " ".join(f'"{posix(p)}"' for p in argv) + " pass"
+    owner = runner_mod if call == "_read_bytes" else runner_mod.Runner
+    real, hits = getattr(owner, call), []
+
+    def locked(*args, **kwargs):
+        if runs.exists() and posix(args[-1]).endswith(path):  # from the end of the command on
+            hits.append(path)
+            raise PermissionError(13, "held open", path) if call == "_read_bytes" else StageError("cannot unlink it")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(owner, call, locked)
+    item = f.through_decide()
+    evidence = item.stage("verify").evidence
+    assert hits and statuses(item)[-1] == ("verify", "failed"), evidence
+    left = evidence.split("Still changed, or not readable: ")[-1].split(". ")[0].split(", ")
+    assert left == sorted({path, "app/discount.py", "report.xml"}), evidence
+
+
+def test_a_held_out_line_that_cannot_be_posted_hides_no_path_that_is_not_back(f, monkeypatch):
+    """When GitHub refuses the status of the held-out line and a path cannot go back either, the error names the path
+    first, since a retry can commit it, and then the refusal (PR #112 review)."""
+    held_out(f, "pass")
+
+    def refused(self, *args, **fields):
+        raise RuntimeError("GitHub refused the status")
+
+    def stuck(self, *args):
+        raise PermissionError(13, "Access is denied", "cache/.gitignore")
+
+    monkeypatch.setattr(runner_mod.Runner, "_log", refused)
+    monkeypatch.setattr(runner_mod.Runner, "_put_back_rules", stuck)
+    runner = f.runner()
+    with pytest.raises(StageError, match="cache/.gitignore.*GitHub refused the status"):
+        runner._held_out(None, runner._held_out_files())  # the item is only for the decision line
+
+
+@pytest.mark.parametrize("error", [StageError, ValueError])
+def test_ctrl_c_in_the_held_out_command_carries_a_note_when_its_clean_up_fails(f, monkeypatch, error):
+    """The interrupt goes on up as it came, with a note that says why the clean-up failed, so the person knows to
+    check the checkout (PR #112 review)."""
+    held_out(f, "pass")
+    runner, real = f.runner(), subprocess.run
+    held = runner._held_out_files()
+
+    def stopped(args, *rest, **kwargs):
+        if not isinstance(args, str) and any(str(a).endswith("held_out.py") for a in args):
+            raise KeyboardInterrupt
+        return real(args, *rest, **kwargs)
+
+    def stuck(self, before):
+        raise error("git status failed: index.lock exists")
+
+    monkeypatch.setattr(runner_mod.subprocess, "run", stopped)
+    monkeypatch.setattr(runner_mod.Runner, "_undo", stuck)
+    with pytest.raises(KeyboardInterrupt) as caught:
+        runner._held_out(None, held)  # the item is only for the decision line, which an interrupt never reaches
+    assert "index.lock exists" in " ".join(getattr(caught.value, "__notes__", []))
