@@ -26,7 +26,7 @@ def runner(tmp_path):
     git(repo, "commit", "-q", "-m", "init")
     run = object.__new__(Runner)
     run.repo, run.record_path = repo, repo / "factory-runs" / "lifecycle.json"
-    run.config = Config()
+    run.config, run._bend_lease = Config(), None
     return run
 
 
@@ -46,3 +46,12 @@ def test_putting_back_a_bracketed_path_leaves_the_files_it_also_matches(runner, 
             runner._guard_paths("agent", before, allowed=["specs/"])
     assert {path: (repo / path).read_text() for path in PERSONS} == dict.fromkeys(PERSONS, "a person's edit\n")
     assert {path: (repo / path).read_text() for path in AGENTS} == dict.fromkeys(AGENTS, "committed\n")
+
+
+def test_the_operators_pathspec_variables_do_not_reach_the_runners_git(runner, monkeypatch):
+    for name in ("GIT_GLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"):  # with either set, git refuses --literal-pathspecs
+        monkeypatch.setenv(name, "1")
+    before = runner._snapshot()
+    (runner.repo / "z1.txt").write_text("an agent's change\n")
+    runner._undo(before)
+    assert (runner.repo / "z1.txt").read_text() == "committed\n"

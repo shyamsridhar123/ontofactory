@@ -2192,9 +2192,11 @@ class Runner:
                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         # an agent can write .git/hooks; the runner's own git never runs them or an fsmonitor, and is git from PATH,
         # never a git.exe in the folder the factory runs from (resolve_program). It starts no automatic maintenance
-        # either, since a worktree prune there changes files the git guard watches.
+        # either, since a worktree prune there changes files the git guard watches. Nor does it read the operator's
+        # GIT_*_PATHSPECS: with the glob or icase one set, git refuses the --literal-pathspecs of _restore.
         hardened = ["-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false",
                     "-c", "maintenance.auto=false", "-c", "gc.auto=0"]
+        env = {k: v for k, v in (os.environ if env is None else env).items() if not k.endswith("_PATHSPECS")}
         return subprocess.run([*resolve_program(["git"]), *hardened, *args], cwd=self.repo, capture_output=True,
                               encoding="utf-8", errors="replace", env=env, stdin=subprocess.DEVNULL,
                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
