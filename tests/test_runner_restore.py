@@ -48,10 +48,15 @@ def test_putting_back_a_bracketed_path_leaves_the_files_it_also_matches(runner, 
     assert {path: (repo / path).read_text() for path in AGENTS} == dict.fromkeys(AGENTS, "committed\n")
 
 
-def test_the_operators_pathspec_variables_do_not_reach_the_runners_git(runner, monkeypatch):
+def test_the_put_back_works_with_the_operators_pathspec_variables_set(runner, monkeypatch):
     for name in ("GIT_GLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"):  # with either set, git refuses --literal-pathspecs
         monkeypatch.setenv(name, "1")
     before = runner._snapshot()
     (runner.repo / "z1.txt").write_text("an agent's change\n")
     runner._undo(before)
     assert (runner.repo / "z1.txt").read_text() == "committed\n"
+
+
+def test_the_runners_other_git_calls_keep_the_operators_pathspec_variables(runner, monkeypatch):
+    monkeypatch.setenv("GIT_NOGLOB_PATHSPECS", "1")  # an operator's choice, which keeps names like test_*.py literal
+    assert runner._git("ls-files", "--", "z?.txt") == ""
