@@ -1535,7 +1535,9 @@ class Runner:
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_bytes(before[p])
             elif self._git_proc("cat-file", "-e", f"HEAD:{p}").returncode == 0:
-                self._git("checkout", "HEAD", "--", p)
+                # p as written, never a pattern (z[1].txt also matches z1.txt). The flag, not :(literal): with a Bend
+                # lease _git_proc already passes it, and git then takes :(literal) as part of the name.
+                self._git("--literal-pathspecs", "checkout", "HEAD", "--", p)
             else:
                 _remove(target)
 

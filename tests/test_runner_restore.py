@@ -1,0 +1,48 @@
+"""The runner puts a file back after an agent stage (Runner._restore, through _undo and _guard_paths) by its name as
+written. Until 2026-12-22 git read the name as a pattern, so putting back z[1].txt also reset z1.txt, over a person's
+uncommitted edit there."""
+
+import pytest
+
+from ontofactory.config import Config
+from ontofactory.lifecycle.runner import Runner, StageError
+from test_lifecycle_runner import git
+
+AGENTS = ("z[1].txt", "app/[id]/page.tsx")  # the agent changes these
+PERSONS = ("z1.txt", "app/i/page.tsx")  # which the names above also match as patterns
+
+
+@pytest.fixture
+def runner(tmp_path):
+    repo = tmp_path / "repo"
+    git(tmp_path, "init", "-q", "-b", "main", str(repo))
+    for key, value in (("user.name", "Factory Test"), ("user.email", "factory@example.test"),
+                       ("commit.gpgsign", "false"), ("core.autocrlf", "false"), ("core.hooksPath", "no-hooks")):
+        git(repo, "config", key, value)
+    for path in AGENTS + PERSONS:
+        (repo / path).parent.mkdir(parents=True, exist_ok=True)
+        (repo / path).write_text("committed\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "init")
+    run = object.__new__(Runner)
+    run.repo, run.record_path = repo, repo / "factory-runs" / "lifecycle.json"
+    run.config = Config()
+    return run
+
+
+@pytest.mark.parametrize("lease", [None, object()], ids=["git", "bend"])
+@pytest.mark.parametrize("put_back", ["_undo", "_guard_paths"])
+def test_putting_back_a_bracketed_path_leaves_the_files_it_also_matches(runner, put_back, lease):
+    repo, runner._bend_lease = runner.repo, lease  # with a Bend lease the runner passes git other arguments
+    for path in PERSONS:
+        (repo / path).write_text("a person's edit\n")
+    before = runner._snapshot()
+    for path in AGENTS:
+        (repo / path).write_text("an agent's change\n")
+    if put_back == "_undo":
+        runner._undo(before)
+    else:
+        with pytest.raises(StageError, match="restored"):
+            runner._guard_paths("agent", before, allowed=["specs/"])
+    assert {path: (repo / path).read_text() for path in PERSONS} == dict.fromkeys(PERSONS, "a person's edit\n")
+    assert {path: (repo / path).read_text() for path in AGENTS} == dict.fromkeys(AGENTS, "committed\n")
