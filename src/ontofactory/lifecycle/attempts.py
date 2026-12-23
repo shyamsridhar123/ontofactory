@@ -209,7 +209,7 @@ def read(path: str | Path) -> list[tuple[dict, str]]:
     for n, data in enumerate(raw.split(b"\n")[:-1], 1):
         try:
             rec = json.loads(data)
-        except ValueError:
+        except (ValueError, RecursionError):
             rec = None
         if not isinstance(rec, dict) or rec.get("seq") != n or rec.get("prev") != prev:
             raise ValueError(f"{path} line {n}: the hash chain is broken, so the log changed outside the runner")
