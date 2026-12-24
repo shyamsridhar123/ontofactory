@@ -61,6 +61,30 @@ def test_putting_back_a_bracketed_path_leaves_the_files_it_also_matches(runner, 
     assert {path: (repo / path).read_text() for path in AGENTS} == dict.fromkeys(AGENTS, "committed\n")
 
 
+@pytest.mark.parametrize("stage", [("add", "-A"), ("add", "-N", "docs/README.md")], ids=["staged", "intent-to-add"])
+def test_a_moved_file_does_not_hide_the_files_git_lists_after_it(runner, stage):
+    """git marks a staged rename in the first status column, and one after `git add -N` in the second. Until 2026-12-23
+    the runner read only the first, so it misread the entries after such a move: a person's edit was reset to HEAD, and
+    an agent's change to another file stayed."""
+    repo = runner.repo
+    for path in ("README.md", "lib/x.py", "src/app.py"):
+        (repo / path).parent.mkdir(parents=True, exist_ok=True)
+        (repo / path).write_text("committed\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "more")
+    (repo / "docs").mkdir()
+    (repo / "README.md").rename(repo / "docs" / "README.md")
+    git(repo, *stage)
+    (repo / "src/app.py").write_text("a person's edit\n")
+    before = runner._snapshot()
+    (repo / "lib/x.py").write_text("an agent's change\n")
+    with pytest.raises(StageError) as refused:
+        runner._guard_paths("agent", before, allowed=["specs/"])
+    assert {path: (repo / path).read_text() for path in ("src/app.py", "lib/x.py")} == {
+        "src/app.py": "a person's edit\n", "lib/x.py": "committed\n"}
+    assert str(refused.value) == "the agent changed paths this stage may not change: lib/x.py; they were restored"
+
+
 def test_the_put_back_works_with_the_operators_pathspec_variables_set(runner, monkeypatch):
     for name in ("GIT_GLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"):  # with either set, git refuses --literal-pathspecs
         monkeypatch.setenv(name, "1")
