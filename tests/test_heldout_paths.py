@@ -14,8 +14,11 @@ held-out folder's place stays out of the commits. At verify's last check, a held
 it is and is named, and the others go back. There and in the clean-up after the held-out command, a new link or
 junction goes, and nothing is written or removed through one. A clean-up that stops names the paths that are not back,
 also when the held-out line cannot be posted, and Ctrl-C in the held-out command carries a note when the clean-up
-fails. The notes fit in the stage evidence."""
+fails. The notes fit in the stage evidence. A candidate test that changes a held-out file fails verify, and a person's
+edit goes back through no new link and never hides Ctrl-C or why verify failed. .GITIGNORE counts as .gitignore only
+where git reads it."""
 
+import contextlib
 import os
 import re
 import shutil
@@ -27,7 +30,9 @@ import pytest
 from test_engine_cell import checkout
 from test_heldout_tests import HIDDEN, MARKER, PRIVATE, held_out, held_out_lines, run_in
 from test_lifecycle_prover import toy_repo
-from test_lifecycle_runner import f, factory_checkout, git, posix, sandbox, statuses  # noqa: F401  (fixtures)
+from test_lifecycle_runner import (  # noqa: F401  (fixtures)
+    f, factory_checkout, git, posix, prompts, sandbox, statuses,
+)
 from test_replay import BASE, replay, write
 
 from ontofactory.config import ConfigError, from_dict
@@ -885,7 +890,8 @@ def test_a_clean_up_that_stops_names_every_path_that_is_not_back(f, monkeypatch,
     evidence = item.stage("verify").evidence
     assert hits and statuses(item)[-1] == ("verify", "failed"), evidence
     left = evidence.split("Still changed, or not readable: ")[-1].split(". ")[0].split(", ")
-    assert left == sorted({path, "app/discount.py", "report.xml"}), evidence
+    report = set() if call == "_git" else {"report.xml"}  # new files go before git puts a tracked one back
+    assert left == sorted({path, "app/discount.py"} | report), evidence
 
 
 def test_a_held_out_line_that_cannot_be_posted_hides_no_path_that_is_not_back(f, monkeypatch):
@@ -927,3 +933,165 @@ def test_ctrl_c_in_the_held_out_command_carries_a_note_when_its_clean_up_fails(f
     with pytest.raises(KeyboardInterrupt) as caught:
         runner._held_out(None, held)  # the item is only for the decision line, which an interrupt never reaches
     assert "index.lock exists" in " ".join(getattr(caught.value, "__notes__", []))
+
+
+@pytest.mark.parametrize("edited, place", [(True, "head"), (True, "base"), (False, "base")])
+def test_verify_fails_when_a_candidate_test_changes_a_held_out_file(f, edited, place):
+    """A test that the branch adds runs alone at the head and at the base. Then verify checks the branch out and puts a
+    person's edit back, over what the test wrote there, so the last check cannot see it. So verify also checks after
+    each run: it fails for a person, names the test and the file, and calls no fix agent for it (PR #112 review)."""
+    file = committed_held_out_files(f, "cases.json") / "cases.json"
+    git(f.repo, "push", "-q", "origin", "main")
+    if edited:
+        file.write_text("a person's edit\n")
+    rewrites = ("import pathlib\n\n\n"  # writes and fails at the head, or at the base, which has no app/discount.py
+                "def test_needs_approval_above_10_percent():\n"
+                f"    if pathlib.Path('app/discount.py').exists() == {place == 'head'}:\n"
+                "        pathlib.Path('heldout/cases.json').write_text('changed by a candidate test\\n')\n"
+                "        raise AssertionError\n")
+    f.engine.actions["implement"] = lambda root, spec: (root / "tests" / "test_discount.py").write_text(rewrites)
+    item = f.through_decide()
+    evidence = item.stage("verify").evidence
+    assert statuses(item)[-1] == ("verify", "failed"), evidence
+    said = r"test_needs_approval_above_10_percent changed files under .*: heldout/cases\.json\."
+    assert re.search(said, evidence), evidence
+    assert file.read_text() == ("a person's edit\n" if edited else "committed\n")
+    assert len(prompts(f, "fix")) == 1  # for the suite that implement leaves red
+    assert git(f.repo, "rev-parse", "--abbrev-ref", "HEAD") == "factory/LFS-1"
+
+
+@pytest.mark.parametrize("place, kind, moved", [
+    ("heldout/a.py", "link", False), ("heldout", "link", False),
+    pytest.param("heldout", "junction", False, marks=WINDOWS),
+    pytest.param("heldout", "junction", True, marks=WINDOWS)])
+def test_a_held_out_edit_goes_back_through_no_new_link(f, place, kind, moved):
+    """A candidate test can swap the file that a person edited, or its folder, for a link to another one. The folder can
+    also be a junction to where the person moved it. The link goes, the edit comes back, and the other file stays as it
+    is (PR #112 review)."""
+    file, link = committed_held_out_files(f, "a.py") / "a.py", f.repo / place
+    if moved:
+        lead(link, link.rename(f.tmp / "moved"), kind)
+    file.write_text("edited\n")
+    (f.tmp / "outside").mkdir()
+    (other := f.tmp / "outside" / "a.py").write_text("a person's other file\n")
+    runner = f.runner()
+    with runner._held_out_edits_aside(runner._held_out_files()):
+        if link == file or moved:
+            link.unlink()
+        else:
+            shutil.rmtree(link)
+        lead(link, other if link == file else other.parent, kind)
+    assert other.read_text() == "a person's other file\n"
+    assert not runner_mod._is_link(link) and file.read_text() == "edited\n"
+
+
+@WINDOWS
+def test_a_folders_link_that_leads_to_a_file_now_does_not_stop_the_last_check(f):
+    """Windows cannot say where a link that was made for a folder ends once a file is there (PR #112 review)."""
+    link, target = committed_held_out_files(f, "a.py") / "link", f.tmp / "target"
+    target.mkdir()
+    lead(link, target)
+    runner = f.runner()
+    held = runner._held_out_files()
+    target.rmdir()
+    target.write_text("made by a candidate test\n")
+    (link.parent / "a.py").write_text("changed by a candidate test\n")
+    assert "changed during verify: heldout/a.py. " in runner._put_back_held_out(held)
+    assert (link.parent / "a.py").read_text() == "committed\n" and link.is_symlink()
+
+
+@WINDOWS
+def test_a_held_out_edit_stays_out_of_the_folder_that_a_junction_on_the_way_leads_to_now(f):
+    """The junction to the held-out folder can lead to another one, which a candidate test leads to another folder. A
+    person's edit is not written there, and the error names it with its copy in git (PR #112 review)."""
+    file, link, via = committed_held_out_files(f, "a.py") / "a.py", f.repo / "heldout", f.tmp / "via"
+    lead(via, link.rename(f.tmp / "kept"), "junction")
+    lead(link, via, "junction")
+    file.write_text("edited\n")
+    (f.tmp / "outside").mkdir()
+    (other := f.tmp / "outside" / "a.py").write_text("a person's other file\n")
+    runner = f.runner()
+    with pytest.raises(StageError, match="heldout/a.py .*git cat-file -p"):
+        with runner._held_out_edits_aside(runner._held_out_files()):
+            via.unlink()
+            lead(via, other.parent, "junction")
+    assert other.read_text() == "a person's other file\n"
+
+
+@WINDOWS
+def test_setting_a_deletion_aside_leaves_a_persons_own_junctions_where_they_are(f):
+    """git goes into a junction below the held-out folder, and from there into the next one. Verify does not look behind
+    the first one, so it must not take the second for a new one (PR #112 review)."""
+    outer = committed_held_out_files(f, "own/inner/a.py") / "own"
+    kept = outer.rename(f.tmp / "kept")
+    other = (kept / "inner").rename(f.tmp / "other")
+    lead(kept / "inner", other, "junction")
+    lead(outer, kept, "junction")
+    (file := other / "a.py").unlink()
+    runner = f.runner()
+    with runner._held_out_edits_aside(runner._held_out_files()):
+        assert file.read_text() == "committed\n"
+    assert not file.exists() and runner_mod._is_link(outer) and runner_mod._is_link(kept / "inner")
+
+
+def test_a_held_out_file_that_no_one_can_read_after_a_candidate_test_fails_verify_by_the_tests_name(f, monkeypatch):
+    """A candidate test can leave a held-out file locked, so nothing tells whether it changed (PR #112 review)."""
+    committed_held_out_files(f, "locked.py")
+    runner, run, read, locked = f.runner(), subprocess.run, runner_mod._read_bytes, []
+
+    def test_alone(args, *rest, **kwargs):
+        locked.append("locked.py")
+        return run([sys.executable, "-c", ""], *rest, **kwargs)
+
+    def denied(path):
+        if path.name in locked:
+            raise PermissionError(13, "held open", str(path))
+        return read(path)
+
+    monkeypatch.setattr(runner_mod.subprocess, "run", test_alone)
+    monkeypatch.setattr(runner_mod, "_read_bytes", denied)
+    with pytest.raises(StageError, match="tests/test_x.py::test_y .*heldout/locked.py"):
+        runner._one_test("tests/test_x.py::test_y")
+
+
+@pytest.mark.parametrize("ignores_case", [None, True, False], ids=["this disk", "ignores case", "case counts"])
+@pytest.mark.parametrize("link", [False, True], ids=["file", "link to nothing"])
+def test_a_gitignore_in_another_case_counts_only_where_git_reads_it(f, monkeypatch, link, ignores_case):
+    """git opens .gitignore, so the disk decides whether .GITIGNORE is one: it is on Windows, and on any other disk that
+    ignores case. Where case counts it is a file like any other, also next to a folder of git's own spelling. No CI
+    machine has the other kind of disk, so the test also answers for it. A link that leads nowhere yet counts too, or
+    it would look new once a command makes its file (PR #112 review)."""
+    (f.repo / ".GITIGNORE").write_bytes(b"notes.txt\n")
+    if ignores_case is None:
+        with contextlib.suppress(FileExistsError):  # it is .GITIGNORE where the disk ignores case
+            (f.repo / ".gitignore").mkdir()
+        reads = subprocess.run(["git", "check-ignore", "-q", "notes.txt"], cwd=f.repo).returncode == 0
+    else:
+        reads, real = ignores_case, os.path.lexists
+        monkeypatch.setattr(os.path, "lexists", lambda p: reads if Path(p).name == ".gitignore" else real(p))
+    if link:
+        (f.repo / ".GITIGNORE").unlink()
+        lead(f.repo / ".GITIGNORE", f.tmp / "later")
+    assert f.runner()._rule_files()[0] == ({".GITIGNORE": None if link else b"notes.txt\n"} if reads else {})
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt, StageError])
+def test_ctrl_c_goes_on_up_when_a_held_out_edit_cannot_go_back(f, monkeypatch, error):
+    """A person presses Ctrl-C in a candidate test's run, and their own held-out edit cannot go back. The interrupt
+    goes on up with a note that names the file and its copy in git. After any other failure, which the stage evidence
+    records without notes, the error itself names them, and then says what failed first (PR #112 review)."""
+    file = committed_held_out_files(f, "locked.py") / "locked.py"
+    file.write_text("edited\n")
+    runner = f.runner()
+    held = runner._held_out_files()
+
+    def locked(self, before, paths):
+        raise PermissionError(13, "locked", paths[0])
+
+    monkeypatch.setattr(runner_mod.Runner, "_restore", locked)
+    with pytest.raises(error) as caught:
+        with runner._held_out_edits_aside(held):
+            raise error("a test changed heldout/other.py")
+    said = [str(caught.value), *getattr(caught.value, "__notes__", [])]
+    assert "changed heldout/other.py" in said[0] and len(said) == (2 if error is KeyboardInterrupt else 1), said
+    assert "heldout/locked.py" in said[-1] and "git cat-file -p" in said[-1], said
