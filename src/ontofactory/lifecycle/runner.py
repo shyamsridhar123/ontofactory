@@ -1445,17 +1445,11 @@ class Runner:
         """Content of every path git reports as changed or untracked (ignored files and bytecode left out), and of every
         ignored file under [project] protected_paths: a script there may read one, as a sandbox script reads an ignored
         .env file (2026-12-05 review), so a stage that plants or changes one fails like any other."""
-        proc = self._git_proc("status", "--porcelain=v1", "-z", "--untracked-files=all")
+        # --no-renames: a rename's old name is a second, bare field, and git marks the rename in either status column.
+        proc = self._git_proc("status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames")
         if proc.returncode != 0:
             raise StageError(f"git status failed: {(proc.stderr or proc.stdout).strip()}")
-        paths: set[str] = set()
-        rename_source = False
-        for entry in proc.stdout.split("\0"):
-            if rename_source:
-                paths.add(entry)
-            elif len(entry) > 3:
-                paths.add(entry[3:])
-            rename_source = not rename_source and len(entry) > 3 and entry[0] in "RC"
+        paths = {entry[3:] for entry in proc.stdout.split("\0") if len(entry) > 3}
         if protected := self.config.project.protected_paths:
             proc = self._git_proc("ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", *protected)
             if proc.returncode != 0:
