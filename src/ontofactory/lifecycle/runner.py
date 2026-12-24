@@ -1535,7 +1535,9 @@ class Runner:
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_bytes(before[p])
             elif self._git_proc("cat-file", "-e", f"HEAD:{p}").returncode == 0:
-                self._git("checkout", "HEAD", "--", p)
+                # p as written, never a pattern (z[1].txt also matches z1.txt). The flag, not :(literal): with a Bend
+                # lease _git_proc already passes it, and git then takes :(literal) as part of the name.
+                self._git("--literal-pathspecs", "checkout", "HEAD", "--", p)
             else:
                 _remove(target)
 
@@ -2193,6 +2195,9 @@ class Runner:
         # either, since a worktree prune there changes files the git guard watches.
         hardened = ["-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false",
                     "-c", "maintenance.auto=false", "-c", "gc.auto=0"]
+        # git refuses _restore's flag while GIT_GLOB_ or GIT_ICASE_PATHSPECS is set; other calls keep the operator's.
+        if args and args[0] == "--literal-pathspecs":
+            env = {k: v for k, v in (env or os.environ).items() if not k.endswith("_PATHSPECS")}
         return subprocess.run([*resolve_program(["git"]), *hardened, *args], cwd=self.repo, capture_output=True,
                               encoding="utf-8", errors="replace", env=env, stdin=subprocess.DEVNULL,
                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
