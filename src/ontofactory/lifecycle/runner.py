@@ -1059,9 +1059,11 @@ class Runner:
 
     def _check_test_integrity(self, item: Item) -> None:
         """Refuse a branch that deleted tests, removed test functions or assertions, added skip markers, or changed a
-        conftest.py or a pytest setting (integrity_problems). A person decides."""
+        conftest.py or a pytest setting (integrity_problems). A person decides. Under [tests] heldout_paths only commits
+        count, since _put_back_held_out finds what code that verify runs changes there."""
         try:
-            problems = integrity_problems(self.repo, self.config.project.default_branch)
+            problems = integrity_problems(self.repo, self.config.project.default_branch,
+                                          lambda path: _under(path, self.config.tests.heldout_paths))
         except RuntimeError as exc:
             raise StageError(f"test-integrity check could not run: {exc}") from exc
         item.metrics["test_integrity"] = "clean" if not problems else problems

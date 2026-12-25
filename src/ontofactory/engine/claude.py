@@ -525,8 +525,8 @@ def check_argv(work: str | Path, command: Sequence[str]) -> list[str]:
 
 def copy_checkout(repo: str | Path, dest: Path, held_out: Sequence[str] = ()) -> dict[str, str]:
     """Copy into dest the files git lists in repo: the tracked ones and the untracked ones that .gitignore does not
-    cover, but no link, nothing that _kept_out names and nothing under held_out ([tests] heldout_paths, matched by git
-    as literal paths, without case on Windows). Returns the sha256 of each copied file by its path. The agent
+    cover, but no link, nothing that _kept_out names and nothing under held_out ([tests] heldout_paths, by literal name
+    and by real path, without case on Windows). Returns the sha256 of each copied file by its path. The agent
     cell and the prove cell get this copy, never the checkout: Docker Desktop's share ignores case and resolves
     8.3 names, so /work/.GIT and /work/GIT~1 wrote the host's .git through a read-only .git mount (2026-12-05), and a
     hook or config there is code that a later git runs on the host. An ignored file may hold a secret."""
@@ -537,9 +537,12 @@ def copy_checkout(repo: str | Path, dest: Path, held_out: Sequence[str] = ()) ->
     if proc.returncode:
         raise OSError(f"git ls-files exited {proc.returncode}: {proc.stderr.strip()}")
     root, copied = os.path.realpath(repo), {}
+    # git left these out by name, but a link gives a file a second name, and heldout/ names no file called heldout
+    held = [os.path.realpath(repo / path) for path in held_out]
     for rel in filter(None, proc.stdout.split("\0")):
         src = repo / rel
-        if _kept_out(rel) or _link(src) or not src.is_file() or not _inside(os.path.realpath(src), root):
+        if (_kept_out(rel) or _link(src) or not src.is_file() or not _inside(real := os.path.realpath(src), root)
+                or any(_inside(real, h) or _same(real, h) for h in held)):
             continue
         (dest / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, dest / rel)

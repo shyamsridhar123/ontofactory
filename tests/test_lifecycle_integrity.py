@@ -79,6 +79,34 @@ def test_an_added_conftest_or_pytest_settings_file_is_reported_committed_or_not(
         ".pytest.toml: pytest configuration changed", "tests/sub/conftest.py: pytest configuration changed"]
 
 
+def test_under_a_held_out_path_only_a_commit_counts(repo):
+    """No agent may change a held-out file, so an edit, a deletion or a new conftest.py there that is not committed is
+    taken as a person's. The same changes in a commit of the branch are reported, and so is any change elsewhere, such
+    as a folder in a test file's place (PR #112 review)."""
+    def held(path):
+        return path.startswith("heldout/")
+
+    (repo / "heldout").mkdir()
+    for name in ("test_edited.py", "test_gone.py"):
+        (repo / "heldout" / name).write_text("def test_a():\n    assert 1\n    assert 2\n", encoding="utf-8")
+    commit(repo)
+    git(repo, "branch", "-f", "main")
+    (repo / "heldout" / "test_edited.py").write_text("def test_a():\n    assert 1\n", encoding="utf-8")
+    (repo / "heldout" / "test_gone.py").unlink()
+    (repo / "heldout" / "conftest.py").write_text("import os\n", encoding="utf-8")
+    weaker = ["heldout/test_edited.py: test_a has 1 assertion(s), 2 at the base",
+              "test file deleted or moved: heldout/test_gone.py", "heldout/conftest.py: pytest configuration changed"]
+    assert integrity_problems(repo, "main") == weaker
+    assert integrity_problems(repo, "main", held) == []
+    git(repo, "add", "-A")
+    assert integrity_problems(repo, "main", held) == []
+    commit(repo)
+    assert integrity_problems(repo, "main", held) == weaker
+    (repo / "pkg_test.py").unlink()
+    (repo / "pkg_test.py").mkdir()
+    assert integrity_problems(repo, "main", held) == [*weaker[:2], "test file deleted or moved: pkg_test.py", weaker[2]]
+
+
 def test_a_settings_file_name_in_another_letter_case_is_reported(repo):
     """#56: on a Windows host pytest reads a PyTest.ini as its pytest.ini, so the check folds the case of the name."""
     (repo / "PyTest.ini").write_text('[pytest]\naddopts = -k "not test_high"\n', encoding="utf-8")

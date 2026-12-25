@@ -29,6 +29,7 @@ import json
 import re
 import subprocess
 import tomllib
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
@@ -63,19 +64,26 @@ def _git(repo: Path, *args: str) -> str:
     return proc.stdout
 
 
-def integrity_problems(repo: str | Path, base_ref: str) -> list[str]:
-    """Problems that show the branch at HEAD (plus its working tree) weakened tests relative to base_ref."""
+def integrity_problems(repo: str | Path, base_ref: str,
+                       held_out: Callable[[str], bool] = lambda path: False) -> list[str]:
+    """Problems that show the branch at HEAD (plus its working tree) weakened tests relative to base_ref. A path for
+    which held_out is true counts as HEAD has it: no agent may change it, so a change on disk is taken as a person's."""
     repo = Path(repo)
     base = _git(repo, "merge-base", "HEAD", base_ref).strip()
     problems: list[str] = []
-    tracked = _git(repo, "ls-tree", "-r", "-z", "--name-only", base).split("\0")
+    tracked, head = (_git(repo, "ls-tree", "-r", "-z", "--name-only", tree).split("\0") for tree in (base, "HEAD"))
+
+    def now(path: str) -> str | None:
+        if held_out(path):
+            return _git(repo, "show", f"HEAD:{path}") if path in head else None
+        file = repo / path
+        return file.read_text(encoding="utf-8", errors="replace") if file.is_file() else None
+
     for path in [p for p in tracked if TEST_FILE.search(p)]:
-        now = repo / path
-        if not now.exists():
+        if (after := now(path)) is None:
             problems.append(f"test file deleted or moved: {path}")
             continue
         before = _git(repo, "show", f"{base}:{path}")
-        after = now.read_text(encoding="utf-8", errors="replace")
         gone = sorted(set(TEST_DEF.findall(before)) - set(TEST_DEF.findall(after)))
         if gone:
             problems.append(f"{path}: test functions removed: {', '.join(gone)}")
@@ -91,10 +99,8 @@ def integrity_problems(repo: str | Path, base_ref: str) -> list[str]:
     settings = {p for p in tracked if SETTINGS_FILE.search(p)}
     listed = _git(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard").split("\0")
     for path in sorted(settings | {p for p in listed if SETTINGS_FILE.search(p)}):
-        now = repo / path
         before = _git(repo, "show", f"{base}:{path}") if path in settings else None
-        after = now.read_text(encoding="utf-8", errors="replace") if now.is_file() else None
-        if _pytest_part(path, before) != _pytest_part(path, after):
+        if _pytest_part(path, before) != _pytest_part(path, now(path)):
             problems.append(f"{path}: pytest configuration changed")
     return problems
 

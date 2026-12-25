@@ -16,7 +16,8 @@ junction goes, and nothing is written or removed through one. A clean-up that st
 also when the held-out line cannot be posted, and Ctrl-C in the held-out command carries a note when the clean-up
 fails. The notes fit in the stage evidence. A candidate test that changes a held-out file fails verify, and a person's
 edit goes back through no new link and never hides Ctrl-C or why verify failed. .GITIGNORE counts as .gitignore only
-where git reads it."""
+where git reads it. The cells' copies take no held-out file through a link, and no file in a held-out folder's place.
+What a person changed under a held-out path, and did not commit, does not count as the branch weakening its tests."""
 
 import contextlib
 import os
@@ -1095,3 +1096,57 @@ def test_ctrl_c_goes_on_up_when_a_held_out_edit_cannot_go_back(f, monkeypatch, e
     said = [str(caught.value), *getattr(caught.value, "__notes__", [])]
     assert "changed heldout/other.py" in said[0] and len(said) == (2 if error is KeyboardInterrupt else 1), said
     assert "heldout/locked.py" in said[-1] and "git cat-file -p" in said[-1], said
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("held, link", [
+    ("heldout/deep/", "public"), ("heldout/deep/test_hidden.py", "public"), ("hidden/", "hidden")])
+def test_the_cells_copy_takes_no_held_out_file_by_another_name(tmp_path, held, link, kind):
+    """A link gives a held-out file a second path. git still lists the tracked public/deep/test_hidden.py when public is
+    a link to heldout now, and it lists the files in heldout by that name when the held-out path is the link (PR #112
+    review)."""
+    repo, work = checkout(tmp_path), tmp_path / "work"
+    for rel in ("heldout/deep/test_hidden.py", "heldout-notes/test_hidden.py", "public/deep/test_hidden.py"):
+        (repo / rel).parent.mkdir(parents=True)
+        (repo / rel).write_text(HIDDEN)
+    git(repo, "add", "-A")
+    shutil.rmtree(repo / "public")
+    lead(repo / link, repo / "heldout", kind)
+    work.mkdir()
+    assert sorted(claude.copy_checkout(repo, work, ["gone/", held])) == ["app.py", "heldout-notes/test_hidden.py"]
+
+
+@pytest.mark.parametrize("tracked", [True, False])
+def test_the_cells_copy_takes_no_file_in_a_held_out_folders_place(tmp_path, tracked):
+    """heldout/ names a folder. No commit takes a file named heldout and no agent may change it, so no agent gets it
+    either (PR #112 review)."""
+    repo, work = checkout(tmp_path), tmp_path / "work"
+    (repo / "heldout").write_text(PRIVATE)
+    (repo / "heldout.md").write_text("a neighbour\n")
+    if tracked:
+        git(repo, "add", "-A")
+    work.mkdir()
+    assert sorted(claude.copy_checkout(repo, work, ["heldout/"])) == ["app.py", "heldout.md"]
+
+
+@pytest.mark.parametrize("lane", ["proof", "test"])
+def test_verify_passes_with_a_persons_uncommitted_changes_to_the_held_out_tests(f, lane):
+    """A person drops an assertion and a test there and keeps a conftest.py out of git. No agent may change these files,
+    so the branch did not weaken them (PR #112 review)."""
+    (folder := f.repo / "heldout").mkdir()
+    for name in ("test_hidden.py", "test_old.py"):
+        (folder / name).write_text(HIDDEN)
+    git(f.repo, "add", "-A")
+    git(f.repo, "commit", "-q", "-m", "held-out tests")
+    git(f.repo, "push", "-q", "origin", "main")
+    mine = {"conftest.py": "import pytest\n", "test_hidden.py": "def test_rounding():\n    round(2.675, 2)\n"}
+    (folder / "test_old.py").unlink()
+    for name, text in mine.items():
+        (folder / name).write_text(text)
+    held_out(f, "pass")
+    item = run_in(f, lane)
+    assert ("verify", "passed") in statuses(item), item.stage("verify").evidence
+    assert {p.name: p.read_text() for p in folder.iterdir() if p.is_file()} == mine
+    (f.repo / "conftest.py").write_text("import pytest\n")  # elsewhere a file on disk counts
+    with pytest.raises(StageError, match="decide: conftest.py: pytest configuration changed$"):
+        f.runner()._check_test_integrity(item)
