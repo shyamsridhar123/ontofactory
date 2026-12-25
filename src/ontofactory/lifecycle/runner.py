@@ -1589,6 +1589,7 @@ class Runner:
     def _ready(self, item_id=None) -> None:
         """Before anything happens: refuse an ontofactory tree with uncommitted changes or a moved HEAD, and
         retry pending statuses. Qualification can continue locally while an object awaits operator publication."""
+        from ..engine.github import GhError
         from .bend_release import check_delivery_enrollment, profile_on_resume
         from .bend_state import status_only_log
 
@@ -1601,7 +1602,10 @@ class Runner:
                 check_delivery_enrollment(self, item_id, journal)
         if profile := profile_on_resume(self, journal):
             status_only_log(self.repo, profile.item, self._bend_lease, remember=True)
-        self._anchor()
+        try:
+            self._anchor()
+        except (StageError, GhError) as exc:  # a refusal like the others here, which cli.main reports
+            raise ValueError(f"the factory log's pending statuses could not be posted: {exc}") from exc
 
     def _factory_commit(self) -> str:
         """The commit this runner started from, after checking the checkout still has it, with nothing uncommitted."""

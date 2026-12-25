@@ -2769,6 +2769,53 @@ def test_a_status_that_fails_loses_no_agent_line_and_the_next_run_posts_it_first
     assert {d for _, d in lines} <= seen["posted"]
 
 
+def test_a_run_start_that_cannot_post_a_pending_status_is_refused_and_no_stage_starts(f):
+    """Regression: the retry of the pending statuses at run start raised GhError out of run(), so ontofactory run
+    ended with a traceback. It is a refusal like the others before a stage: ValueError, and the run writes nothing."""
+    def outage(root, spec):
+        f.github.failing_statuses = 2  # as in the test above: the last four lines stay without a status
+
+    f.engine.actions["review_overpromise"] = outage
+    with pytest.raises(GhError):
+        f.runner().run("LFS-1", issue=1)
+    files = [f.repo / "factory-runs" / name for name in ("lifecycle.json", "attempts.jsonl")]
+    written, calls = [path.read_bytes() for path in files], len(f.engine.calls)
+    f.github.failing_statuses = 1  # GitHub still refuses
+    with pytest.raises(ValueError, match="pending statuses could not be posted: .* HTTP 502"):
+        f.runner().run("LFS-1")
+    assert len(f.engine.calls) == calls and [path.read_bytes() for path in files] == written
+
+
+def pending_on_a_lost_commit(f):
+    """Give the log one line, with no status yet, on a commit the repository lacks. Returns that commit."""
+    from ontofactory.lifecycle.attempts import append
+
+    lost = "f" * 40
+    append(f.repo / "factory-runs" / "attempts.jsonl",
+           {"ts": f.clock.now().isoformat(), "item": "LFS-1", "sha": lost, "kind": "stage",
+            "ontofactory_commit": COMMIT, "stage": "plan", "status": "failed"})
+    return lost
+
+
+def test_a_pending_line_on_a_commit_the_repository_lacks_refuses_the_run_and_names_the_commit(f):
+    """git fails on a commit it does not have, before any status is posted. That StageError is a refusal too."""
+    lost = pending_on_a_lost_commit(f)
+    with pytest.raises(ValueError, match=f"pending statuses could not be posted: .*{lost}"):
+        f.runner().run("LFS-1", issue=1)
+    assert f.engine.calls == [] and f.github.calls == []
+
+
+@pytest.mark.parametrize("command", ["run", "plan"])
+def test_ontofactory_run_and_plan_exit_2_when_a_pending_status_cannot_be_posted(f, monkeypatch, capsys, command):
+    """Both commands print the refusal and exit 2, as for an item that is not in the record. No traceback."""
+    lost = pending_on_a_lost_commit(f)
+    monkeypatch.setattr("ontofactory.cli._runner", lambda repo, config: f.runner())
+    assert cli_main([command, "LFS-1", "--issue", "1", "--repo", str(f.repo)]) == 2
+    err = capsys.readouterr().err
+    assert f"ontofactory {command}: the factory log's pending statuses could not be posted: " in err and lost in err
+    assert "Traceback" not in err and f.engine.calls == []
+
+
 def test_the_ci_line_names_the_head_github_checked_not_a_local_commit(f):
     """Regression: the ci line named the local branch tip. After a failed CI round, a local commit nobody pushed and
     --restart-from ci logged a CI round on that commit. The wait now runs on the head of the item's last push line
