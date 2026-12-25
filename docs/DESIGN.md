@@ -376,9 +376,9 @@ Merge squash-merges at the verified head (`--match-head-commit`). Deploy checks 
 Issue text reaches a prompt only as quoted data. After each agent run, the runner restores changes to forbidden paths and fails the stage. [Bend authors](#bend-verification) have per-role file lists. On the Python path:
 
 - The planning agents may touch only `specs/<id>/`.
-- Implement and fix may touch nothing under `specs/`, `.ontofactory/`, `.claude/`, `.github/`, `.gitattributes`, `.gitmodules`, the run record or `[project] protected_paths`, except to append a card to the item's own `decision-cards.md`.
+- Implement and fix may touch nothing under `specs/`, `.ontofactory/`, `.claude/`, `.github/`, `.gitattributes`, `.gitmodules`, the run record, `[project] protected_paths` or `[tests] heldout_paths`, except to append a card to the item's own `decision-cards.md`.
 
-Ignored files under `[project] protected_paths` count too. A protected script can read one, as a sandbox script reads an ignored `.env` file, so a stage that plants or changes one fails.
+Ignored files under `[project] protected_paths` and `[tests] heldout_paths` count too. A protected script can read one, as a sandbox script reads an ignored `.env` file, so a stage that plants or changes one fails.
 
 Existing decision cards stay exactly as they were. Any answer or approver an agent writes on a new card is emptied before the commit, so only a person answers a card. The runner's own git calls never run repository hooks or fsmonitor.
 
