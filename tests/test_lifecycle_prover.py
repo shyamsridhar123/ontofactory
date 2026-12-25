@@ -139,7 +139,7 @@ def test_the_prove_cell_cannot_drop_a_trusted_test_or_report_it_passed(tmp_path,
     spec = toy_repo(tmp_path, ">")
     (spec / "contracts.py").write_text(CONTRACTS + f'\nspec.trusted("T1", guards="g", assumes="a", test={test!r})\n')
     monkeypatch.setattr(claude, "docker_cli", lambda: "docker")
-    monkeypatch.setattr(claude, "copy_checkout", lambda repo, dest: {})
+    monkeypatch.setattr(claude, "copy_checkout", lambda repo, dest, held_out=(): {})
     monkeypatch.setattr(runner, "_host_test", lambda argv, cwd, env: ["failed", "1 failed"])
     listed = []
 
@@ -170,7 +170,7 @@ def test_in_cell_mode_the_trusted_tests_see_a_factory_variable_only_when_tests_p
                    f"pathlib.Path(sys.argv[1]).write_text(os.environ.get({sentinel!r}, '-'))\n")
     monkeypatch.setenv(sentinel, "operator-only-value")
     monkeypatch.setattr(claude, "docker_cli", lambda: "docker")
-    monkeypatch.setattr(claude, "copy_checkout", lambda repo, dest: {})
+    monkeypatch.setattr(claude, "copy_checkout", lambda repo, dest, held_out=(): {})
     monkeypatch.setattr(PddProver, "_in_cell", lambda self, docker, work, spec_rel, options:
                         [test] if options.get("list_trusted") else {"receipt": {}, "receipt_md": ""})
     for pass_env, value in (([], "-"), ([sentinel], "operator-only-value")):

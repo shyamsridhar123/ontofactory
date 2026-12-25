@@ -231,7 +231,8 @@ def _error(last: dict | None, returncode: int, stderr: str) -> str:
 class ClaudeEngine:
     def __init__(self, command: str = "claude", model: str | None = None, max_turns: int = 60, timeout_s: float = 3600,
                  foundry_resource: str | None = None, azure_tenant: str | None = None, cell: bool = False,
-                 day_cap_usd: float = 0.0, usd_per_mtok: Sequence[float] = (), models: Sequence[str] = ()) -> None:
+                 day_cap_usd: float = 0.0, usd_per_mtok: Sequence[float] = (), models: Sequence[str] = (),
+                 heldout_paths: Sequence[str] = ()) -> None:
         self.command = command
         self.model = model  # a call's model when run gets none
         self.models = tuple(models)  # the other models a call may name: the cell's gateway passes these and model
@@ -243,6 +244,7 @@ class ClaudeEngine:
         # the cell's gateway meters each reply at these prices and refuses once the UTC day's metered cost reaches the
         # day cap plus one call's budget: a call that started under the cap may finish, and nothing more gets through
         self.day_cap_usd, self.usd_per_mtok = day_cap_usd, tuple(usd_per_mtok)
+        self.heldout_paths = tuple(heldout_paths)  # [tests] heldout_paths: the cell's copy leaves them out
         self.left: list[tuple[int, int, str]] = []  # (pid, creation time, command line) left running: calls wait
 
     def argv(self, allowed_tools: Sequence[str], max_turns: int | None = None, binary: str | None = None,
@@ -332,7 +334,7 @@ class ClaudeEngine:
                 if error := write_token(CELL_SECRET, host):
                     return _refused(start, f"refusing to start: no token for the gateway: {error}")
                 try:
-                    before = copy_checkout(cwd, work)
+                    before = copy_checkout(cwd, work, self.heldout_paths)
                 except OSError as exc:
                     return _refused(start, f"refusing to start: the checkout could not be copied for the cell: {exc}")
                 refresher = threading.Thread(target=_refresh, args=(stop, host), daemon=True)
@@ -361,7 +363,7 @@ class ClaudeEngine:
             unlisted = [] if left is not None else ["the cell's containers could not be listed after the call"]
             result.survivors = [f"container {leftover}" for leftover in left or ()] + unlisted
             try:
-                refused = (bring_back(work, cwd, before) if left is not None
+                refused = (bring_back(work, cwd, before, self.heldout_paths) if left is not None
                            else ["all of them: a container may still write the copy"])
             except OSError as exc:
                 refused = [f"all of them: {exc}"]
@@ -521,20 +523,26 @@ def check_argv(work: str | Path, command: Sequence[str]) -> list[str]:
             "--env", "HOME=/tmp", "--env", "PYTHONDONTWRITEBYTECODE=1", CHECK_IMAGE, *command]
 
 
-def copy_checkout(repo: str | Path, dest: Path) -> dict[str, str]:
+def copy_checkout(repo: str | Path, dest: Path, held_out: Sequence[str] = ()) -> dict[str, str]:
     """Copy into dest the files git lists in repo: the tracked ones and the untracked ones that .gitignore does not
-    cover, but no link and nothing that _kept_out names. Returns the sha256 of each copied file by its path. The agent
+    cover, but no link, nothing that _kept_out names and nothing under held_out ([tests] heldout_paths, by literal name
+    and by real path, without case on Windows). Returns the sha256 of each copied file by its path. The agent
     cell and the prove cell get this copy, never the checkout: Docker Desktop's share ignores case and resolves
     8.3 names, so /work/.GIT and /work/GIT~1 wrote the host's .git through a read-only .git mount (2026-12-05), and a
     hook or config there is code that a later git runs on the host. An ignored file may hold a secret."""
     repo = Path(repo)
-    proc = _git(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+    magic = "exclude,literal,icase" if os.name == "nt" else "exclude,literal"
+    proc = _git(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ".",
+                *(f":({magic}){path}" for path in held_out))
     if proc.returncode:
         raise OSError(f"git ls-files exited {proc.returncode}: {proc.stderr.strip()}")
     root, copied = os.path.realpath(repo), {}
+    # git left these out by name, but a link gives a file a second name, and heldout/ names no file called heldout
+    held = [os.path.realpath(repo / path) for path in held_out]
     for rel in filter(None, proc.stdout.split("\0")):
         src = repo / rel
-        if _kept_out(rel) or _link(src) or not src.is_file() or not _inside(os.path.realpath(src), root):
+        if (_kept_out(rel) or _link(src) or not src.is_file() or not _inside(real := os.path.realpath(src), root)
+                or any(_inside(real, h) or _same(real, h) for h in held)):
             continue
         (dest / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, dest / rel)
@@ -542,13 +550,15 @@ def copy_checkout(repo: str | Path, dest: Path) -> dict[str, str]:
     return copied
 
 
-def bring_back(work: Path, repo: str | Path, before: Mapping[str, str]) -> list[str]:
+def bring_back(work: Path, repo: str | Path, before: Mapping[str, str], held_out: Sequence[str] = ()) -> list[str]:
     """Copy into repo what an agent call changed in its copy, work: new, changed and deleted files (before is what
     copy_checkout returned). Returns the paths it refused: a link, anything that is not a regular file, a .gitignore,
-    and a path that _kept_out names or that resolves into .git or factory-runs/ or out of the checkout. On Windows
-    .GIT and git's 8.3 name GIT~1 are .git too, so the resolved path decides. Ignore rules decide what the path guard
-    and the commits see, so a new, changed or deleted .gitignore at any depth is refused (2026-12-06 review). A new
-    file that the checkout's .gitignore covers, and bytecode, stay in the copy and are not listed."""
+    and a path that _kept_out names or that is or resolves into .git, factory-runs/, a path in held_out ([tests]
+    heldout_paths, which the copy left out, also where one holds a repository of its own) or out of the checkout. On
+    Windows .GIT and git's 8.3 name GIT~1 are .git too, so the resolved path decides. Ignore rules decide what the
+    path guard and the commits see, so a new, changed or deleted .gitignore at any depth is refused (2026-12-06
+    review). Other new files that the checkout's .gitignore covers, and bytecode, stay in the copy and are not
+    listed, except under a held-out path, where they are refused too."""
     repo, after, refused = Path(repo), {}, []
     for folder, dirs, files in os.walk(work):
         for name in [*dirs, *files]:
@@ -560,13 +570,13 @@ def bring_back(work: Path, repo: str | Path, before: Mapping[str, str]) -> list[
             elif name in files:
                 after[path.relative_to(work).as_posix()] = _sha256(path)
     root = os.path.realpath(repo)
-    outside = [os.path.realpath(repo / name) for name in KEPT_OUT]
+    outside = [f(repo / name) for name in (*KEPT_OUT, *held_out) for f in (os.path.realpath, os.path.abspath)]
     changed = [p for p in sorted(before.keys() | after.keys()) if before.get(p) != after.get(p)]
     ignored = _ignored(repo, [p for p in changed if p not in before])
     for rel in sorted(changed, key=lambda p: p in after):  # deletions first, so a file can take a folder's place
-        target = os.path.realpath(repo / rel)
-        if (_kept_out(rel) or rel.rsplit("/", 1)[-1].rstrip(" .").lower() == ".gitignore"
-                or not _inside(target, root) or any(_inside(target, o) or _same(target, o) for o in outside)):
+        target, spelled = os.path.realpath(repo / rel), os.path.abspath(repo / rel)
+        if (_kept_out(rel) or rel.rsplit("/", 1)[-1].rstrip(" .").lower() == ".gitignore" or not _inside(target, root)
+                or any(_inside(t, o) or _same(t, o) for o in outside for t in (target, spelled))):
             refused.append(rel)
         elif rel in ignored or "__pycache__/" in f"/{rel}" or rel.endswith(".pyc"):
             continue

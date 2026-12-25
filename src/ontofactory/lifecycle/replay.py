@@ -27,6 +27,8 @@ changes (read from git objects), it stopped at the first that failed on the base
 them all, and its verdict and the test it names follow from the outcomes it records; replay runs no test. A
 frozen-check line matches when the manifest, the check and its frozen version at the commit, read from git objects,
 give its digests and assertion floor, and its verdict follows from the floor and the reviewer reply it records.
+A held-out line matches when its verdict follows from the exit code and counts it records, by the rule verify judges
+the repository tests with; replay runs no test.
 A bend-verification line checks the protected historical receipt, kernel diagnostics and exact Git anchors in
 every mode. It neither runs a checker nor consults live approval; graph, ontology and lean do not replace evidence.
 Every other line it cannot recompute is a MISMATCH, and under --graph or --ontology an ERROR.
@@ -113,7 +115,7 @@ def recompute(rec: dict, inputs: Inputs, before: list[dict] = ()) -> dict | str:
         return _agent(rec, inputs)
     if rec.get("rule") == attempts.BEND_VERIFICATION:
         return _historical_bend(rec, inputs)
-    from .runner import CHECK_ESCALATION, ESCALATION, FAIL_TO_PASS, FROZEN_CHECK
+    from .runner import CHECK_ESCALATION, ESCALATION, FAIL_TO_PASS, FROZEN_CHECK, HELD_OUT
 
     rule, lane = rec.get("rule"), lane_of(before)
     if rule == "route":
@@ -122,6 +124,8 @@ def recompute(rec: dict, inputs: Inputs, before: list[dict] = ()) -> dict | str:
         return _fail_to_pass(rec, inputs)
     if rule == FROZEN_CHECK:
         return _frozen_check(rec, inputs)
+    if rule == HELD_OUT:
+        return _held_out(rec)
     if rule == DOWNGRADE:
         return _downgrade(inputs, before)
     if rule == ESCALATION:
@@ -263,6 +267,19 @@ def _frozen_check(rec: dict, inputs: Inputs) -> dict | str:
     accepted = not edit["floor"] and rec.get("result") == SAME_STRENGTH
     return {"verdict": "pass" if accepted else "fail", "rule_version": FROZEN_CHECK_VERSION,
             **{key: edit[key] for key in ("frozen_sha256", "sha256", "floor")}}
+
+
+def _held_out(rec: dict) -> dict | str:
+    """A held-out line's verdict from the exit code and counts it records (runner.suite_passed)."""
+    from .runner import HELD_OUT, HELD_OUT_VERSION, suite_passed
+
+    code, counts = rec.get("exit_code"), rec.get("counts")
+    if not (code is None or type(code) is int):  # type, not isinstance: a bool is no exit code
+        return f"{HELD_OUT}: exit_code is not a whole number or null"
+    if not (counts is None or isinstance(counts, dict)
+            and all(isinstance(k, str) and type(v) is int for k, v in counts.items())):
+        return f"{HELD_OUT}: counts is not null or a map of outcome names to whole numbers"
+    return {"verdict": "pass" if suite_passed(code, counts) else "fail", "rule_version": HELD_OUT_VERSION}
 
 
 def lane_of(lines: list[dict]) -> str | None:
