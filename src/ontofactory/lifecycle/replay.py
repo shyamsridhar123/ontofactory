@@ -29,6 +29,10 @@ frozen-check line matches when the manifest, the check and its frozen version at
 give its digests and assertion floor, and its verdict follows from the floor and the reviewer reply it records.
 A held-out line matches when its verdict follows from the exit code and counts it records, by the rule verify judges
 the repository tests with; replay runs no test.
+A review-diff line matches when the diff from the base to the head it names, built from git objects without the files
+it lists as left out, has the sha256 it records, its verdict follows from the reviewer reply it records (the RESULT
+line and the findings), the head it names is the line's own commit (sha) and its rule_version is the runner's;
+replay calls no agent.
 A bend-verification line checks the protected historical receipt, kernel diagnostics and exact Git anchors in
 every mode. It neither runs a checker nor consults live approval; graph, ontology and lean do not replace evidence.
 Every other line it cannot recompute is a MISMATCH, and under --graph or --ontology an ERROR.
@@ -115,7 +119,7 @@ def recompute(rec: dict, inputs: Inputs, before: list[dict] = ()) -> dict | str:
         return _agent(rec, inputs)
     if rec.get("rule") == attempts.BEND_VERIFICATION:
         return _historical_bend(rec, inputs)
-    from .runner import CHECK_ESCALATION, ESCALATION, FAIL_TO_PASS, FROZEN_CHECK, HELD_OUT
+    from .runner import CHECK_ESCALATION, ESCALATION, FAIL_TO_PASS, FROZEN_CHECK, HELD_OUT, REVIEW_DIFF
 
     rule, lane = rec.get("rule"), lane_of(before)
     if rule == "route":
@@ -126,6 +130,8 @@ def recompute(rec: dict, inputs: Inputs, before: list[dict] = ()) -> dict | str:
         return _frozen_check(rec, inputs)
     if rule == HELD_OUT:
         return _held_out(rec)
+    if rule == REVIEW_DIFF:
+        return _review_diff(rec, inputs)
     if rule == DOWNGRADE:
         return _downgrade(inputs, before)
     if rule == ESCALATION:
@@ -280,6 +286,27 @@ def _held_out(rec: dict) -> dict | str:
             and all(isinstance(k, str) and type(v) is int for k, v in counts.items())):
         return f"{HELD_OUT}: counts is not null or a map of outcome names to whole numbers"
     return {"verdict": "pass" if suite_passed(code, counts) else "fail", "rule_version": HELD_OUT_VERSION}
+
+
+def _review_diff(rec: dict, inputs: Inputs) -> dict | str:
+    """A diff review's line: the sha256 of the diff the reviewer got, rebuilt from git objects for the base, the head
+    and the files left out that the line names (integrity.patch), and the verdict that follows from the reply the
+    line records, its RESULT line and its findings (runner.review_verdict). Replay calls no agent. The words of a
+    finding are taken from the line: the log holds them nowhere else, and replay reads no raw events. The head is the
+    line's own commit (sha), which the runner reviews, so a line that names another head is a mismatch."""
+    from .integrity import patch
+    from .runner import REVIEW_DIFF, REVIEW_DIFF_VERSION, review_verdict
+
+    _commits(rec)
+    skip, result, findings = rec.get("skip"), rec.get("result"), rec.get("findings")
+    if not (isinstance(skip, list) and all(isinstance(path, str) for path in skip)):
+        return f"{REVIEW_DIFF}: skip is not a list of paths"
+    if not (result is None or isinstance(result, str)):
+        return f"{REVIEW_DIFF}: result is not null or a line of text"
+    if not (isinstance(findings, list) and all(isinstance(finding, str) for finding in findings)):
+        return f"{REVIEW_DIFF}: findings is not a list of texts"
+    return {"verdict": review_verdict(result, findings), "rule_version": REVIEW_DIFF_VERSION, "head": rec.get("sha"),
+            "diff_sha256": attempts.sha256(patch(inputs.repo, rec["base"], rec["head"], skip))}
 
 
 def lane_of(lines: list[dict]) -> str | None:

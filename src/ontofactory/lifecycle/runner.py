@@ -17,13 +17,22 @@ says. With [router] backend md1 the router is Microsoft Decision-1.1, deciding f
 When the plan_test or the implement_test agent answers `RESULT: needs proof lane`, the item moves to the proof
 lane and plans there, and the log keeps the disagreement as an agent-escalation line.
 
-Verify ends with `ontofactory check` (lifecycle/check.py) on base..verified head, read from git
+The fix loop's last check is `ontofactory check` (lifecycle/check.py) on base..verified head, read from git
 objects the way replay reads them: a decision line per rule that [rules] does not turn off, then an
 ontofactory/check commit status on the head. A rule in shadow mode (the default) only logs what it
 found. A rule in block mode that fired acts: verify fails and the fix agent gets its findings, each time
 it fires, until it stops firing or max_fix_attempts run out, so no head whose status is a failure is ever
 pushed. R-MONEY or R-ACCESS acting in the test lane moves the item to the proof lane instead (a
 check-escalation line), and plan starts again there.
+
+When no check rule acted, a separate agent reviews the change (#59, _review_diff, [rules] review-diff). It
+gets the issue title and the diff from the base to that head, without the item's spec folder, and no brief:
+the item's diff alone. It reads and may change nothing. Its verdict is a review-diff decision line on that
+head, which replay recomputes, so the last one of a verify that passes names the verified head. In shadow
+mode (the default) the line changes nothing. In block mode its findings go to the fix agent as a check
+rule's do and count against max_fix_attempts, and a review with no verdict fails verify for a person.
+Verify fails when HEAD is another commit at its end than the one the checks and the reviewer read
+(_verified_head), since merge trusts the verified head.
 
 Verification fixes both pilot arms share (gates/MISSION.md, phase 2). Once the tests pass, verify needs
 a test that fails on the base and passes on the branch: it runs the tests the branch adds or changes
@@ -65,8 +74,9 @@ When git cannot remove that folder, the ci evidence names the check cell's workt
 a checkout that shares the common folder, adds and removes such a folder too, so it can stop this run.
 Once the item's calls cost spend_ceiling_usd by Claude Code's estimates, the next call is refused, starting nothing.
 While STOP is set, or once the UTC day's agent calls cost [engine] day_cap_usd, the next call is refused too, and its
-stage waits for a later run instead of failing. In cell mode the day's cost is the model gateway's meter when that is
-more than Claude Code's estimates, since a script an agent wrote can call the gateway too (engine/cell/gateway.py).
+stage waits for a later run instead of failing (a diff review in shadow mode is the exception: verify goes on without
+it). In cell mode the day's cost is the model gateway's meter when that is more than Claude Code's estimates, since a
+script an agent wrote can call the gateway too (engine/cell/gateway.py).
 
 The factory log. lifecycle.json keeps one record per stage and a restart drops records, so every
 stage attempt, route decision, agent call, human action, push, CI round and end of an item is also
@@ -128,14 +138,14 @@ from functools import cache, partial
 from pathlib import Path, PurePosixPath
 
 from ..adapters import words as adapter_words
-from ..config import Config, load_config
+from ..config import REVIEW_DIFF, Config, load_config
 from ..pdd.verify import PYTEST_FLAGS
 from ..router.policy import DOWNGRADE
 
 from . import attempts, intake
 from .integrity import (
     FROZEN_FILE, changed_tests, check_digest, diff, first_fail_to_pass, frozen_check_edits, frozen_manifest,
-    integrity_problems, run_outcome, test_side,
+    integrity_problems, patch, run_outcome, test_side,
 )
 from .metrics import add_engine_result, counted, item_metrics
 from .model import DONE, OBSERVE, STAGES, Item, Stage, WorkItem, load, route_record, save_items
@@ -185,7 +195,7 @@ CODE_TOOLS = ["Read", "Grep", "Glob", "Edit", "Write", "Bash(python -m pytest:*)
 AGENT_FORMS = tuple(t[len("Bash("):-len(":*)")] for t in CODE_TOOLS if t.startswith("Bash("))  # commands they allow
 PROMPT_TOOLS = {"plan": PLAN_TOOLS, "plan_test": PLAN_TOOLS, "plan_checks": PLAN_TOOLS,
                 "review_intent": REVIEW_TOOLS, "review_overpromise": REVIEW_TOOLS}
-CHECK_REVIEW_TOOLS = ["Read", "Grep", "Glob"]  # the check reviewer reads both versions and changes nothing
+CHECK_REVIEW_TOOLS = ["Read", "Grep", "Glob"]  # the check reviewer and the diff reviewer read and change nothing
 PROTECTED = (".ontofactory/", ".claude/", ".github/", ".gitattributes", ".gitmodules")  # beside specs/ and the record
 NO_CONVENTIONS = f"No {CONVENTIONS_FILE.as_posix()} in this repository: follow the existing code and tests."
 PLAN_PROMPTS = ("plan", "review_intent", "review_overpromise")
@@ -207,9 +217,17 @@ FROZEN_CHECK, FROZEN_CHECK_VERSION = "frozen-check", 1  # a change to a check fr
 HELD_OUT, HELD_OUT_VERSION = "held-out", 1  # [tests] heldout_command, run once after verify's fix loop passed
 SAME_STRENGTH = "RESULT: same strength"  # the check reviewer's only reply that accepts a change
 NO_FAIL_TO_PASS = "no test the branch adds or changes fails on the base and passes on the branch"
-# the check a failed verify attempt's fingerprint names first: these two, FAIL_TO_PASS or a check rule id
+# the check a failed verify attempt's fingerprint names first: these two, FAIL_TO_PASS, a check rule id or REVIEW_DIFF
 PROOF_CHECK, TESTS_CHECK = "proof", "repository-tests"
-CHECK_CONTEXT = "ontofactory/check"  # the commit status that ends verify: what fired, a failure only when a rule acted
+CHECK_CONTEXT = "ontofactory/check"  # the status after the check lines: what fired, a failure only when a rule acted
+# the diff reviewer after verify's checks (#59, [rules] REVIEW_DIFF): one decision line per review, replayed
+REVIEW_DIFF_VERSION = 1
+NO_FINDINGS = "RESULT: 0 findings"  # the diff reviewer's only reply that passes
+NO_VERDICT = "unknown"  # a review that is no pass and no fail: no call, a failed call, or a reply in no asked form
+# shortcut: three first estimates with no run behind them, set them from the shadow lines of the first real items;
+# review_diff.md and docs/DESIGN.md give the two limits on findings as numbers too
+REVIEW_DIFF_MAX = 200_000  # characters of diff text the reviewer still gets; a longer diff gets no call
+REVIEW_MAX_FINDINGS, REVIEW_FINDING_MAX = 20, 500  # the findings a line keeps, and the characters of each
 D0_CARD = """## D0: Does this change alter money or access logic?
 
 Source: router abstention
@@ -1033,7 +1051,11 @@ class Runner:
                 (spec_dir / RECEIPT_JSON).write_text(json.dumps(proof.evidence, indent=2) + "\n", encoding="utf-8",
                                                      newline="\n")
                 sha = self._commit(f"{item.id}: receipt")
+                checked = self._git("rev-parse", "HEAD")  # the head _check and the diff reviewer read
                 acted, said = self._check(item)
+                if not acted:  # the diff reviewer reads the head the checks passed; in block mode its findings act
+                    acted, note = self._review_diff(item)
+                    said += note
                 if not acted:
                     break
                 problems, fingerprint = _flagged(acted), next(iter(acted))  # a block rule fails verify while it fires
@@ -1051,7 +1073,7 @@ class Runner:
                 values["failing_tests"] = chr(10).join(filter(None, [values["failing_tests"], suite]))
             fixed = self._fix(item, values, problems, attempts, fingerprint)
         held_out = self._held_out(item, held)
-        item.metrics["verified_sha"] = self._git("rev-parse", "HEAD")
+        item.metrics["verified_sha"] = self._verified_head(checked)
         counts = ", ".join(f"{v} {k}" for k, v in proof.receipt.items() if k != "requirements")
         return "passed", (f"{counts}; mutation score {proof.mutation_score}; `{shown}` passed ({summary}); "
                           f"{attempts} fix attempt(s); fails on the base and passes here: {named}; receipt commit "
@@ -1100,8 +1122,8 @@ class Runner:
 
     def _review_check(self, item: Item, path: str, frozen: str | None, text: str | None) -> str:
         """The separate reviewer of a change to a frozen check: an agent call that gets both versions as quoted data,
-        reads, and may change nothing. Like every agent it gets the item's brief ([rules] brief-impact). Returns its
-        RESULT line."""
+        reads, and may change nothing. Like every agent but the diff reviewer it gets the item's brief ([rules]
+        brief-impact). Returns its RESULT line."""
         values = {**self._values(item), "path": path, "frozen": _fenced("FROZEN VERSION", frozen or ""),
                   "changed": _fenced("CHANGED VERSION", text or "")}
         prompt, brief = self._render("review_check", values)
@@ -1112,6 +1134,78 @@ class Runner:
         finally:
             self._settle(item, "check reviewer", before, upstream, cards, calls, allowed=[])
         return _result_line(_require_ok(calls[0][2]).text)
+
+    def _review_diff(self, item: Item) -> tuple[dict[str, list[str]], str]:
+        """The diff reviewer (#59), on the head `ontofactory check` just passed: a separate agent call that gets the
+        issue title as quoted data and the change from the base to HEAD between marker lines (integrity.patch, without
+        the changed files under the item's spec folder and [tests] heldout_paths, which _under finds as the path guard
+        does), reads, and may change nothing (_settle). It gets no brief and no impact text, whatever [rules]
+        brief-impact says: the item's diff alone. One review-diff decision line on that head records the verdict
+        (review_verdict), the base, the head, the mode, the files left out, the diff's sha256, the reply's RESULT line
+        and its findings (review_findings). Replay recomputes the digest from git objects and the verdict from the
+        recorded reply. The review posts no status of its own.
+
+        [rules] review-diff: off makes no call and writes no line. shadow changes nothing: verify goes on whatever the
+        reply says, and the line has verdict NO_VERDICT where no call starts (a diff over REVIEW_DIFF_MAX, the item's
+        spend at the ceiling, STOP or the day cap) and where the call fails after its accounting record. block returns
+        the findings as a check rule's ({REVIEW_DIFF: findings}), so the fix loop sends them to the fix agent and
+        counts the attempt; a review with no verdict fails verify for a person, and STOP and the day cap make verify
+        wait. In every mode a reviewer that changes a file the path guard sees fails the stage and a call that is not
+        counted stops the run, as for any agent. Returns the findings that acted and a note for the stage evidence."""
+        mode = self.config.mode(REVIEW_DIFF)
+        if mode == "off":
+            return {}, ""
+        head, base = self._git("rev-parse", "HEAD"), self._base(item)
+        # the changed files the reviewer does not get, by the names git has, so replay leaves out the same on any host
+        skip = sorted(path for _, path in diff(self.repo, base, head)
+                      if _under(path, [self._spec_rel(item), *self.config.tests.heldout_paths]))
+        text = patch(self.repo, base, head, skip)
+        result, findings, why = None, [], ""
+        if len(text) > REVIEW_DIFF_MAX:
+            why = f"the diff has {len(text)} characters, over the limit of {REVIEW_DIFF_MAX}"
+        elif mode == "shadow" and item.metrics.get("agent_cost_usd", 0.0) >= self.spend_ceiling_usd:
+            why = "the item's agent calls reached the spend ceiling"  # _call would fail a verify that passes
+        else:
+            values = {"item_id": item.id, "issue_title": _quoted(item.title), "spec_dir": self._spec_rel(item),
+                      "diff": _fenced("DIFF", text)}
+            prompt, brief = self._render("review_diff", values, required=())
+            cards = self._cards_bytes(item)
+            before, upstream, calls = self._snapshot(), upstream_digest(self.repo), []
+            try:
+                calls.append(("review_diff", brief, self._call(item, prompt, CHECK_REVIEW_TOOLS, "review_diff")))
+            except Paused:
+                if mode != "shadow":
+                    raise
+                why = "STOP or the day cap refused the call"  # a shadow review holds no verify back
+            finally:
+                self._settle(item, "diff reviewer", before, upstream, cards, calls, allowed=[])
+            if calls and getattr(calls[0][2], "ok", True):
+                result, findings = _result_line(calls[0][2].text), review_findings(calls[0][2].text)
+            elif calls:
+                why = "the reviewer's call failed"
+        verdict = review_verdict(result, findings)
+        acted = mode == "block" and verdict != "pass"
+        self._log(item, "decision", rule=REVIEW_DIFF, verdict=verdict, acted=acted, rule_version=REVIEW_DIFF_VERSION,
+                  base=base, head=head, mode=mode, skip=skip, diff_sha256=attempts.sha256(text), result=result,
+                  findings=findings)
+        if acted and verdict != "fail":
+            raise StageError(f"the diff reviewer gave no verdict on {head[:12]} "
+                             f"({why or 'its reply is in neither form it was asked for'}), "
+                             "and [rules] review-diff is block, so a person decides: run the item again for a new "
+                             "review, set review-diff to shadow, or split the change")
+        said = f"no verdict, {why}" if why else f"{verdict}, {len(findings)} finding(s)"
+        return ({REVIEW_DIFF: findings} if acted else {}), f"; diff review on {head[:12]} ({mode}): {said}"
+
+    def _verified_head(self, checked: str) -> str:
+        """HEAD at the end of verify, which must still be checked: the commit that `ontofactory check` and the diff
+        reviewer read. Code that verify runs on the host, such as [tests] heldout_command, and another process can
+        commit after them. No check and no review covers such a commit, and merge trusts verified_sha, so a person
+        decides."""
+        head = self._git("rev-parse", "HEAD")
+        if head != checked:
+            raise StageError(f"HEAD moved from {checked[:12]} to {head[:12]} after verify's checks read it, so no "
+                             "check and no diff review covers the new commit: a person decides")
+        return head
 
     def _fail_to_pass(self, item: Item, held: Mapping[str, bytes | _Link | None]) -> tuple[str | None, str]:
         """The test verify names: each test the branch adds or changes (integrity.changed_tests) runs alone at HEAD, and
@@ -1260,7 +1354,11 @@ class Runner:
                                     ).replace("\n\n\n", "\n\n")
                 (self._spec_dir(item) / RECEIPT_FILE).write_text(receipt + "\n", encoding="utf-8", newline="\n")
                 sha = self._commit(f"{item.id}: receipt (test lane)")
+                checked = self._git("rev-parse", "HEAD")  # the head _check and the diff reviewer read
                 acted, said = self._check(item)
+                if not acted:  # the diff reviewer reads the head the checks passed; in block mode its findings act
+                    acted, note = self._review_diff(item)
+                    said += note
                 if not acted:
                     break
                 if moved := [rule for rule in LANE_RULES if rule in acted]:
@@ -1284,7 +1382,7 @@ class Runner:
         held_out = self._held_out(item, held)
         item.receipt = dict.fromkeys(("proved", "checked", "trusted", "uncovered"), 0)
         item.metrics["mutation_score"] = None
-        item.metrics["verified_sha"] = self._git("rev-parse", "HEAD")
+        item.metrics["verified_sha"] = self._verified_head(checked)
         return "passed", (f"test lane, no proof attempted: `{shown}` passed ({summary}); "
                           f"{attempts} fix attempt(s); fails on the base and passes here: {named}; receipt commit "
                           f"{sha}; {said}{held_out}")
@@ -2448,7 +2546,7 @@ class Runner:
             "issue_title": _quoted(item.title),
             "ontology_brief": brief,
             "impact": impact,
-            "check_findings": "",  # the fix agent's, when a block-mode check rule fired
+            "check_findings": "",  # the fix agent's, when a block-mode check rule or the diff reviewer acted
             "fail_to_pass": "",  # the fix agent's, when no test fails on the base and passes on the branch
             "test_command": self._test_command_note(),  # the implement, implement_test and fix agents'
             "repo_conventions": rules.rstrip() + "\n\n" + self._protected_note(item),
@@ -2746,7 +2844,8 @@ def render_template(name: str, values: dict, required: Sequence[str] = ("ontolog
                     prompts_dir: str | Path = PROMPTS_DIR) -> tuple[str, str]:
     """Fill prompts/<name>.md like engine.render_prompt (unknown placeholders stay as written).
     A required value the template has no placeholder for is appended as its own section:
-    DESIGN.md puts the ontology brief into every agent prompt. Returns the prompt and the brief
+    DESIGN.md puts the ontology brief into every agent prompt but the diff reviewer's, which
+    passes required=(). Returns the prompt and the brief
     and impact text it carries (what the agent line's brief_sha256 hashes)."""
     fill = _Values(values)
     text = (Path(prompts_dir) / f"{name}.md").read_text(encoding="utf-8").format_map(fill).rstrip()
@@ -2884,8 +2983,40 @@ def _blocked(text: str) -> str | None:
 
 
 def _flagged(acted: dict[str, list[str]]) -> list[str]:
-    """The findings of the check rules that acted, as the fix agent gets them."""
-    return [f"ontofactory check {rule}: {finding}" for rule, found in acted.items() for finding in found]
+    """The findings of the check rules that acted, as the fix agent gets them. The diff reviewer's findings are named
+    as its own: an agent wrote them, `ontofactory check` did not."""
+    return [f"{'diff reviewer' if rule == REVIEW_DIFF else f'ontofactory check {rule}'}: {finding}"
+            for rule, found in acted.items() for finding in found]
+
+
+_FINDING = "FINDING:"
+_RESULT_FINDINGS = re.compile(r"RESULT: [1-9][0-9]* findings?")
+
+
+def review_findings(text: str) -> list[str]:
+    """The diff reviewer's findings as its decision line keeps them: the text after `FINDING:` of each reply line that
+    starts with it, lines read as _result_line reads them. A character that is not printable becomes a space and a
+    text over REVIEW_FINDING_MAX characters is cut, so no finding takes a line break or a control character into the
+    log or the fix prompt. The first REVIEW_MAX_FINDINGS are kept."""
+    found = []
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if line.startswith(_FINDING):
+            said = "".join(ch if ch.isprintable() else " " for ch in line[len(_FINDING):]).strip()
+            if said:
+                found.append(_clip(said, REVIEW_FINDING_MAX))
+    return found[:REVIEW_MAX_FINDINGS]
+
+
+def review_verdict(result: str | None, findings: Sequence[str]) -> str:
+    """A diff review's verdict from the reply's RESULT line and its findings, the two fields its decision line records,
+    so replay computes it as the runner did. pass: NO_FINDINGS and no finding. fail: `RESULT: <n> findings`, n of 1 or
+    more, and at least one finding. NO_VERDICT: any other reply, and no reply at all (result None)."""
+    if result == NO_FINDINGS and not findings:
+        return "pass"
+    if findings and isinstance(result, str) and _RESULT_FINDINGS.fullmatch(result):
+        return "fail"
+    return NO_VERDICT
 
 
 def _require_ok(result: object) -> object:

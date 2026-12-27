@@ -60,6 +60,7 @@ TEMPLATES = {  # first line names the prompt; fix has no brief placeholder, like
     "fix": "PROMPT fix {item_id}\n# Counterexamples\n{counterexamples}\n# Failing tests\n{failing_tests}\n"
            "# Fail to pass\n{fail_to_pass}\n# Check findings\n{check_findings}\n# Context\n{impact}",
     "review_check": "PROMPT review_check {item_id}\n{path}\n{frozen}\n{changed}",
+    "review_diff": "PROMPT review_diff {item_id}\n{issue_title}\n{diff}\n{spec_dir}",  # no brief slot, as the real one
 }
 CHECK_RULES = ("B1", "B2", "B3", "R-COPY", "R-MONEY", "R-ACCESS", "R-GUARD")  # `ontofactory check`
 F2P = "tests/test_discount.py::test_needs_approval_above_10_percent"  # fails without app/discount.py, passes with >
@@ -102,7 +103,7 @@ class FakeEngine:
         self.calls = []
         self.cards = UNANSWERED
         self.actions = {}
-        self.replies = {}
+        self.replies = {"review_diff": "read the change\nRESULT: 0 findings"}  # the diff reviewer finds nothing
         self.stream = STREAM  # the stdout every call answers with, read as ClaudeEngine reads it
         self.tests = True  # implement writes F2P_TEST beside the change
 
@@ -372,9 +373,11 @@ def test_item_runs_every_stage_end_to_end_and_resumes_after_decision_cards(f):
     decide = item.stage("decide").evidence
     assert "approved by sandbox-operator; approvals in this sandbox are simulated" in decide
 
-    # engine: plan, both reviewers, implement, one fix; the brief reached every prompt
-    assert [c.name for c in f.engine.calls] == ["plan", "review_intent", "review_overpromise", "implement", "fix"]
-    assert all(BRIEF in c.prompt for c in f.engine.calls)
+    # engine: plan, both reviewers, implement, one fix, the diff review; the brief reached every prompt but the diff
+    # reviewer's, which gets the item's diff alone (#59)
+    assert [c.name for c in f.engine.calls] == ["plan", "review_intent", "review_overpromise", "implement", "fix",
+                                                "review_diff"]
+    assert all(BRIEF in c.prompt for c in f.engine.calls[:-1]) and BRIEF not in f.engine.calls[-1].prompt
     assert IMPACT in prompts(f, "plan")[0].prompt and IMPACT in prompts(f, "implement")[0].prompt  # load_graph
     assert "above 10% needs a Sales Manager to approve" in prompts(f, "plan")[0].prompt
     fix = prompts(f, "fix")[0].prompt
@@ -422,8 +425,8 @@ def test_item_runs_every_stage_end_to_end_and_resumes_after_decision_cards(f):
     assert "deployed ok" in item.stage("deploy").evidence and "3 scenarios passed" in item.stage("smoke").evidence
 
     m = item.metrics
-    assert m["agent_calls"] == 5 and m["agent_cost_usd"] == pytest.approx(5 * 0.0122305, abs=5e-6)
-    assert m["agent_tokens"] == {k: 5 * v for k, v in R1_TOKENS.items()} and m["agent_models"] == ["claude-opus-5"]
+    assert m["agent_calls"] == 6 and m["agent_cost_usd"] == pytest.approx(6 * 0.0122305, abs=5e-6)
+    assert m["agent_tokens"] == {k: 6 * v for k, v in R1_TOKENS.items()} and m["agent_models"] == ["claude-opus-5"]
     assert (m["mutation_score"], m["fix_attempts"]) == (0.9, 1)
     assert m["spec_hash"] == spec_hash(f.repo / "specs" / "LFS-1")
     assert m["brief_tokens"] == math.ceil(len(BRIEF) / 4)
@@ -466,7 +469,7 @@ def test_resume_after_a_failed_stage_reruns_only_that_stage(f):
     assert statuses(item) == [(name, "passed") for name in STAGES]
     assert [s.name for s in item.stages].count("ci") == 1  # one record per stage, updated in place
     assert item.stage("ci").started_at == first_start
-    assert len(f.engine.calls) == calls == 5  # nothing before ci ran again (implement left the suite red: one fix)
+    assert len(f.engine.calls) == calls == 6  # nothing before ci ran again (one fix of the red suite, one diff review)
     assert len(f.github.named("pr_create")) == 1
 
 
@@ -559,7 +562,8 @@ def test_test_lane_item_gets_no_cards_and_no_proof_and_its_receipt_says_so(f):
     f.route = {"lane": "test", "work_type": "chore", "load_graph": False, "abstained": False}
     item = f.runner().run("LFS-1", issue=1)
     assert statuses(item) == [(name, "skipped" if name == "decide" else "passed") for name in STAGES]
-    assert [c.name for c in f.engine.calls] == ["plan_test", "implement_test", "fix"]  # suite fails once, then fixed
+    # the suite fails once and is fixed, then the diff reviewer reads the head the checks passed
+    assert [c.name for c in f.engine.calls] == ["plan_test", "implement_test", "fix", "review_diff"]
     assert "test lane" in item.stage("decide").evidence
     assert f.prover.validated == 0 and f.prover.proved == 0
     assert not (f.repo / "specs" / "LFS-1" / "decision-cards.md").exists()
@@ -660,7 +664,8 @@ def test_an_abstention_takes_the_proof_lane_and_card_d0_answered_no_moves_it_to_
     item = f.runner().run("LFS-1")
     assert statuses(item) == [(name, "passed") for name in STAGES]
     assert (item.route["lane"], item.route["router_lane"]) == ("test", "proof") and "D0" in item.stage("decide").evidence
-    assert [c.name for c in f.engine.calls] == ["plan", "review_intent", "review_overpromise", "implement_test", "fix"]
+    assert [c.name for c in f.engine.calls] == ["plan", "review_intent", "review_overpromise", "implement_test", "fix",
+                                                "review_diff"]
     assert f.prover.proved == 0 and item.stage("verify").evidence.startswith("test lane")
     lines = [r for r, _ in log_lines(f)]
     (lane,) = [r for r in lines if r["kind"] == "human" and r["action"] == "lane"]
@@ -711,7 +716,7 @@ def test_brief_impact_not_in_block_mode_gives_no_agent_a_brief_or_impact(f, mode
     assert statuses(item) == [(name, "passed") for name in STAGES]
     assert f.views == 0 and not any(BRIEF in c.prompt or IMPACT in c.prompt for c in f.engine.calls)
     agents = [r for r, _ in log_lines(f) if r["kind"] == "agent"]
-    assert len(agents) == 5 and {r["brief_sha256"] for r in agents} == {sha("")}
+    assert len(agents) == 6 and {r["brief_sha256"] for r in agents} == {sha("")}
     assert (item.metrics["brief_tokens"], item.metrics["impact_tokens"]) == (0, 0)
 
 
@@ -1070,7 +1075,9 @@ def test_verify_ends_with_a_check_line_per_rule_on_the_verified_head_and_shadow_
         (base, head, head, 1, False, "shadow", "proof")}
     assert [(r["rule"], r["findings"]) for r in lines if r["verdict"] == "fail"] == [("B2", [UNPLANNED])]
     stage = next(r for r, _ in log_lines(f) if r["kind"] == "stage" and r["stage"] == "verify")
-    assert stage["seq"] == lines[-1]["seq"] + 1  # the check ends verify
+    after = [what(r) for r, _ in log_lines(f) if lines[-1]["seq"] < r["seq"] <= stage["seq"]]
+    # the check ends verify, but for the diff reviewer's call on the head it passed and that review's line (#59)
+    assert after == [("agent", "verify", "review_diff"), ("decision", "review-diff"), ("stage", "verify", "passed")]
     assert f"check on {head[:12]}: shadow: B2" in item.stage("verify").evidence
     digest = dict((r["seq"], d) for r, d in log_lines(f))[lines[-1]["seq"]]
     posted = [c[2:4] for c in f.github.named("status")]
@@ -1901,7 +1908,7 @@ def test_every_stage_attempt_decision_agent_call_and_push_is_a_line_in_a_hash_ch
         ("stage", "plan", "passed"), ("stage", "decide", "waiting"),
         ("human", "card"), ("stage", "decide", "passed"), ("agent", "implement", "implement"),
         ("stage", "implement", "passed"), ("agent", "verify", "fix"), ("decision", "fail-to-pass"),
-        *(("decision", rule) for rule in CHECK_RULES),
+        *(("decision", rule) for rule in CHECK_RULES), ("agent", "verify", "review_diff"), ("decision", "review-diff"),
         ("stage", "verify", "passed"), ("push",), ("stage", "pr", "passed"), ("ci",), ("stage", "ci", "passed"),
         ("human", "approval"), ("stage", "approve", "passed"), ("stage", "merge", "passed"),
         ("stage", "deploy", "passed"), ("stage", "smoke", "passed"), ("end", "delivered")]
@@ -1933,6 +1940,7 @@ def test_every_stage_attempt_decision_agent_call_and_push_is_a_line_in_a_hash_ch
         assert call["prompts_sha256"] == dir_digest(f.prompts) and "error" not in call
     assert agents["plan"]["brief_sha256"] == sha(f"{BRIEF}\n\n{IMPACT}")
     assert agents["fix"]["brief_sha256"] == sha(f"{BRIEF}\n\n{IMPACT}")  # the brief is appended, impact has a slot
+    assert agents["review_diff"]["brief_sha256"] == sha("")  # the diff reviewer gets neither
     fix_commit = git(f.repo, "log", "--format=%H", "--grep=^LFS-1: fix attempt 1$", "factory/LFS-1")
     assert agents["fix"]["commit"] == fix_commit and len(fix_commit) == 40
 
@@ -2980,7 +2988,7 @@ def test_bash_guidance_matches_each_stage_rules():
 
     stages = {**dict.fromkeys(ROLES, ()), **runner_mod.PROMPT_TOOLS, "implement": CODE_TOOLS,
               "implement_test": CODE_TOOLS, "fix": CODE_TOOLS,
-              "review_check": runner_mod.CHECK_REVIEW_TOOLS}
+              "review_check": runner_mod.CHECK_REVIEW_TOOLS, "review_diff": runner_mod.CHECK_REVIEW_TOOLS}
     assert sorted(stages) == sorted(p.stem for p in PROMPTS_DIR.glob("*.md"))
     for name, tools in stages.items():
         text = (PROMPTS_DIR / f"{name}.md").read_text(encoding="utf-8")
@@ -3143,12 +3151,15 @@ def test_a_fix_call_that_stops_the_run_commits_and_pushes_nothing(f, stop):
     assert git(f.repo, "-c", "core.fsmonitor=false", "status", "--porcelain", "--", "app/discount.py")  # kept
 
 
-@pytest.mark.parametrize("when", ["before the fix call", "after the last call"])
+@pytest.mark.parametrize("when", ["before the fix call", "before the review call", "after the last call"])
 def test_a_hook_planted_outside_any_agent_call_stops_the_run(f, when):
     """Agent-written code also runs outside agent calls, as the operator: verify's prove and test runs, deploy and
     smoke. A hook it plants under .git/hooks/ is seen before the next call starts, or else when the stage it ran in
-    ends, and the run stops as systemic before anything later runs."""
+    ends, and the run stops as systemic before anything later runs. The diff reviewer's call follows the last prove
+    run, so the stage's end sees the hook only with the reviewer off."""
     proved, prove = [], f.prover.prove
+    if when == "after the last call":
+        f.config.rules = {"review-diff": "off"}
 
     def planting(spec_dir):
         proved.append(spec_dir)
@@ -3160,8 +3171,12 @@ def test_a_hook_planted_outside_any_agent_call_stops_the_run(f, when):
     item = f.through_decide()
     evidence = item.stage("verify").evidence
     assert statuses(item)[-1] == ("verify", "failed") and evidence.startswith("systemic: ")
-    assert ".git/hooks/pre-push" in evidence and "outside any agent call" in evidence
+    seen = ("during verify, outside any agent call" if when == "after the last call"
+            else "outside any agent call since the run started")
+    assert ".git/hooks/pre-push" in evidence and f"changed {seen}: " in evidence
     assert [c.name for c in f.engine.calls].count("fix") == (0 if when == "before the fix call" else 1)
+    assert "review_diff" not in [c.name for c in f.engine.calls]  # a call that is refused starts nothing
+    assert not [r for r, _ in log_lines(f) if r["kind"] == "decision" and r["rule"] == "review-diff"]
     assert item.stage("pr") is None and not [r for r, _ in log_lines(f) if r["kind"] == "push"]
 
 

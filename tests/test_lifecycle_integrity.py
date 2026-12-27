@@ -5,8 +5,8 @@ from pathlib import Path
 import pytest
 
 from ontofactory.lifecycle.integrity import (
-    FROZEN_FILE, changed_tests, check_digest, first_fail_to_pass, frozen_check_edits, frozen_paths, integrity_problems,
-    run_outcome,
+    FROZEN_FILE, PATCH_FILE_MAX, changed_tests, check_digest, first_fail_to_pass, frozen_check_edits, frozen_paths,
+    integrity_problems, patch, run_outcome,
 )
 
 
@@ -238,3 +238,214 @@ def test_an_edit_to_a_frozen_check_is_read_from_git_objects_with_its_assertion_f
     assert {e["path"]: (e["sha256"], e["floor"]) for e in frozen_check_edits(repo, gone, "specs/LFS-1")}[
         "tests/smoke/lfs_1.py"] == (None, ["the file is gone"])
     assert frozen_check_edits(repo, gone, "specs/LFS-2") == []  # no manifest: nothing was frozen
+
+
+# ---------------------------------------------------------------- patch: the change as text for the diff reviewer (#59)
+ESCAPED = "(escaped: each byte that is not valid UTF-8 is written as \\xNN, and each backslash as two)"
+NOT_SHOWN = ("(not shown: a binary file, a file over 1000000 bytes, no file in git, or a name that holds U+FFFD or "
+             "is not valid UTF-8)")
+
+
+def test_patch_is_a_status_line_and_a_unified_diff_per_changed_file_in_path_order(repo):
+    """The text the diff reviewer gets and replay rebuilds, so its form is fixed here: for each file that differs, its
+    status letter and path, then the unified diff of its text. A new empty file has its status line alone. Two equal
+    commits give no text."""
+    base = git(repo, "rev-parse", "main")
+    (repo / "app.py").write_text("x = 2\ny = 3\n", encoding="utf-8")
+    (repo / "pkg_test.py").unlink()
+    (repo / "lib").mkdir()
+    (repo / "lib" / "__init__.py").write_bytes(b"")
+    (repo / "lib" / "new.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+    head = commit(repo)
+    assert patch(repo, base, head) == (
+        "M app.py\n"
+        "--- a/app.py\n"
+        "+++ b/app.py\n"
+        "@@ -1 +1,2 @@\n"
+        "-x = 1\n"
+        "+x = 2\n"
+        "+y = 3\n"
+        "A lib/__init__.py\n"
+        "A lib/new.py\n"
+        "--- a/lib/new.py\n"
+        "+++ b/lib/new.py\n"
+        "@@ -0,0 +1,2 @@\n"
+        "+def f():\n"
+        "+    return 1\n"
+        "D pkg_test.py\n"
+        "--- a/pkg_test.py\n"
+        "+++ b/pkg_test.py\n"
+        "@@ -1,2 +0,0 @@\n"
+        "-def test_other():\n"
+        "-    assert True\n")
+    assert patch(repo, base, base) == "" == patch(repo, head, head)
+    (repo / "order.txt").write_bytes(b"pkg_test.py\nlib/*\n")  # LF ends: git reads no pattern from a CRLF line
+    git(repo, "config", "diff.orderFile", "order.txt")
+    assert git(repo, "diff", "--name-only", base, head).splitlines()[0] == "pkg_test.py"  # git lists it first now
+    assert patch(repo, base, head).startswith("M app.py\n")  # path order, whatever the clone's config says
+
+
+def test_patch_names_a_binary_or_huge_file_without_its_content_and_reads_text_as_the_checks_do(repo):
+    """A file with a NUL byte or over PATCH_FILE_MAX bytes on a side is named, with a line that says it is not shown.
+    Text is read as the frozen checks read it, so a change between CRLF and LF, of a byte order mark or of the last
+    line's end alone is a status line with no diff: the file differs, and no line of it does. A CR alone ends no
+    line. A byte that is not valid UTF-8 is written as its escape, so a change of it shows. When a version of a file
+    has such a byte, each backslash of the file is written twice, so the byte and the text of its escape read as
+    two, and a line after the status line says so, with diff lines or without; a backslash of any other file is
+    written once."""
+    git(repo, "config", "core.autocrlf", "false")
+    (repo / "crlf.txt").write_bytes(b"one\r\ntwo\r\n")
+    (repo / "bom.txt").write_bytes(b"one\n")
+    (repo / "nonl.txt").write_bytes(b"a\nb")
+    (repo / "logo.bin").write_bytes(b"\x00\x01\x02")
+    (repo / "pages.txt").write_bytes(b"page one\x0cpage two\n")
+    (repo / "cr.txt").write_bytes(b"one\rtwo\r")
+    (repo / "latin.txt").write_bytes(b"caf\xe9 au lait\n")
+    (repo / "esc.txt").write_bytes(b"caf\xe9 C:\\dir\n")
+    (repo / "eol.txt").write_bytes(b"caf\xe9\r\n")
+    (repo / "win.txt").write_bytes(b"C:\\dir\n")
+    base = commit(repo, "more base files")
+    (repo / "crlf.txt").write_bytes(b"one\ntwo\n")
+    (repo / "bom.txt").write_bytes(b"\xef\xbb\xbfone\n")
+    (repo / "nonl.txt").write_bytes(b"a\nb\n")
+    (repo / "logo.bin").write_bytes(b"\x00\x01\x03")
+    (repo / "big.txt").write_bytes(b"x\n" * (PATCH_FILE_MAX // 2 + 1))
+    (repo / "fits.txt").write_bytes(b"x\n" * 3)
+    (repo / "pages.txt").write_bytes(b"page one\x0cpage 2\n")  # a form feed ends no line: LF alone does
+    (repo / "cr.txt").write_bytes(b"one\ntwo\n")
+    (repo / "latin.txt").write_bytes(b"caf\xe8 au lait\n")
+    (repo / "esc.txt").write_bytes(b"caf\\xe9 C:\\dir\n")  # the four characters that the byte's escape is
+    (repo / "eol.txt").write_bytes(b"caf\xe9\n")  # the line end alone changes: no diff line, and still the mark
+    (repo / "win.txt").write_bytes("C:\\dir \ufffd\n".encode())  # a real U+FFFD is valid UTF-8
+    head = commit(repo)
+    assert patch(repo, base, head) == (
+        "A big.txt\n"
+        f"{NOT_SHOWN}\n"
+        "M bom.txt\n"
+        "M cr.txt\n"
+        "--- a/cr.txt\n"
+        "+++ b/cr.txt\n"
+        "@@ -1 +1,2 @@\n"
+        "-one\rtwo\r\n"
+        "+one\n"
+        "+two\n"
+        "M crlf.txt\n"
+        "M eol.txt\n"
+        f"{ESCAPED}\n"
+        "M esc.txt\n"
+        f"{ESCAPED}\n"
+        "--- a/esc.txt\n"
+        "+++ b/esc.txt\n"
+        "@@ -1 +1 @@\n"
+        "-caf\\xe9 C:\\\\dir\n"
+        "+caf\\\\xe9 C:\\\\dir\n"
+        "A fits.txt\n"
+        "--- a/fits.txt\n"
+        "+++ b/fits.txt\n"
+        "@@ -0,0 +1,3 @@\n"
+        "+x\n"
+        "+x\n"
+        "+x\n"
+        "M latin.txt\n"
+        f"{ESCAPED}\n"
+        "--- a/latin.txt\n"
+        "+++ b/latin.txt\n"
+        "@@ -1 +1 @@\n"
+        "-caf\\xe9 au lait\n"
+        "+caf\\xe8 au lait\n"
+        "M logo.bin\n"
+        f"{NOT_SHOWN}\n"
+        "M nonl.txt\n"
+        "M pages.txt\n"
+        "--- a/pages.txt\n"
+        "+++ b/pages.txt\n"
+        "@@ -1 +1 @@\n"
+        "-page one\x0cpage two\n"
+        "+page one\x0cpage 2\n"
+        "M win.txt\n"
+        "--- a/win.txt\n"
+        "+++ b/win.txt\n"
+        "@@ -1 +1 @@\n"
+        "-C:\\dir\n"
+        "+C:\\dir \ufffd\n")
+    assert (f"M esc.txt\n{ESCAPED}\n--- a/esc.txt\n+++ b/esc.txt\n@@ -1 +1 @@\n-caf\\\\xe9 C:\\\\dir\n"
+            "+caf\\xe9 C:\\\\dir\n") in patch(repo, head, base)  # the byte on the new side
+
+
+def test_patch_leaves_out_the_skipped_paths_as_git_spells_them(repo):
+    """An entry of skip is a file. It is compared with the path as git names it, case included, so one skip gives one
+    text on every host; the runner finds the files to leave out as its path guard does and passes their names. A
+    folder's name leaves out no file."""
+    base = git(repo, "rev-parse", "main")
+    for rel in ("specs/LFS-1/intent.md", "specs/LFS-10/intent.md", "heldout/test_h.py", "heldout.py", "docs/note.md"):
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text("text\n", encoding="utf-8")
+    head = commit(repo)
+
+    def shown(*skip):
+        return [line[2:] for line in patch(repo, base, head, skip).splitlines() if line.startswith("A ")]
+
+    assert shown() == ["docs/note.md", "heldout.py", "heldout/test_h.py", "specs/LFS-1/intent.md",
+                       "specs/LFS-10/intent.md"]
+    assert shown("specs/LFS-1/intent.md", "heldout/test_h.py") == ["docs/note.md", "heldout.py",
+                                                                   "specs/LFS-10/intent.md"]
+    assert shown("Specs/LFS-1/intent.md", "HELDOUT/test_h.py") == shown()  # another spelling is another path
+    assert shown("specs/LFS-1", "specs/", "heldout/", "heldout", "docs") == shown()  # and a folder is no file
+    assert patch(repo, base, head, shown()) == ""
+
+
+def test_patch_writes_a_path_that_could_pass_for_a_line_as_a_json_string(repo):
+    """A file name with a double quote, a backslash or a character outside printable ASCII is written as a JSON string
+    in its status line and in the diff's two header lines, so a name with a line break cannot start a line that reads
+    as another file's status. The escapes are ASCII: str.isprintable() alone changes with the Unicode tables of the
+    Python version, and U+1FAE8 is printable from Python 3.12 on only. git mktree writes the names into a tree:
+    Windows can hold no such file, and its git no such index entry."""
+    base = git(repo, "rev-parse", "main")
+    blob = git(repo, "rev-parse", "main:app.py")
+    entries = subprocess.run(["git", "ls-tree", "-z", "main"], cwd=repo, check=True, capture_output=True).stdout
+    for name in ('say "hi".py', "tab\there.py", "two\nM app.py", "caf\u00e9.py", "face\U0001fae8.py"):
+        entries += f"100644 blob {blob}\t{name}\0".encode()
+    tree = subprocess.run(["git", "mktree", "-z"], cwd=repo, check=True, capture_output=True, input=entries).stdout
+    head = git(repo, "commit-tree", tree.decode().strip(), "-p", base, "-m", "odd names")
+    assert patch(repo, base, head) == "".join(
+        f"A {shown}\n--- a/{shown}\n+++ b/{shown}\n@@ -0,0 +1 @@\n+x = 1\n"
+        for shown in ('"caf\\u00e9.py"', '"face\\ud83e\\udee8.py"', '"say \\"hi\\".py"', '"tab\\there.py"',
+                      '"two\\nM app.py"'))
+
+
+def test_patch_does_not_show_a_file_whose_name_is_not_valid_utf8(repo):
+    """git names a file in bytes, and show finds one by its decoded name. Two names that are not valid UTF-8 decode to
+    one name, here the name of a third file, so each of the three is named and none is shown: the text of one file
+    never stands under the name of another. Where one such name goes and another comes, the two lines of the one
+    decoded name stand in status order: git's own order follows the clone's diff.orderFile."""
+    base = git(repo, "rev-parse", "main")
+    blob = git(repo, "rev-parse", "main:app.py").encode()
+    entries = subprocess.run(["git", "ls-tree", "-z", "main"], cwd=repo, check=True, capture_output=True).stdout
+
+    def commit_with(*names):
+        files = b"".join(b"100644 blob " + blob + b"\t" + name + b"\0" for name in names)
+        tree = subprocess.run(["git", "mktree", "-z"], cwd=repo, check=True, capture_output=True,
+                              input=entries + files).stdout
+        return git(repo, "commit-tree", tree.decode().strip(), "-p", base, "-m", "names that are no UTF-8")
+
+    head = commit_with(b"a\xfe.py", b"a\xff.py", "a\ufffd.py".encode())
+    assert patch(repo, base, head) == f'A "a\\ufffd.py"\n{NOT_SHOWN}\n' * 3
+    gone, come = commit_with(b"a\xfe.py"), commit_with(b"a\xff.py")
+    for old, new in ((gone, come), (come, gone)):  # in one of the two, git lists the deleted name first
+        assert patch(repo, old, new) == "".join(f'{status} "a\\ufffd.py"\n{NOT_SHOWN}\n' for status in "AD")
+
+
+def test_patch_lists_a_submodule_whatever_the_clone_says(repo):
+    """A submodule's commit is a path that git holds as no file, so it is named and not shown. `git diff` leaves the
+    entry out when the clone's diff.ignoreSubmodules or a .gitmodules file in its folder says so, and the reviewer and
+    replay would then read two texts for one change."""
+    base = git(repo, "rev-parse", "main")
+    entries = subprocess.run(["git", "ls-tree", "-z", "main"], cwd=repo, check=True, capture_output=True).stdout
+    tree = subprocess.run(["git", "mktree", "-z"], cwd=repo, check=True, capture_output=True,
+                          input=entries + f"160000 commit {base}\tvendor\0".encode()).stdout
+    head = git(repo, "commit-tree", tree.decode().strip(), "-p", base, "-m", "a submodule")
+    assert patch(repo, base, head) == f"A vendor\n{NOT_SHOWN}\n"
+    git(repo, "config", "diff.ignoreSubmodules", "all")
+    (repo / ".gitmodules").write_text('[submodule "vendor"]\n\tpath = vendor\n\turl = ./vendor\n\tignore = all\n',
+                                      encoding="utf-8")
+    assert patch(repo, base, head) == f"A vendor\n{NOT_SHOWN}\n"

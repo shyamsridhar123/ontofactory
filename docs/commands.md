@@ -207,6 +207,7 @@ Each item's metrics include `fix_attempts` and `fixed_then_failed`. `fixed_then_
 - In the proof lane, the proof found a problem, such as a refuted clause.
 - No test failed on the base and passed on the branch.
 - A block-mode check rule fired.
+- The [diff reviewer](configuration.md#rules) reported a finding in block mode.
 
 A refusal that stops verify, such as a test-integrity refusal, adds nothing to the count. A move to the proof lane adds nothing either. The count shows how often the fix agent's report and verify disagree. Both counts cover the last verify loop only.
 
@@ -236,7 +237,7 @@ This report never starts an agent, grants approval or sets `live_acceptance` to 
 
 ## replay
 
-`replay` recomputes an item's decision lines in the [factory log](how-it-works.md#the-factory-log) and prints `<seq> match` or `<seq> MISMATCH <detail>` for each line. It reads the log, repository Git objects and the untracked `.ontofactory/upstream/` snapshot. A Bend verification decision also needs the archived operator evidence and receipt commit. Replay never calls GitHub, Decision-1.1 or the kernel, and leaves the working tree as it found it. Run it from the factory commit given as `--at`. In normal replay mode it exits 0 only when every line matches. A match verifies that historical decision, not the current candidate.
+`replay` recomputes an item's decision lines in the [factory log](how-it-works.md#the-factory-log) and prints `<seq> match` or `<seq> MISMATCH <detail>` for each line. It reads the log, repository Git objects and the untracked `.ontofactory/upstream/` snapshot. A Bend verification decision also needs the archived operator evidence and receipt commit. Replay never calls GitHub, Decision-1.1, the kernel or an agent, and leaves the working tree as it found it. Run it from the factory commit given as `--at`. In normal replay mode it exits 0 only when every line matches. A match verifies that historical decision, not the current candidate.
 
 - `--lean` prints the lean factory's verdict for each line instead.
 - `--graph FILE` and `--ontology FILE` recompute with a saved code graph or ontology in place of the ones replay builds.
@@ -248,7 +249,7 @@ ontofactory replay --repo ../larkspur-erp --record ../larkspur-erp/factory-runs/
 
 ## check
 
-`check` runs the seven rules that end verify on the change between two commits (full SHAs), for an item in a lane, and prints each rule's verdict and findings. It exits 1 when a rule fired and never calls GitHub. `--graph` and `--ontology` work as they do for `replay`. A rule that does not apply to the lane passes.
+`check` runs the seven check rules of verify on the change between two commits (full SHAs), for an item in a lane, and prints each rule's verdict and findings. It exits 1 when a rule fired and never calls GitHub. `--graph` and `--ontology` work as they do for `replay`. A rule that does not apply to the lane passes.
 
 The rules name no framework. The adapters that the head's config enables say what a framework call is, which modules are tests, what the test environment runs by itself, which fields a change adds, and which declarations and hooks control access. The findings use the first enabled adapter's words. The table gives each rule, and what the Frappe and Django adapters add to it.
 

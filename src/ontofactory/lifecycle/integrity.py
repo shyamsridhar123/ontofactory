@@ -24,12 +24,13 @@ objects only, so replay finds what the runner found:
 from __future__ import annotations
 
 import ast
+import difflib
 import hashlib
 import json
 import re
 import subprocess
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
@@ -130,9 +131,10 @@ def _commit(sha: str) -> str:
 
 def diff(repo: str | Path, base: str, head: str) -> list[tuple[str, str]]:
     """(status letter, path) of each file that differs between two commits, from git objects; a rename is a delete
-    and an add."""
-    command, env = _git_command(repo, "diff", "--no-color", "--no-renames", "--name-status", "-z",
-                                _commit(base), _commit(head), "--")
+    and an add. --ignore-submodules=none: a clone's diff.ignoreSubmodules, or a .gitmodules file in its folder, would
+    hide a submodule's new commit, and the runner and replay would then list two changes."""
+    command, env = _git_command(repo, "diff", "--no-color", "--no-renames", "--ignore-submodules=none",
+                                "--name-status", "-z", _commit(base), _commit(head), "--")
     proc = subprocess.run(command, capture_output=True, env=env,
                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if proc.returncode:
@@ -151,6 +153,68 @@ def show(repo: str | Path, commit: str, path: str) -> bytes | None:
 
 def _text(data: bytes | None) -> str | None:
     return None if data is None else data.decode("utf-8-sig", errors="replace").replace("\r\n", "\n")
+
+
+# shortcut: a first estimate with no run behind it, set it from the files the first real items leave not shown; a new
+# value changes the text of every diff that has a file not shown, so raise runner.REVIEW_DIFF_VERSION with it
+PATCH_FILE_MAX = 1_000_000  # bytes of one side of a file that patch() still shows
+
+
+def patch(repo: str | Path, base: str, head: str, skip: Sequence[str] = ()) -> str:
+    """The change from base to head as text for a reviewer, from git objects alone. For each file that differs, in
+    path order: a line with its status letter and path, then the unified diff of its two versions (_lines, so a
+    change between CRLF and LF, of a BOM or of the last line's end alone shows no line). A file with a NUL byte or
+    more than PATCH_FILE_MAX bytes on a side, a file that git holds as no file (a submodule) and a file whose name
+    holds U+FFFD have a line that says the file is not shown, in place of the diff. diff writes U+FFFD in place of
+    the bytes of a name that are not valid UTF-8, and show finds a file by that decoded name, which two such names
+    can share. A shown file with a byte that is not valid UTF-8 on a side has a line that says its text is escaped
+    (_lines). A path that is an entry of skip is left out; an entry is spelled as git names the path, so every host
+    builds one text from one skip. A path with a double quote, a backslash or a character outside printable ASCII
+    is written as a JSON string, so no file name can start a line of its own and no Python version's Unicode tables
+    decide how a name is written. The text has no file modes: a symbolic link reads as a file whose text is its
+    target, and a change of mode alone shows no line.
+
+    `git diff` does not write this text: git's patch text changes with the git version and with attribute files that
+    are no git objects, and _git_command's --literal-pathspecs rules out leaving a folder out in the same call. Here
+    replay rebuilds the same text on another clone, host and git. Its one outside input is difflib, as `ontofactory
+    check` has ast."""
+    left_out = set(skip)
+    out: list[str] = []
+    # shortcut: two git processes per changed file and the whole text in memory, read blobs with one `git cat-file
+    # --batch` when a branch with thousands of changed files shows up
+    # by path, then by status: two names that decode to one path would else keep git's order, which a clone's
+    # diff.orderFile sets
+    for status, path in sorted(diff(repo, base, head), key=lambda pair: (pair[1], pair[0])):
+        if path in left_out:
+            continue
+        plain = path.isascii() and path.isprintable() and not set(path) & set('"\\')
+        shown = path if plain else json.dumps(path)
+        old = b"" if status == "A" else show(repo, base, path)
+        new = b"" if status == "D" else show(repo, head, path)
+        out.append(f"{status} {shown}")
+        if ("\ufffd" in path or old is None or new is None
+                or any(b"\0" in side or len(side) > PATCH_FILE_MAX for side in (old, new))):
+            out.append(f"(not shown: a binary file, a file over {PATCH_FILE_MAX} bytes, no file in git, or a name "
+                       "that holds U+FFFD or is not valid UTF-8)")
+            continue
+        # a side has a byte that is not valid UTF-8: only there do the two ways to decode it give two texts
+        escape = any(side.decode(errors="replace") != side.decode(errors="backslashreplace") for side in (old, new))
+        if escape:  # the text says so: else a backslash that is written twice reads as two backslashes
+            out.append("(escaped: each byte that is not valid UTF-8 is written as \\xNN, and each backslash as two)")
+        out += difflib.unified_diff(_lines(old, escape), _lines(new, escape), f"a/{shown}", f"b/{shown}", lineterm="")
+    return "".join(line + "\n" for line in out)
+
+
+def _lines(data: bytes, escape: bool) -> list[str]:
+    """data as _text reads it, split on LF only (str.splitlines also splits on form feed and U+2028); a final LF ends
+    the last line and starts no empty one. A byte that is not valid UTF-8 is written as its \\xNN escape: as the
+    U+FFFD that _text gives the checks, two versions that differ in such bytes alone would read as one. With escape,
+    which patch sets for both versions of a file when either has such a byte, each backslash of the file is written
+    twice, so the escape is no text that a file can hold."""
+    if escape:
+        data = data.replace(b"\\", b"\\\\")
+    lines = data.decode("utf-8-sig", errors="backslashreplace").replace("\r\n", "\n").split("\n")
+    return lines[:-1] if lines[-1] == "" else lines
 
 
 def _parse(data: bytes | None) -> ast.Module | None:

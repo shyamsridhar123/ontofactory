@@ -31,13 +31,16 @@ CHECK_RULES = ("B1", "B2", "B3", "R-COPY", "R-MONEY", "R-ACCESS", "R-GUARD")  # 
 # findings); off writes no line. router-escalation and strictest-path-abstention: block lets the router's lane, or its
 # abstention to proof, raise the live lane above the keyword rule's; shadow and off leave the keyword rule's lane (the
 # route line still records the router's). router-downgrade: block acts on a router lane below the keyword rule's,
-# shadow logs it on a line of its own, off writes no line. brief-impact: block gives agents the ontology brief and the
-# impact text; shadow and off give them neither.
+# shadow logs it on a line of its own, off writes no line. brief-impact: block gives agents other than the diff
+# reviewer the ontology brief, and the impact text where the prompt has its slot; shadow and off give them neither.
 RULES = ("router-escalation", "router-downgrade", "strictest-path-abstention", *CHECK_RULES, "brief-impact")
 RULE_MODES = ("block", "shadow", "off")
+# The diff reviewer after verify's checks (#59). It has a [rules] mode and is no protocol rule: shadow makes the call
+# and only logs its verdict, block sends its findings to the fix agent, off makes no call and writes no line.
+REVIEW_DIFF = "review-diff"
 # a rule [rules] does not list: the lane policy and the brief act as phase 2 built them, the rest only log
 DEFAULT_MODES = {**dict.fromkeys(RULES, "shadow"), "router-escalation": "block", "strictest-path-abstention": "block",
-                 "brief-impact": "block"}
+                 "brief-impact": "block", REVIEW_DIFF: "shadow"}
 
 
 class ConfigError(ValueError):
@@ -317,10 +320,10 @@ class Config:
     approval: ApprovalConfig = field(default_factory=ApprovalConfig)
     intake: IntakeConfig = field(default_factory=IntakeConfig)
     tools: ToolsConfig = field(default_factory=ToolsConfig)
-    rules: dict[str, str] = field(default_factory=dict)  # rule id (RULES) -> RULE_MODES; unlisted: DEFAULT_MODES
+    rules: dict[str, str] = field(default_factory=dict)  # id (DEFAULT_MODES) -> RULE_MODES; unlisted: its default
 
     def mode(self, rule: str) -> str:
-        """The [rules] mode of a protocol rule, or its default."""
+        """The [rules] mode of a protocol rule or of the diff reviewer, or its default."""
         return self.rules.get(rule, DEFAULT_MODES[rule])
 
 
@@ -384,8 +387,8 @@ def from_dict(data: dict, where: str = "config") -> Config:
 
 def _rules(table: dict, where: str) -> dict[str, str]:
     for rule, mode in table.items():
-        if rule not in RULES:
-            raise ConfigError(f"{where}: unknown rule {rule!r}; expected one of {', '.join(RULES)}")
+        if rule not in DEFAULT_MODES:
+            raise ConfigError(f"{where}: unknown rule {rule!r}; expected one of {', '.join(DEFAULT_MODES)}")
         if mode not in RULE_MODES:
             raise ConfigError(f"{where} {rule}: expected one of {', '.join(RULE_MODES)}, got {mode!r}")
     return dict(table)
