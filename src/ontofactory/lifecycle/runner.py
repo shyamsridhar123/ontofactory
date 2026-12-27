@@ -2958,6 +2958,7 @@ _UNINDENTED_EXCEPTION = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?::.*)?")
 
 def _pytest_report(lines: list[str], banner: str) -> list[str]:
     """The first test report in a pytest section, before captured nested reports."""
+    lines = [line.rstrip() for line in lines]
     start = next((n for n, line in enumerate(lines) if (rule := _RULE.fullmatch(line)) and rule[1] == banner), None)
     if start is None:
         return lines
@@ -2993,11 +2994,12 @@ def failure_fingerprint(check: str, output: str = "") -> str:
     test, part, unittest_type = "", lines, ""
     if found := next(filter(None, map(_FAILED_TEST.match, summary)), None):
         test, banner = found[2], "FAILURES" if found[1] == "FAILED" else "ERRORS"
-        part = _pytest_report(lines[:summaries[-1]] if summaries else lines, banner)
+        report = _pytest_report(raw[:summaries[-1]] if summaries else raw, banner)
+        part = [line.strip() for line in report]
     else:
         for n, line in enumerate(lines[1:], 1):
             rule = _RULE.fullmatch(lines[n - 1])
-            if rule and rule[1] is None and (found := _UNITTEST_TEST.fullmatch(line)):
+            if rule and rule[1] is None and (found := _UNITTEST_TEST.match(line)):
                 name, test = found[1], found[2]
                 test = test if test.endswith(f".{name}") else f"{test}.{name}"
                 part = _until_rule(lines[n + 1:])

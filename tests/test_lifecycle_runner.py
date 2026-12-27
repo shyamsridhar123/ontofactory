@@ -2,6 +2,7 @@
 with a local bare origin, so branches, commits, push, merge and deploy really happen."""
 
 import hashlib
+import io
 import json
 import math
 import os
@@ -9,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -1869,6 +1871,38 @@ def test_unittest_fingerprint_uses_the_report_and_keeps_the_first_traceback_type
     chained = "KeyError: 'a'\n\nDuring handling of the above exception, another exception occurred:\n\n"
     chained += "Traceback (most recent call last):\n    raise ValueError\nValueError"
     assert failure_fingerprint("tests", unittest_report(header, chained)) == "tests|example.Tests.test_real|KeyError"
+
+
+def test_unittest_fingerprint_keeps_the_parent_id_for_a_real_subtest():
+    class Example(unittest.TestCase):
+        def test_value(self):
+            with self.subTest("example", n=1):
+                self.assertEqual(1, 2)
+
+    Example.__qualname__ = "Example"
+    output = io.StringIO()
+    result = unittest.TextTestRunner(stream=output).run(Example("test_value"))
+    assert len(result.failures) == 1
+    expected_id = f"{Example.__module__}.{Example.__qualname__}.test_value"
+    assert runner_mod.failure_fingerprint("tests", output.getvalue()) == f"tests|{expected_id}|AssertionError"
+
+
+def test_pytest_fingerprint_ignores_an_indented_header_in_a_real_traceback(tmp_path):
+    test_file = tmp_path / "test_report.py"
+    test_file.write_text(
+        'def test_fixture():\n'
+        '    output = """\n'
+        '___ fake_header ___\n'
+        '"""\n'
+        '    assert not output\n',
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", test_file.name],
+        cwd=tmp_path, capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert runner_mod.failure_fingerprint("tests", result.stdout) == "tests|test_report.py::test_fixture|AssertionError"
 
 
 def test_tail_strips_terminal_colour_codes():
