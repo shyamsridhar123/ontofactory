@@ -1760,7 +1760,7 @@ class Runner:
             paths.update(proc.stdout.split("\0"))
         # ponytail: holds the bytes of every held-out file; keep digests instead if held-out folders grow large
         found = _Snapshot({**self._read_each(paths, unread), **self._held_out_files(unread)})
-        found.ends = {p: _end(self.repo / p, fold=False) for p in (".", *_links_to(self.repo, found))}
+        found.ends = {p: _end(self.repo / p, fold=False) for p in (".", *_links_to(self.repo, filter(_encodes, found)))}
         found.inodes = {end: _inode(end) for end in found.ends.values()}
         return found
 
@@ -1835,15 +1835,15 @@ class Runner:
         that is in paths or still reads as before must be there at the end, also after an error. The same holds for each
         path, a person's own link too, that reads as before once _restore() is done. One that is gone comes back as a
         file (place), and new links on the way go. So does one that a link leads elsewhere now, one that is still as the
-        stage left it, and one with a text that before or HEAD has. Any other text can be what a person saved while this
-        ran, and stays."""
+        stage left it, and one with a text that before has or that _restore() can have from HEAD. Any other text can be
+        what a person saved while this ran, and stays."""
         def reads(p: str) -> bool:
             return _state_bytes(self.repo / p) == before[p]
 
         def written(path: Path) -> int | None:
             """The time of the last write to the file that path leads to."""
             with contextlib.suppress(OSError):
-                return os.stat(path).st_mtime_ns
+                return os.stat(path).st_mtime_ns if path.is_file() else None
             return None
 
         def harmed(p: str) -> bool:
@@ -1872,14 +1872,15 @@ class Runner:
         behind = [f"{p}/" for p, was in before.items() if isinstance(was, _Link)]  # held out: _restore() has the rules
         had = {p for p, was in before.items() if isinstance(was, bytes) and not _under(p, behind)}
         mine = {p for p in had - before.ends.keys() if after.get(p) == before[p] or p in paths or reads(p)}
-        back, left = set(), {written(self.repo / p) for p in paths}
+        back, left, own = set(), {written(self.repo / p) for p in paths}, set()
         try:
             self._restore(before, paths)
+            own = before.keys()  # these came from before, so HEAD's text in one of them is a save
         finally:
             texts = {None, *(getattr(was, "content", was) for was in before.values())}
             with contextlib.suppress(OSError, StageError, subprocess.TimeoutExpired):  # git can be what failed
-                names = {*self._git("ls-tree", "-r", "-z", "--name-only", "HEAD").split("\0")} & {*after}
-                gits = {p: _state_bytes(self.repo / p) for p in names if not _is_link(self.repo / p)}
+                names = {*self._git("ls-tree", "-r", "-z", "--name-only", "HEAD").split("\0")} & {*after} - own
+                gits = {p: _state_bytes(self.repo / p) for p in filter(_encodes, names) if not _is_link(self.repo / p)}
                 # asked after the read, so that a file that a person saves in between counts as changed
                 changed = {*self._git("diff", "--name-only", "-z", "--no-renames", "HEAD", "--").split("\0")}
                 texts |= {text for p, text in gits.items() if p not in changed}
@@ -2765,7 +2766,7 @@ class Runner:
         proc = self._git_proc(*args, env=env)
         if proc.returncode != 0:
             raise StageError(f"git {' '.join(args)} failed: {(proc.stderr or proc.stdout).strip()}")
-        return proc.stdout.strip()
+        return proc.stdout if "-z" in args else proc.stdout.strip()  # a path in a -z list can start with a space
 
     def _git_proc(self, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
         if self._bend_lease is not None:
@@ -3195,6 +3196,14 @@ def _is_link(path: Path) -> bool:
     except OSError:
         return False
     return stat.S_ISLNK(found.st_mode) or getattr(found, "st_reparse_tag", 0) == 0xA0000003  # a mount point
+
+
+def _encodes(p: str) -> bool:
+    """The locale's encoding has the name p. os.lstat() raises for one that it lacks, which reads as a missing file."""
+    try:
+        return bool(os.fsencode(p))
+    except UnicodeEncodeError:
+        return False
 
 
 def _links_to(repo: Path, paths: Iterable[str]) -> list[str]:

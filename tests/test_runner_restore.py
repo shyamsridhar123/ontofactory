@@ -1061,11 +1061,38 @@ def test_an_edit_that_an_agent_moved_and_changed_comes_back_after_an_error(runne
     assert new.read_text() == "changed by the agent\n" if allowed else not new.exists()
 
 
-def test_an_edit_that_an_agent_took_back_comes_back_when_the_file_is_in_use_at_first(runner, monkeypatch):
-    """The file then has git's text, and no snapshot has that. On Windows a scanner can hold a new file for a moment."""
+@pytest.mark.parametrize("theirs", [False, True])
+def test_an_edit_comes_back_when_git_lists_a_name_that_the_locale_lacks(runner, monkeypatch, theirs):
+    """os.lstat() raises for such a name, whether a person or an agent changed that file. No encoding has the name here,
+    but Windows takes it."""
+    git_proc, (edit, other) = runner._git_proc, (runner.repo / PERSONS[0], runner.repo / AGENTS[0])
+
+    def listed(*args, **more):
+        proc = git_proc(*args, **more)
+        proc.stdout = proc.stdout.replace(AGENTS[0], "\ud800")
+        return proc
+    monkeypatch.setattr(runner, "_git_proc", listed)
+    edit.write_text("a person's edit\n")
+    if theirs:
+        other.write_text("another edit\n")
+    before = runner._snapshot()
+    edit.write_text("changed by the agent\n")
+    other.write_text("changed by the agent\n")
+    with contextlib.nullcontext() if theirs or os.name == "nt" else pytest.raises(UnicodeEncodeError):
+        runner._undo(before)
+    assert edit.read_text() == "a person's edit\n"
+
+
+@pytest.mark.parametrize("link", [False, True], ids=["an agent took it back", "git brings its folder back"])
+def test_an_edit_comes_back_when_its_file_has_gits_text_and_is_in_use_at_first(runner, monkeypatch, link):
+    """No snapshot has that text. On Windows a scanner can hold a new file for a moment."""
     (edit := runner.repo / PERSONS[1]).write_text("a person's edit\n")
     before, restore = runner._snapshot(), runner._restore
-    git(runner.repo, "checkout", "HEAD", "--", PERSONS[1])
+    if link:
+        edit.parent.rename(runner.repo / "new")
+        lead(edit.parent, runner.repo / "new")
+    else:
+        git(runner.repo, "checkout", "HEAD", "--", PERSONS[1])
 
     def in_use(file, content):
         raise PermissionError(f"another process holds {file} open")
@@ -1420,14 +1447,16 @@ def test_an_edit_that_is_cut_off_is_named_and_costs_no_other_edit(runner, monkey
     assert other.read_text() == "a person's other edit\n" and edit.read_bytes() == half
 
 
-def save_meanwhile(runner, monkeypatch, *saved, text="saved meanwhile\n"):
-    """A person saves these files right after Runner._restore()."""
+def save_meanwhile(runner, monkeypatch, *saved, text="saved meanwhile\n", error=None):
+    """A person saves these files right after Runner._restore(), or right before its error."""
     restore = runner._restore
 
     def slow(*args):
         restore(*args)
         for file in saved:
             file.write_text(text)
+        if error:
+            raise error
     monkeypatch.setattr(runner, "_restore", slow)
 
 
@@ -1454,8 +1483,9 @@ def test_what_a_person_saves_during_the_put_back_stays(runner, tmp_path, monkeyp
     assert [file.read_text() for file in saved] == ["saved meanwhile\n"] * 3
 
 
-@pytest.mark.parametrize("own", [False, True], ids=["an agent's", "a person's own"])
-def test_what_a_person_saves_through_a_link_during_the_put_back_stays(runner, monkeypatch, own):
+@pytest.mark.parametrize("own, error", [(False, None), (True, None), (True, StageError("no git"))],
+                         ids=["an agent's", "a person's own", "a person's own, and an error"])
+def test_what_a_person_saves_through_a_link_during_the_put_back_stays(runner, monkeypatch, own, error):
     """An agent can move the folder of an edit and leave a link, where it may do that. It can also move the folder that
     a person's own link leads to, and then that link leads there again when the folder is back. One of the two files
     here is new, and only git's index has it."""
@@ -1470,9 +1500,10 @@ def test_what_a_person_saves_through_a_link_during_the_put_back_stays(runner, mo
     folder.rename(new)
     lead(folder, new)
     agents.write_text("made by the agent\n")
-    save_meanwhile(runner, monkeypatch, edit, added)
+    save_meanwhile(runner, monkeypatch, edit, added, error=error)
     if own:
-        runner._undo(before)
+        with pytest.raises(StageError, match="no git") if error else contextlib.nullcontext():
+            runner._undo(before)
     else:
         with pytest.raises(StageError, match="restored"):
             runner._guard_paths("agent", before, allowed=["app/", "new/"])
@@ -1524,6 +1555,55 @@ def test_what_a_person_saves_while_the_files_come_back_stays(runner, monkeypatch
     monkeypatch.setattr(Path, "write_bytes", slow)
     runner._undo(before)
     assert [edit.read_text() for edit in edits] == ["saved meanwhile\n"] * 2
+
+
+def test_what_a_person_saves_stays_when_it_is_what_git_has(runner, monkeypatch):
+    """They can take back their own edit."""
+    (edit := runner.repo / "own.txt").write_text("git's text\n")
+    git(runner.repo, "add", "-A")
+    git(runner.repo, "commit", "-q", "-m", "a file of the person's")
+    edit.write_text("a person's edit\n")
+    before = runner._snapshot()
+    (runner.repo / AGENTS[0]).write_text("made by the agent\n")
+    save_meanwhile(runner, monkeypatch, edit, text="git's text\n")
+    runner._undo(before)
+    assert edit.read_text() == "git's text\n"
+
+
+def test_edits_moved_over_files_whose_names_start_with_a_space_are_not_lost(runner, monkeypatch):
+    """The agent leaves links. One edit comes back, and what a person saves through the other link stays. git lists
+    " 0.txt" first when it lists what HEAD has, and " 1.txt" when it lists what changed."""
+    edits, names = [runner.repo / path for path in PERSONS], (" 0.txt", " 1.txt")
+    for name in names:
+        (runner.repo / name).write_text("git's text\n")
+    git(runner.repo, "add", "-A")
+    git(runner.repo, "commit", "-q", "-m", "names that start with a space")
+    for edit in edits:
+        edit.write_text("a person's edit\n")
+    before = runner._snapshot()
+    for edit, name in zip(edits, names):
+        edit.replace(runner.repo / name)
+        lead(edit, runner.repo / name)
+    save_meanwhile(runner, monkeypatch, edits[1])
+    runner._undo(before)
+    assert [edit.read_text() for edit in edits] == ["a person's edit\n", "saved meanwhile\n"]
+
+
+def test_what_a_person_saves_when_something_in_its_folder_changes_stays(runner, monkeypatch):
+    """An agent's link leads to that folder. The folder's time, which is that of the save here, says nothing about when
+    the agent wrote."""
+    (edit := runner.repo / PERSONS[1]).write_text("a person's edit\n")
+    before, snapshot = runner._snapshot(), runner._snapshot
+    lead(runner.repo / "link", "app/i")
+
+    def slow():
+        found = snapshot()
+        edit.write_text("saved meanwhile\n")
+        os.utime(edit.parent, ns=(edit.stat().st_mtime_ns,) * 2)
+        return found
+    monkeypatch.setattr(runner, "_snapshot", slow)
+    runner._undo(before)
+    assert edit.read_text() == "saved meanwhile\n"
 
 
 def test_a_file_that_an_editor_empties_before_it_writes_stays_empty(runner, monkeypatch):
