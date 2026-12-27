@@ -1830,6 +1830,47 @@ def test_a_fingerprint_takes_the_type_from_the_part_of_the_pytest_output_that_ho
     assert fp(*short, summary=[failed]) == x
 
 
+def test_pytest_fingerprint_ignores_captured_reports_and_other_failures():
+    from ontofactory.lifecycle.runner import failure_fingerprint
+
+    output = """==================== FAILURES ====================
+____________________ test_outer ____________________
+/tmp/my lib/test_outer.py:12: LookupError
+-------------------- Captured stdout call --------------------
+==================== FAILURES ====================
+____________________ test_inner ____________________
+test_inner.py:3: KeyError
+==================== short test summary info ====================
+FAILED test_inner.py::test_inner - KeyError
+==================== short test summary info ====================
+FAILED test_outer.py::test_outer - LookupError"""
+    assert failure_fingerprint("tests", output) == "tests|test_outer.py::test_outer|LookupError"
+
+    xpass = """==================== FAILURES ====================
+____________________ test_xpass ____________________
+[XPASS(strict)] fixed
+____________________ test_other ____________________
+test_outer.py:42: ValueError
+==================== short test summary info ====================
+FAILED test_outer.py::test_xpass
+FAILED test_outer.py::test_other - ValueError"""
+    assert failure_fingerprint("tests", xpass) == "tests|test_outer.py::test_xpass"
+    assert failure_fingerprint("tests", "FAILED test_example.py::test_example") == "tests|test_example.py::test_example"
+
+
+def test_unittest_fingerprint_uses_the_report_and_keeps_the_first_traceback_type():
+    from ontofactory.lifecycle.runner import failure_fingerprint
+
+    header = "ERROR: test_real (example.Tests.test_real)"
+    printed = "ERROR: test_printed (example.Tests.test_printed)\n"
+    for exception in ("StopIteration", "SystemExit: 3", "subprocess.TimeoutExpired: timed out"):
+        actual = failure_fingerprint("tests", printed + unittest_report(header, exception))
+        assert actual == f"tests|example.Tests.test_real|{exception.split(':')[0]}"
+    chained = "KeyError: 'a'\n\nDuring handling of the above exception, another exception occurred:\n\n"
+    chained += "Traceback (most recent call last):\n    raise ValueError\nValueError"
+    assert failure_fingerprint("tests", unittest_report(header, chained)) == "tests|example.Tests.test_real|KeyError"
+
+
 def test_tail_strips_terminal_colour_codes():
     """Regression (2026-11-26, Larkspur LFS-3): bench's coloured test report leaked escape codes into the receipt."""
     from ontofactory.lifecycle.runner import _tail

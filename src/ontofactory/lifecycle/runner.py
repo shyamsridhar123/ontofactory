@@ -2950,8 +2950,31 @@ def failure_excerpt(output: str, limit: int = 10) -> str:
 _FAILED_TEST = re.compile(r"(FAILED|ERROR) (\S+?\.py(?:::.*?)?)(?= - |$)")  # a test id in pytest's short test summary
 # unittest's line above the traceback of a failure, `ERROR: test_x (module.Class.test_x)`; some runners print no colon
 _UNITTEST_TEST = re.compile(r"(?:FAIL|ERROR):?\s+(\w+) \(([\w.]+)\)")
-_CRASH_LINE = re.compile(r"\S+\.py:\d+: ([A-Za-z_][\w.]*)")  # pytest's `path:line: ExceptionType` under a failure
+_CRASH_LINE = re.compile(r".+\.py:\d+: ([A-Za-z_][\w.]*)")  # pytest's path:line: ExceptionType
 _RULE = re.compile(r"={3,}(?: (.+?) =+)?")  # a pytest banner such as `=== FAILURES ===`, or unittest's line of =
+_PYTEST_TEST_HEADER = re.compile(r"_{3,} .+ _{3,}")
+_UNINDENTED_EXCEPTION = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?::.*)?")
+
+
+def _pytest_report(lines: list[str], banner: str) -> list[str]:
+    """The first test report in a pytest section, before captured nested reports."""
+    start = next((n for n, line in enumerate(lines) if (rule := _RULE.fullmatch(line)) and rule[1] == banner), None)
+    if start is None:
+        return lines
+    part = _until_rule(lines[start + 1:])
+    headers = [n for n, line in enumerate(part) if _PYTEST_TEST_HEADER.fullmatch(line)]
+    return part[:headers[1]] if len(headers) > 1 else part
+
+
+def _unittest_exception(lines: list[str]) -> str:
+    """Read the first exception from a traceback without mistaking source lines for types."""
+    started = False
+    for line in lines:
+        if line == "Traceback (most recent call last):":
+            started = True
+        elif started and _UNINDENTED_EXCEPTION.fullmatch(line):
+            return line.split(":", 1)[0]
+    return ""
 
 
 def failure_fingerprint(check: str, output: str = "") -> str:
@@ -2962,18 +2985,25 @@ def failure_fingerprint(check: str, output: str = "") -> str:
     line that failure_excerpt keeps, with pytest's `E` marker taken off. Without a test id, the whole output gives the
     type. No message, line number or other output text goes in, so one failure keeps one fingerprint across attempts
     and items."""
-    lines = [line.strip() for line in _ANSI.sub("", output).splitlines()]
-    test, part = "", lines
-    if found := next(filter(None, map(_FAILED_TEST.match, lines)), None):
-        # the FAILURES or ERRORS part of the output holds its tests in the order of the summary
+    raw = _ANSI.sub("", output).splitlines()
+    lines = [line.strip() for line in raw]
+    summaries = [n for n, line in enumerate(lines)
+                 if (rule := _RULE.fullmatch(line)) and rule[1] == "short test summary info"]
+    summary = lines[summaries[-1] + 1:] if summaries else lines
+    test, part, unittest_type = "", lines, ""
+    if found := next(filter(None, map(_FAILED_TEST.match, summary)), None):
         test, banner = found[2], "FAILURES" if found[1] == "FAILED" else "ERRORS"
-        start = next((n for n, line in enumerate(lines) if (rule := _RULE.fullmatch(line)) and rule[1] == banner), None)
-        part = lines if start is None else _until_rule(lines[start + 1:])
-    elif found := next(filter(None, map(_UNITTEST_TEST.match, lines)), None):
-        name, test = found[1], found[2]
-        test = test if test.endswith(f".{name}") else f"{test}.{name}"  # before Python 3.11 the id has no method name
-        part = _until_rule(lines[lines.index(found.string) + 1:])
-    error = (next((m[1] for m in map(_CRASH_LINE.fullmatch, part) if m), "")
+        part = _pytest_report(lines[:summaries[-1]] if summaries else lines, banner)
+    else:
+        for n, line in enumerate(lines[1:], 1):
+            rule = _RULE.fullmatch(lines[n - 1])
+            if rule and rule[1] is None and (found := _UNITTEST_TEST.fullmatch(line)):
+                name, test = found[1], found[2]
+                test = test if test.endswith(f".{name}") else f"{test}.{name}"
+                part = _until_rule(lines[n + 1:])
+                unittest_type = _unittest_exception(raw[n + 1:n + 1 + len(part)])
+                break
+    error = (unittest_type or next((m[1] for m in map(_CRASH_LINE.fullmatch, part) if m), "")
              or next((m[0] for m in (_EXCEPTION_LINE.match(re.sub(r"^E\s+", "", x)) for x in part) if m), ""))
     return "|".join((check, test, error)).rstrip("|")
 
