@@ -13,7 +13,7 @@ import pytest
 
 from ontofactory.config import Config
 from ontofactory.lifecycle import runner as runner_mod
-from ontofactory.lifecycle.runner import Runner, StageError, _is_link
+from ontofactory.lifecycle.runner import Runner, StageError, _is_link, _remove
 from test_lifecycle_runner import git
 
 AGENTS = ("z[1].txt", "app/[id]/page.tsx")  # the agent changes these
@@ -470,11 +470,11 @@ def test_an_edit_elsewhere_comes_back_when_a_held_out_link_cannot(runner, folder
     assert edit.read_text() == "a person's edit\n" and listing(*folders) == before
 
 
-def held_open(call, name):
+def held_open(call, name, error=StageError):
     """call, which fails for the path that ends in name, as when another process holds that file open."""
     def locked(*args, **kwargs):
         if str(args[-1]).endswith(name):
-            raise StageError(f"another process holds {name} open")
+            raise error(f"another process holds {name} open")
         return call(*args, **kwargs)
     return locked
 
@@ -851,6 +851,20 @@ def test_what_a_person_had_in_the_place_of_gits_comes_back(runner, folders, monk
     assert (app / own).read_text() == "a person's own file\n" and listing(*folders) == others
 
 
+def test_a_persons_folder_that_an_agent_may_change_comes_back_in_the_place_of_gits_link(runner, folders):
+    """When the agent makes the folder above a repository of its own, git brings its link back with that folder. The
+    link leads to another file with the name of the person's, and that one stays."""
+    (link := git_link(runner, folders[0])).unlink()
+    link.mkdir()
+    (own := link / "data.txt").write_text("a person's own file\n")
+    before, others = runner._snapshot(), listing(*folders)
+    git(runner.repo, "rm", "-rq", "--cached", "app")
+    git(runner.repo, "init", "-q", "app")
+    with pytest.raises(StageError, match="restored"):
+        runner._guard_paths("agent", before, allowed=["app/link/"])
+    assert own.read_text() == "a person's own file\n" and listing(*folders) == others
+
+
 def test_a_persons_copy_in_the_place_of_gits_link_costs_no_edit(runner):
     """A person can have a copy of a file in the place of git's link to that file, and an edit in the file. An agent can
     undo the edit and move the folder with the copy. Then git's link reads like the copy when it comes back with the
@@ -961,3 +975,645 @@ def test_what_is_behind_a_held_out_link_comes_back_only_where_it_was(runner, tmp
         assert data.read_text() == "built\n"
     assert other.read_text() == "a person's file\n"
     assert os.readlink(link) == str(Path("../build/data.txt"))
+
+
+@pytest.mark.parametrize("put_back", ["_undo", "_guard_paths"])
+@pytest.mark.parametrize("change", ["leave a link", pytest.param("change its case", marks=WINDOWS)])
+def test_a_persons_edit_comes_back_from_a_new_name(runner, change, put_back):
+    """An agent can rename a file that has a person's edit and leave a link to the new name in its place. On Windows it
+    can also change only the case of the name. The old name then reads as before, so no list of changed paths has it,
+    and until 2026-12-26 the edit went with the new name. A person's own link to the file stays a link."""
+    (mine := runner.repo / PERSONS[0]).write_text("a person's edit\n")
+    if change == "leave a link":
+        lead(runner.repo / "own.txt", mine.name)
+    before, were, names = runner._snapshot(), files(runner.repo), sorted(os.listdir(runner.repo))
+    if change == "leave a link":
+        mine.rename(mine.with_name("zzz.txt"))
+        lead(mine, "zzz.txt")
+    else:
+        git(runner.repo, "mv", mine.name, mine.name.upper())
+    if put_back == "_undo":
+        runner._undo(before)
+    else:
+        with pytest.raises(StageError, match="restored"):
+            runner._guard_paths("agent", before, allowed=["specs/"])
+    assert files(runner.repo) == were and sorted(os.listdir(runner.repo)) == names
+
+
+@pytest.mark.parametrize("error", [False, True], ids=["no error", "an error after that"])
+def test_an_edit_that_an_agent_renamed_over_another_one_comes_back(runner, error):
+    """The new name can be that of another file with a person's edit. That edit comes back, and so does the one that was
+    renamed, also when the runner stops at a path after that. A person's own link to that path stays a link."""
+    mine, other = (runner.repo / path for path in PERSONS)
+    mine.write_text("a person's edit\n")
+    other.write_text("another edit of theirs\n")
+    lead(runner.repo / "zz.txt", AGENTS[0])  # by name after that path
+    before, were = runner._snapshot(), files(runner.repo)
+    mine.replace(other)
+    lead(mine, PERSONS[1])
+    (runner.repo / AGENTS[0]).write_text("made by the agent\n")  # by name after both
+    if error:
+        (runner.repo / ".git" / "index.lock").touch()
+        were[runner.repo / AGENTS[0]] = "made by the agent\n"
+    with pytest.raises(StageError, match="index.lock") if error else contextlib.nullcontext():
+        runner._undo(before)
+    assert files(runner.repo) == were
+
+
+@pytest.mark.parametrize("edited, text", [(True, "another text\n"), (False, "another text\n"), (True, "")],
+                         ids=["an edit", "git's text", "an empty file"])
+def test_an_edit_renamed_over_a_file_that_an_agent_may_change_comes_back(runner, edited, text):
+    """The agent also makes the folder above that file a repository of its own. The runner puts that folder back with
+    what the file had, a person's edit or git's text. The old name of the first edit, a link now, then reads that."""
+    mine, other = (runner.repo / path for path in PERSONS)
+    other.write_text(text)
+    if not edited:
+        git(runner.repo, "commit", "-q", "-a", "-m", "another text")
+    mine.write_text("a person's edit\n")
+    before = runner._snapshot()
+    mine.replace(other)
+    lead(mine, PERSONS[1])
+    git(runner.repo, "rm", "-rq", "--cached", "app")
+    git(runner.repo, "init", "-q", "app")
+    with pytest.raises(StageError, match="restored"):
+        runner._guard_paths("agent", before, allowed=["app/i/"])
+    assert mine.read_text() == "a person's edit\n" and other.read_text() == text
+
+
+@pytest.mark.parametrize("error, allowed", [(OSError("no git"), ["zzz.txt"]), (StageError("no git"), ["zzz.txt"]),
+                                            (subprocess.TimeoutExpired("no git", 1), [])],
+                         ids=["no start", "an error", "a timeout, and the new name may not stay"])
+def test_an_edit_that_an_agent_moved_and_changed_comes_back_after_an_error(runner, monkeypatch, error, allowed):
+    """The agent leaves a link to the new name. When git stops working at a path before that link, the runner does not
+    write through the link. The edit comes back in its place, and the agent's file stays where it may be."""
+    def fails(*args):
+        raise error
+    (mine := runner.repo / PERSONS[0]).write_text("a person's edit\n")
+    before = runner._snapshot()
+    (runner.repo / AGENTS[1]).write_text("made by the agent\n")  # by name before the edit
+    mine.unlink()
+    (new := runner.repo / "zzz.txt").write_text("changed by the agent\n")
+    lead(mine, new.name)
+    monkeypatch.setattr(runner, "_git", fails)
+    with pytest.raises(type(error), match="no git"):
+        runner._guard_paths("agent", before, allowed=allowed)
+    assert mine.read_text() == "a person's edit\n"
+    assert new.read_text() == "changed by the agent\n" if allowed else not new.exists()
+
+
+@pytest.mark.parametrize("theirs", [False, True])
+def test_an_edit_comes_back_when_git_lists_a_name_that_the_locale_lacks(runner, monkeypatch, theirs):
+    """os.lstat() raises for such a name, whether a person or an agent changed that file. No encoding has the name here,
+    but Windows takes it."""
+    git_proc, (edit, other) = runner._git_proc, (runner.repo / PERSONS[0], runner.repo / AGENTS[0])
+
+    def listed(*args, **more):
+        proc = git_proc(*args, **more)
+        proc.stdout = proc.stdout.replace(AGENTS[0], "\ud800")
+        return proc
+    monkeypatch.setattr(runner, "_git_proc", listed)
+    edit.write_text("a person's edit\n")
+    if theirs:
+        other.write_text("another edit\n")
+    before = runner._snapshot()
+    edit.write_text("changed by the agent\n")
+    other.write_text("changed by the agent\n")
+    with contextlib.nullcontext() if theirs or os.name == "nt" else pytest.raises(UnicodeEncodeError):
+        runner._undo(before)
+    assert edit.read_text() == "a person's edit\n"
+
+
+@pytest.mark.parametrize("link", [False, True], ids=["an agent took it back", "git brings its folder back"])
+def test_an_edit_comes_back_when_its_file_has_gits_text_and_is_in_use_at_first(runner, monkeypatch, link):
+    """No snapshot has that text. On Windows a scanner can hold a new file for a moment."""
+    (edit := runner.repo / PERSONS[1]).write_text("a person's edit\n")
+    before, restore = runner._snapshot(), runner._restore
+    if link:
+        edit.parent.rename(runner.repo / "new")
+        lead(edit.parent, runner.repo / "new")
+    else:
+        git(runner.repo, "checkout", "HEAD", "--", PERSONS[1])
+
+    def in_use(file, content):
+        raise PermissionError(f"another process holds {file} open")
+
+    def slow(*args):
+        with monkeypatch.context() as held:
+            held.setattr(Path, "write_bytes", in_use)
+            restore(*args)
+    monkeypatch.setattr(runner, "_restore", slow)
+    with pytest.raises(PermissionError, match="page.tsx"):
+        runner._undo(before)
+    assert edit.read_text() == "a person's edit\n"
+
+
+def test_an_edit_that_an_agent_moved_over_the_file_behind_a_held_out_link_comes_back(runner, tmp_path):
+    """The held-out text comes back there, and the edit's old name, a link now, then reads that text."""
+    mine, link, kept = runner.repo / PERSONS[0], runner.repo / "heldout" / "test.txt", tmp_path / "kept.txt"
+    runner.config.tests.heldout_paths = ["heldout/"]
+    kept.write_text("held out\n")
+    link.parent.mkdir()
+    lead(link, kept)
+    mine.write_text("a person's edit\n")
+    before = runner._snapshot()
+    mine.replace(kept)
+    lead(mine, kept)
+    runner._undo(before)
+    assert mine.read_text() == "a person's edit\n" and link.read_text() == kept.read_text() == "held out\n"
+
+
+def test_an_edit_is_named_when_a_persons_own_link_leads_to_another_edit_that_came_back(runner, tmp_path):
+    """An agent can lead that link to the folder of the other edit, and leave a link there to a path that git ignores.
+    The first edit is then written through both links, and over the other one. Once that one is back as a file, the
+    name of the first edit reads it, so the error names the first one. Its text is still where it was."""
+    mine, other, store = runner.repo / PERSONS[1], runner.repo / AGENTS[1], tmp_path / "store"
+    (ignored := runner.repo / ".git" / "info" / "exclude").parent.mkdir(exist_ok=True)
+    ignored.write_text("new.txt\n")
+    mine.parent.rename(store)
+    lead(mine.parent, store)
+    mine.write_text("a person's edit\n")
+    other.write_text("another edit of theirs\n")
+    before = runner._snapshot()
+    other.rename(runner.repo / "new.txt")
+    lead(other, "../../new.txt")
+    mine.parent.unlink()
+    lead(mine.parent, other.parent)
+    with pytest.raises(StageError, match="could not put back what a person had in app/i/page.tsx$"):
+        runner._undo(before)
+    assert (store / mine.name).read_text() == "a person's edit\n" and other.read_text() == "another edit of theirs\n"
+
+
+@pytest.mark.parametrize("change", [False, True])
+@pytest.mark.parametrize("keep", [None, lead, pytest.param(junction, marks=WINDOWS)])
+def test_two_edits_that_an_agent_makes_one_file_both_come_back(runner, folders, keep, change):
+    """An agent can put a link to a file with a person's edit in the place of another such file, and change the first
+    one too. The other file's edit is written back through that link, so the first one comes back after it. A link or
+    junction of the person's own that leads to one of the two stays, also one that git ignores."""
+    mine, other = (runner.repo / path for path in PERSONS)
+    if keep:
+        shutil.rmtree(other.parent)
+        keep(other.parent, folders[1])
+        (ignored := runner.repo / ".git" / "info" / "exclude").parent.mkdir(exist_ok=True)
+        ignored.write_text("app/i\n")
+    mine.write_text("a person's edit\n")
+    other.write_text("another edit of theirs\n")
+    lead(runner.repo / "own.txt", mine.name)  # by name before the file
+    before, were = runner._snapshot(), files(runner.repo, folders[1])
+    mine.unlink()
+    lead(mine, PERSONS[1])
+    if change:
+        other.write_text("made by the agent\n")
+    runner._undo(before)
+    assert files(runner.repo, folders[1]) == were
+
+
+@WINDOWS
+def test_an_edit_that_an_agent_leads_a_junction_to_stays(runner):
+    """git goes through a junction in the place of its folder, and writes its file over the edit of that name there."""
+    edit, gits = runner.repo / PERSONS[1], runner.repo / AGENTS[1]
+    edit.write_text("a person's edit\n")
+    before = runner._snapshot()
+    shutil.rmtree(gits.parent)
+    junction(gits.parent, edit.parent)
+    runner._undo(before)
+    assert edit.read_text() == "a person's edit\n"
+
+
+@pytest.mark.parametrize("own", [False, True])
+def test_an_edit_comes_back_when_its_name_leads_to_what_git_puts_back(runner, tmp_path, own):
+    """An agent can move an edit to a path that git ignores, and lead its old name there through a link in the place of
+    a file of git's. Once git has put that file back, the old name reads it. The edit is then back where it was. When it
+    was behind a person's own link, the error names it, since that link still leads elsewhere."""
+    edit, gits = runner.repo / PERSONS[1], runner.repo / AGENTS[1]
+    (ignored := runner.repo / ".git" / "info" / "exclude").parent.mkdir(exist_ok=True)
+    ignored.write_text("new.txt\n")
+    if own:
+        edit.parent.rename(tmp_path / "store")
+        lead(edit.parent, tmp_path / "store")
+    edit.write_text("a person's edit\n")
+    before = runner._snapshot()
+    edit.rename(runner.repo / "new.txt")
+    gits.unlink()
+    lead(gits, "../../new.txt")
+    if own:
+        edit.parent.unlink()
+    lead(*(edit.parent, gits.parent) if own else (edit, gits))
+    with pytest.raises(StageError, match="had in app/i/page.tsx$") if own else contextlib.nullcontext():
+        runner._undo(before)
+    assert (tmp_path / "store" / edit.name if own else edit).read_text() == "a person's edit\n"
+    assert gits.read_text() == "committed\n" and not _is_link(gits)
+
+
+def test_what_a_persons_own_link_read_comes_back_when_an_agent_led_it_to_another_edit(runner):
+    """It comes back as a file, and the other edit comes back too."""
+    mine, other, link = runner.repo / PERSONS[0], runner.repo / PERSONS[1], runner.repo / "own.txt"
+    mine.write_text("a person's edit\n")
+    other.write_text("another edit of theirs\n")
+    lead(link, mine.name)
+    before = runner._snapshot()
+    link.unlink()
+    lead(link, PERSONS[1])
+    runner._undo(before)
+    assert link.read_text() == mine.read_text() == "a person's edit\n" and not _is_link(link)
+    assert other.read_text() == "another edit of theirs\n"
+
+
+def test_each_file_comes_back_when_a_link_to_their_new_folder_goes(runner):
+    """An agent can move a folder and leave a link to it where it may change files. When one of the new names has to go,
+    so does the link, and the other files that a person had there come back as well. So does what their own link reads,
+    as a file."""
+    (own := runner.repo / "app" / "i" / "own.txt").write_text("a person's new file\n")
+    (edit := runner.repo / PERSONS[1]).write_text("a person's edit\n")
+    lead(own.with_name("link.txt"), "../../z1.txt")
+    before = runner._snapshot()
+    edit.parent.rename(runner.repo / "app" / "moved")
+    lead(edit.parent, "moved")
+    with pytest.raises(StageError, match="change: app/moved/page.tsx; they were restored"):
+        runner._guard_paths("agent", before, allowed=["app/i", "app/moved/own.txt", "app/moved/link.txt"])
+    assert own.read_text() == "a person's new file\n" and edit.read_text() == "a person's edit\n"
+    assert own.with_name("link.txt").read_text() == "committed\n"
+    assert not (runner.repo / "app" / "moved" / "page.tsx").exists()
+
+
+@pytest.mark.parametrize("how", ["copy", "take", "leave a link", "change", "write later", "allow the copies"])
+@pytest.mark.parametrize("make", [lead, pytest.param(junction, marks=WINDOWS)])
+def test_edits_behind_a_persons_own_link_come_back(runner, tmp_path, make, how):
+    """A person's own link to a folder can lead to their edits, and a link of theirs in that folder to more. An agent
+    can lead the first link elsewhere and copy or take the edits there. The edits are then back where they were, as
+    files. The error names each path that reads otherwise, since the first link still leads elsewhere. When the agent
+    changed one of the edits first, or a person wrote there later, that text stays, and the edits come back in the place
+    of the first link, also when the agent may keep the copies. The second link stays, and what is intact where it was
+    is not written again."""
+    here, place, other = runner.repo / "app" / "i", tmp_path / "store", runner.repo / AGENTS[1]
+    edits = {"a.tsx": "an edit\n", "in/b.tsx": "an edit behind both links\n", "page.tsx": "a person's edit\n"}
+    (here / "in").mkdir()
+    for name in edits:
+        (here / name).write_text("committed\n")
+    git(runner.repo, "add", ".")
+    git(runner.repo, "commit", "-q", "-m", "more")
+    for folder, to in ((here / "in", tmp_path / "far"), (here, place)):
+        folder.rename(to)
+        make(folder, to)
+    for name, edit in edits.items():
+        (here / name).write_text(edit)
+    other.write_text("another text\n")  # an edit of the person's too, which reads as what comes later below
+    before, written = runner._snapshot(), (place / "a.tsx").stat().st_mtime_ns
+    if how == "change":
+        (here / "page.tsx").write_text("another text\n")
+    elif how == "take":
+        (here / "page.tsx").replace(other)
+    elif how == "leave a link":
+        (here / "page.tsx").rename(tmp_path / "taken.tsx")
+        lead(here / "page.tsx", tmp_path / "taken.tsx")
+    else:
+        shutil.copytree(here, other.parent, dirs_exist_ok=True)
+    _remove(here)
+    make(here, other.parent)
+    if how in ("write later", "allow the copies"):
+        (place / "page.tsx").write_text("another text\n")
+    if how in ("change", "write later", "allow the copies"):
+        back = here
+        if how == "allow the copies":
+            with pytest.raises(StageError, match="restored"):
+                runner._guard_paths("agent", before, allowed=["app/[id]/a.tsx", "app/[id]/in"])
+        else:
+            runner._undo(before)
+        assert (place / "page.tsx").read_text() == "another text\n"
+    else:
+        back = place
+        named = "app/i/a.tsx, app/i/in/b.tsx, app/i/page.tsx" if how == "copy" else "app/i/page.tsx"
+        with pytest.raises(StageError, match=f"could not put back what a person had in {named}$"):
+            runner._undo(before)
+    assert {name: (back / name).read_text() for name in edits} == edits
+    assert other.read_text() == "another text\n" and _is_link(place / "in") and not _is_link(place / "page.tsx")
+    assert (place / "a.tsx").stat().st_mtime_ns == written
+
+
+def test_an_edit_behind_a_persons_own_link_that_a_new_rule_hides_comes_back(runner, tmp_path):
+    """git does not list the link any more, so it goes like a path that is not as before. The edit comes back in its
+    place, as a file."""
+    (edit := runner.repo / PERSONS[1]).parent.rename(tmp_path / "store")
+    lead(edit.parent, tmp_path / "store")
+    edit.write_text("a person's edit\n")
+    before = runner._snapshot()
+    (runner.repo / ".gitignore").write_text("/app/i\n")
+    runner._undo(before)
+    assert edit.read_text() == "a person's edit\n"
+
+
+@pytest.mark.parametrize("new", ["there", "above it", "to a third folder"])
+def test_a_link_in_the_place_of_the_folder_behind_a_persons_own_link_goes(runner, tmp_path, new):
+    """An agent can put it there and lead the person's own link to a folder that has another edit of theirs. Both edits
+    come back. The error names the first one, since the person's link still leads elsewhere. A new link above the folder
+    stays. Nothing is written through a new link, also when it leads to a third folder of theirs."""
+    edit, other, above = runner.repo / PERSONS[1], runner.repo / AGENTS[1], new == "above it"
+    (third := tmp_path / "third").mkdir()
+    (store := tmp_path / "apps" / other.parent.name).parent.mkdir()
+    edit.parent.rename(store)
+    lead(edit.parent, store)
+    edit.write_text("a person's edit\n")
+    other.write_text("another edit of theirs\n")
+    before = runner._snapshot()
+    shutil.rmtree(link := store.parent if above else store)
+    lead(link, other.parent.parent if above else third if new == "to a third folder" else other.parent)
+    edit.parent.unlink()
+    lead(edit.parent, other.parent)
+    with pytest.raises(StageError, match="could not put back what a person had in app/i/page.tsx$"):
+        runner._undo(before)
+    assert other.read_text() == "another edit of theirs\n" and _is_link(link) == above and not files(third)
+    assert above or files(store) == {store / "page.tsx": "a person's edit\n"}
+
+
+@pytest.mark.parametrize("copy", [False, True])
+def test_a_link_in_the_place_of_the_checkout_stays(runner, tmp_path, copy):
+    """An agent can move the checkout, or make a copy, and leave a link. An edit comes back through that link, since
+    without it no file would be left in the checkout."""
+    (edit := runner.repo / PERSONS[0]).write_text("a person's edit\n")
+    before = runner._snapshot()
+    edit.rename(edit.with_name("zzz.txt"))
+    lead(edit, "zzz.txt")
+    if copy:
+        shutil.copytree(runner.repo, tmp_path / "copy", symlinks=True)
+    runner.repo.rename(tmp_path / "moved")
+    lead(runner.repo, tmp_path / ("copy" if copy else "moved"))
+    runner._undo(before)
+    assert _is_link(runner.repo) and not _is_link(edit) and edit.read_text() == "a person's edit\n"
+
+
+def test_a_persons_own_link_that_reads_as_before_stays(runner, tmp_path):
+    """It is in a folder behind another link of theirs, which an agent led to a folder that has an edit of that name."""
+    mine, other, place = runner.repo / PERSONS[1], runner.repo / AGENTS[1], tmp_path / "store"
+    mine.with_name("own.txt").write_text("a person's edit\n")
+    mine.unlink()
+    lead(mine, "own.txt")
+    mine.parent.rename(place)
+    lead(mine.parent, place)
+    other.write_text("another edit of theirs\n")
+    before = runner._snapshot()
+    mine.parent.unlink()
+    lead(mine.parent, other.parent)
+    with pytest.raises(StageError, match="could not put back what a person had in app/i/page.tsx$"):
+        runner._undo(before)
+    assert other.read_text() == "another edit of theirs\n" and _is_link(place / mine.name)
+
+
+@pytest.mark.parametrize("above", [False, True])
+def test_an_edit_comes_back_in_a_folder_that_took_the_place_of_its_link(runner, tmp_path, above):
+    """An agent can put the folder behind a person's own link in the place of that link, and leave a link in its old
+    place, or nothing. Another link of theirs above the first one stays."""
+    edit, place = runner.repo / PERSONS[1], tmp_path / "store"
+    for folder, to in ((edit.parent, place), (runner.repo / "app", tmp_path / "apps"))[:1 + above]:
+        folder.rename(to)
+        lead(folder, to)
+    edit.write_text("a person's edit\n")
+    before = runner._snapshot()
+    edit.parent.unlink()
+    place.rename(edit.parent)
+    if not above:
+        lead(place, edit.parent)
+    edit.rename(runner.repo / "new.txt")
+    lead(edit, runner.repo / "new.txt")
+    runner._undo(before)
+    assert files(edit.parent) == {edit: "a person's edit\n"} and _is_link(runner.repo / "app") == above
+
+
+@pytest.mark.parametrize("how", ["delete the folder", "delete it and leave a link", "move the folder in",
+                                 "move the folder away", "rename the edit"])
+@pytest.mark.parametrize("make", [lead, pytest.param(junction, marks=WINDOWS)])
+def test_an_edit_comes_back_in_the_folder_behind_a_persons_own_link(runner, tmp_path, make, how):
+    """And the link stays. An agent can delete the folder, which Windows would also find in lower case, as the runner
+    compares names there. It can leave a link in its place, which goes when it leads to nothing or into the checkout.
+    When the folder is elsewhere now, that link stays, since the folder can have files that git does not list. An agent
+    can also rename the edit and leave a relative link, which Windows follows from the checkout when the person's own
+    link is a junction."""
+    edit, store = runner.repo / PERSONS[1], tmp_path / "My Store"
+    edit.parent.rename(store)
+    make(edit.parent, store)
+    edit.write_text("a person's edit\n")
+    (note := edit.with_name("note.txt")).write_text("git does not list this\n")
+    before, new, away = runner._snapshot(), runner.repo / "app" / "new.txt", how == "move the folder away"
+    if how.startswith("delete"):
+        shutil.rmtree(store)
+        if how == "delete it and leave a link":
+            lead(store, tmp_path / "nowhere")
+    elif how == "rename the edit":
+        edit.rename(new)
+        lead(edit, "../new.txt" if make is junction else new)
+    else:
+        if away:
+            edit.rename(new)
+            lead(edit, new)
+        moved = store.rename((tmp_path if away else runner.repo) / "moved")
+        lead(store, moved)
+    # the person's link is in the way of the first try when it leads nowhere
+    with pytest.raises(OSError) if how.startswith("delete") else contextlib.nullcontext():
+        runner._undo(before)
+    assert edit.read_text() == "a person's edit\n" and "My Store" in os.listdir(tmp_path)
+    assert _is_link(edit.parent) and not _is_link(edit) and _is_link(store) == away
+    assert not away or note.read_text() == "git does not list this\n"
+
+
+def test_an_edit_that_cannot_come_back_is_named(runner, monkeypatch):
+    edits = [runner.repo / path for path in PERSONS]
+    for edit in edits:
+        edit.write_text(f"a person's edit in {edit.name}\n")
+    before = runner._snapshot()
+    for edit in edits:
+        edit.rename(edit.with_name("zzz.txt"))
+        lead(edit, "zzz.txt")
+    monkeypatch.setattr(runner_mod, "_remove", held_open(runner_mod._remove, "page.tsx", PermissionError))
+    with pytest.raises(StageError, match="could not put back what a person had in app/i/page.tsx$"):
+        runner._undo(before)
+    assert edits[0].read_text() == "a person's edit in z1.txt\n"
+
+
+@pytest.mark.parametrize("half", [b"", b"a person's"], ids=["an empty file", "half a file"])
+def test_an_edit_that_is_cut_off_is_named_and_costs_no_other_edit(runner, monkeypatch, half):
+    """An agent puts a link to one edit in the place of another. The disk is full when the first one comes back."""
+    other, edit = (runner.repo / path for path in PERSONS)
+    other.write_text("a person's other edit\n")
+    edit.write_text("a person's edit\n")
+    before, write = runner._snapshot(), Path.write_bytes
+    other.unlink()
+    lead(other, PERSONS[1])
+
+    def full(self, data):
+        write(self, data if data != before[PERSONS[1]] else half)
+        if data == before[PERSONS[1]]:
+            raise OSError(28, "No space left on device")
+    monkeypatch.setattr(Path, "write_bytes", full)
+    with pytest.raises(StageError, match="could not put back what a person had in app/i/page.tsx$"):
+        runner._undo(before)
+    assert other.read_text() == "a person's other edit\n" and edit.read_bytes() == half
+
+
+def save_meanwhile(runner, monkeypatch, *saved, text="saved meanwhile\n", error=None):
+    """A person saves these files right after Runner._restore(), or right before its error."""
+    restore = runner._restore
+
+    def slow(*args):
+        restore(*args)
+        for file in saved:
+            file.write_text(text)
+        if error:
+            raise error
+    monkeypatch.setattr(runner, "_restore", slow)
+
+
+@pytest.mark.parametrize("link", [None, lead, pytest.param(junction, marks=WINDOWS)])
+def test_what_a_person_saves_during_the_put_back_stays(runner, tmp_path, monkeypatch, link):
+    """In an edit that they also saved while the agent ran, with the same text, once the edit from before is back, in an
+    edit that a link of an agent's and one of git's lead to, also behind a person's own link, and in a file that git
+    does not list any more."""
+    changed, edit, new = saved = [runner.repo / path for path in (*PERSONS, "new.txt")]
+    git_link(runner, "i/page.tsx")
+    if link:
+        edit.parent.rename(tmp_path / "store")
+        link(edit.parent, tmp_path / "store")
+    for file in saved:
+        file.write_text("a person's text\n")
+    before = runner._snapshot()
+    changed.write_text("saved meanwhile\n")
+    lead(runner.repo / "link.txt", PERSONS[1])
+    git(runner.repo, "rm", "-q", "--cached", "app/link")
+    (ignored := runner.repo / ".git" / "info" / "exclude").parent.mkdir(exist_ok=True)
+    ignored.write_text("new.txt\n")
+    save_meanwhile(runner, monkeypatch, *saved)
+    runner._undo(before)
+    assert [file.read_text() for file in saved] == ["saved meanwhile\n"] * 3
+
+
+@pytest.mark.parametrize("own, error", [(False, None), (True, None), (True, StageError("no git"))],
+                         ids=["an agent's", "a person's own", "a person's own, and an error"])
+def test_what_a_person_saves_through_a_link_during_the_put_back_stays(runner, monkeypatch, own, error):
+    """An agent can move the folder of an edit and leave a link, where it may do that. It can also move the folder that
+    a person's own link leads to, and then that link leads there again when the folder is back. One of the two files
+    here is new, and only git's index has it."""
+    edit, agents, new = runner.repo / PERSONS[1], runner.repo / AGENTS[0], runner.repo / "new"
+    (added := edit.with_name("added.txt")).write_text("a person's new file\n")
+    git(runner.repo, "add", "-N", "app/i/added.txt")
+    if own:
+        edit.parent.rename(runner.repo / "store")
+        lead(edit.parent, runner.repo / "store")
+    edit.write_text("a person's edit\n")
+    before, folder = runner._snapshot(), runner.repo / "store" if own else edit.parent
+    folder.rename(new)
+    lead(folder, new)
+    agents.write_text("made by the agent\n")
+    save_meanwhile(runner, monkeypatch, edit, added, error=error)
+    if own:
+        with pytest.raises(StageError, match="no git") if error else contextlib.nullcontext():
+            runner._undo(before)
+    else:
+        with pytest.raises(StageError, match="restored"):
+            runner._guard_paths("agent", before, allowed=["app/", "new/"])
+    assert edit.read_text() == added.read_text() == "saved meanwhile\n" and agents.read_text() == "committed\n"
+
+
+@pytest.mark.parametrize("change", ["put a folder there", pytest.param("change its case", marks=WINDOWS),
+                                    pytest.param("lead a junction to it", marks=WINDOWS)])
+def test_what_a_person_saves_in_a_file_with_a_new_name_during_the_put_back_stays(runner, monkeypatch, change):
+    """That name is in the list of changed paths and reads the save too. So the runner cannot take its text for git's
+    without asking git, not even for a name that git has."""
+    edit, gits, store = runner.repo / PERSONS[1], runner.repo / AGENTS[1], runner.repo / "store"
+    if change == "put a folder there":  # in the place of a link of the person's behind another one
+        (runner.repo / "app").rename(store)
+        (store / "i").rename(store / "deep")
+        lead(store / "i", "deep")
+        lead(runner.repo / "app", "store")
+    edit.write_text("a person's edit\n")
+    before = runner._snapshot()
+    if change == "put a folder there":
+        edit.parent.unlink()
+        edit.parent.mkdir()
+        edit.write_text("made by the agent\n")
+    elif change == "change its case":
+        git(runner.repo, "mv", PERSONS[1], "app/i/Page.tsx")
+    else:
+        shutil.rmtree(gits.parent)
+        junction(gits.parent, edit.parent)
+    save_meanwhile(runner, monkeypatch, edit)
+    runner._undo(before)
+    assert edit.read_text() == "saved meanwhile\n"
+
+
+def test_what_a_person_saves_while_the_files_come_back_stays(runner, monkeypatch):
+    """They come back one by one. A person saves the first one once it is back, and the second one before its turn."""
+    edits, write = [runner.repo / name for name in ("a.txt", "b.txt")], Path.write_bytes
+    for edit in edits:
+        edit.write_text("a person's file\n")
+    before = runner._snapshot()
+    for edit in edits:
+        edit.rename(edit.with_name(f"new-{edit.name}"))
+        lead(edit, f"new-{edit.name}")
+
+    def slow(file, content):
+        write(file, content)
+        monkeypatch.setattr(Path, "write_bytes", write)
+        for edit in edits:
+            edit.write_text("saved meanwhile\n")
+    monkeypatch.setattr(Path, "write_bytes", slow)
+    runner._undo(before)
+    assert [edit.read_text() for edit in edits] == ["saved meanwhile\n"] * 2
+
+
+def test_what_a_person_saves_stays_when_it_is_what_git_has(runner, monkeypatch):
+    """They can take back their own edit."""
+    (edit := runner.repo / "own.txt").write_text("git's text\n")
+    git(runner.repo, "add", "-A")
+    git(runner.repo, "commit", "-q", "-m", "a file of the person's")
+    edit.write_text("a person's edit\n")
+    before = runner._snapshot()
+    (runner.repo / AGENTS[0]).write_text("made by the agent\n")
+    save_meanwhile(runner, monkeypatch, edit, text="git's text\n")
+    runner._undo(before)
+    assert edit.read_text() == "git's text\n"
+
+
+def test_edits_moved_over_files_whose_names_start_with_a_space_are_not_lost(runner, monkeypatch):
+    """The agent leaves links. One edit comes back, and what a person saves through the other link stays. git lists
+    " 0.txt" first when it lists what HEAD has, and " 1.txt" when it lists what changed."""
+    edits, names = [runner.repo / path for path in PERSONS], (" 0.txt", " 1.txt")
+    for name in names:
+        (runner.repo / name).write_text("git's text\n")
+    git(runner.repo, "add", "-A")
+    git(runner.repo, "commit", "-q", "-m", "names that start with a space")
+    for edit in edits:
+        edit.write_text("a person's edit\n")
+    before = runner._snapshot()
+    for edit, name in zip(edits, names):
+        edit.replace(runner.repo / name)
+        lead(edit, runner.repo / name)
+    save_meanwhile(runner, monkeypatch, edits[1])
+    runner._undo(before)
+    assert [edit.read_text() for edit in edits] == ["a person's edit\n", "saved meanwhile\n"]
+
+
+def test_what_a_person_saves_when_something_in_its_folder_changes_stays(runner, monkeypatch):
+    """An agent's link leads to that folder. The folder's time, which is that of the save here, says nothing about when
+    the agent wrote."""
+    (edit := runner.repo / PERSONS[1]).write_text("a person's edit\n")
+    before, snapshot = runner._snapshot(), runner._snapshot
+    lead(runner.repo / "link", "app/i")
+
+    def slow():
+        found = snapshot()
+        edit.write_text("saved meanwhile\n")
+        os.utime(edit.parent, ns=(edit.stat().st_mtime_ns,) * 2)
+        return found
+    monkeypatch.setattr(runner, "_snapshot", slow)
+    runner._undo(before)
+    assert edit.read_text() == "saved meanwhile\n"
+
+
+def test_a_file_that_an_editor_empties_before_it_writes_stays_empty(runner, monkeypatch):
+    """The runner knows that text, since another file of the person's is empty. When it wrote its own text there, the
+    editor would write over the start of that."""
+    edit, empty = (runner.repo / path for path in PERSONS)
+    edit.write_text("a person's edit\n")
+    empty.write_text("")
+    before = runner._snapshot()
+    (runner.repo / AGENTS[0]).write_text("made by the agent\n")
+    save_meanwhile(runner, monkeypatch, edit, text="")
+    runner._undo(before)
+    assert edit.read_text() == ""

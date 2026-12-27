@@ -1271,6 +1271,18 @@ def test_a_replan_that_drops_a_card_fails_and_keeps_the_card(f):
     assert "## D2:" in (f.repo / "specs" / "LFS-1" / "decision-cards.md").read_text()
 
 
+def test_a_replan_that_deletes_the_specs_folder_keeps_an_uncommitted_answer(f):
+    f.runner().run("LFS-1", issue=1)
+    f.answer_cards()  # only the working tree has the answer
+    cards = f.repo / "specs" / "LFS-1" / "decision-cards.md"
+    answered = cards.read_bytes()
+    f.engine.actions["review_overpromise"] = lambda root, spec: shutil.rmtree(spec)
+    item = f.runner().run("LFS-1", restart_from="plan")
+    assert cards.read_bytes() == answered
+    assert statuses(item)[-1] == ("plan", "failed")
+    assert "removed or changed decision card(s) D1" in item.stage("plan").evidence
+
+
 def test_blocked_implement_agent_appends_its_card_and_the_run_waits_at_decide(f):
     f.engine.actions["implement"] = append_card(3, "implement agent")
     f.engine.replies["implement"] = "Did tasks 1-2.\n\nC2 contradicts D1 at 1000 bp.\nRESULT: blocked D3"
