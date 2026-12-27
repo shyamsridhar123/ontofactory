@@ -1773,7 +1773,7 @@ class Runner:
         bad = [p for p in changed if (not _under(p, allowed) if allowed is not None
                                       else _under(p, forbidden) and not _under(p, exempt))]
         if bad:
-            self._put_back_paths(before, bad)
+            self._put_back_paths(before, after, bad)
             shown = ", ".join(bad[:8]) + (f" and {len(bad) - 8} more" if len(bad) > 8 else "")
             raise StageError(f"the {who} changed paths this stage may not change: {shown}; they were restored")
 
@@ -1824,18 +1824,35 @@ class Runner:
         """Put back every path an agent changed since the snapshot `before`, leaving the run record and the factory
         log, which the runner wrote since, as they are."""
         after, keep = self._snapshot(), self._record_paths()
-        self._put_back_paths(before, sorted(p for p in before.keys() | after.keys()
-                                            if before.get(p, _CLEAN) != after.get(p, _CLEAN) and not _under(p, keep)))
+        self._put_back_paths(before, after, sorted(
+            p for p in before.keys() | after.keys()
+            if before.get(p, _CLEAN) != after.get(p, _CLEAN) and not _under(p, keep)))
 
-    def _put_back_paths(self, before: _Snapshot, paths: list[str]) -> None:
-        """_restore() paths, and lose no file that the stage renamed. The old name of such a file can still read as
-        before, through a link to the new name or, on Windows, by its old spelling. Then only the new name is in paths,
-        and the content goes with it. So each of a person's files that is in paths or reads as before at the start must
-        read as before at the end, also after an error. The same holds for each path, a person's own link too, that
-        reads as before once _restore() is done. One that does not comes back as a file (place), and new links on the
-        way go."""
+    def _put_back_paths(self, before: _Snapshot, after: _Snapshot, paths: list[str]) -> None:
+        """_restore() paths, each changed between the snapshots before and after, and lose no file that the stage
+        renamed. The old name of such a file can still read as before, through a link to the new name or, on Windows, by
+        its old spelling. Then only the new name is in paths, and the content goes with it. So each of a person's files
+        that is in paths or still reads as before must be there at the end, also after an error. The same holds for each
+        path, a person's own link too, that reads as before once _restore() is done. One that is gone comes back as a
+        file (place), and new links on the way go. So does one that a link leads elsewhere now, one that is still as the
+        stage left it, and one with a text that before or HEAD has. Any other text can be what a person saved while this
+        ran, and stays."""
         def reads(p: str) -> bool:
             return _state_bytes(self.repo / p) == before[p]
+
+        def written(path: Path) -> int | None:
+            """The time of the last write to the file that path leads to."""
+            with contextlib.suppress(OSError):
+                return os.stat(path).st_mtime_ns
+            return None
+
+        def harmed(p: str) -> bool:
+            if (now := _state_bytes(self.repo / p)) == before[p]:
+                return False
+            links = _links_to(self.repo, [p])
+            led = any(_end(self.repo / q, fold=False) not in (before.ends.get(q), after.ends.get(q)) for q in links)
+            known = now in texts and (now != b"" or bool(links))  # an editor can empty a file before it writes there
+            return led or known or written(self.repo / p) in left
 
         def place(p: str) -> tuple[Path, PurePosixPath]:
             """The folder where p comes back, and its path from there. This is where p was, to which a person's own link
@@ -1854,14 +1871,22 @@ class Runner:
 
         behind = [f"{p}/" for p, was in before.items() if isinstance(was, _Link)]  # held out: _restore() has the rules
         had = {p for p, was in before.items() if isinstance(was, bytes) and not _under(p, behind)}
-        mine = {p for p in had - before.ends.keys() if p in paths or reads(p)}
-        back = set()
+        mine = {p for p in had - before.ends.keys() if after.get(p) == before[p] or p in paths or reads(p)}
+        back, left = set(), {written(self.repo / p) for p in paths}
         try:
             self._restore(before, paths)
         finally:
-            mine |= {*filter(reads, had)}
-            while wrong := [p for p in mine - back if not reads(p)]:  # once each, and again when a link went
-                for p in sorted(wrong, key=lambda p: (p in before.ends, p)):  # a file can bring back what a link reads
+            texts = {None, *(getattr(was, "content", was) for was in before.values())}
+            with contextlib.suppress(OSError, StageError, subprocess.TimeoutExpired):  # git can be what failed
+                names = {*self._git("ls-tree", "-r", "-z", "--name-only", "HEAD").split("\0")} & {*after}
+                gits = {p: _state_bytes(self.repo / p) for p in names if not _is_link(self.repo / p)}
+                # asked after the read, so that a file that a person saves in between counts as changed
+                changed = {*self._git("diff", "--name-only", "-z", "--no-renames", "HEAD", "--").split("\0")}
+                texts |= {text for p, text in gits.items() if p not in changed}
+            mine |= {*filter(reads, had - mine)}
+            while wrong := [*filter(harmed, mine - back)]:  # once each, and again when a link went
+                wrong.sort(key=lambda p: (p in before.ends, p))  # a file can bring back what a link reads
+                for p in filter(harmed, wrong):  # asked again in its turn, since a person can save it before that
                     back.add(p)
                     folder, name = place(p)
                     top, to = Path(before.ends["."]), Path(_end(folder, fold=False))
@@ -1870,7 +1895,7 @@ class Runner:
                         folder = to  # the checkout, or this folder outside it, can be elsewhere now: a link to it stays
                     else:
                         folder, name = folder.parent, folder.name / name  # a link in its place is new, and goes
-                    with contextlib.suppress(OSError):  # the others are still tried
+                    try:
                         links = _links_to(folder, [name])
                         # not through a new link above that, and a link of theirs that reads right there stays
                         if _end(folder) == os.path.normcase(folder) and (
@@ -1880,7 +1905,9 @@ class Runner:
                                 back = {p}  # what was behind that link can come back again
                             (folder / name).parent.mkdir(parents=True, exist_ok=True)
                             (folder / name).write_bytes(before[p])
-        if lost := sorted(p for p in back if not reads(p)):
+                    except OSError:  # the others are still tried
+                        left.add(written(folder / name))  # half a write, as on a full disk, is harm too
+        if lost := sorted(filter(harmed, back)):
             raise StageError(f"the runner could not put back what a person had in {_names(lost)}")
 
     def _rule_files(self) -> tuple[dict[str, bytes | None], list[str]]:
