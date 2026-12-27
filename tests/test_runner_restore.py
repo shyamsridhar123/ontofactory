@@ -1,19 +1,23 @@
 """The runner puts a file back after an agent stage (Runner._restore, through _undo and _guard_paths) by its name as
 written. Until 2026-12-22 git read the name as a pattern, so putting back z[1].txt also reset z1.txt, over a person's
 uncommitted edit there. A symbolic link under [tests] heldout_paths comes back as the same link, and nothing is written
-or removed through a link that took its place."""
+or removed through a link that took its place. Nor is anything through a junction or a file link that a stage made
+elsewhere (#117, items 9 and 10)."""
 
 import contextlib
 import os
+import re
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from ontofactory.config import Config
 from ontofactory.lifecycle import runner as runner_mod
-from ontofactory.lifecycle.runner import Runner, StageError, _is_link, _remove
+from ontofactory.lifecycle.runner import CARDS_FILE, Runner, StageError, _is_link, _remove
 from test_lifecycle_runner import git
 
 AGENTS = ("z[1].txt", "app/[id]/page.tsx")  # the agent changes these
@@ -885,36 +889,39 @@ def test_a_persons_copy_in_the_place_of_gits_link_costs_no_edit(runner):
 def test_a_persons_link_in_the_place_of_gits_costs_no_file_behind_that(runner, folders, put_back):
     """A person can have a folder with a link in it in the place of a link that git has. When an agent moves the folder
     above, git's link comes back with that folder, and leads to a file with the name of the person's link. That file
-    stays (PR #112 review)."""
+    stays (PR #112 review). The person's link moved with the folder, so it stays there too, and the error names it."""
     (link := git_link(runner, folders[0])).unlink()
     link.mkdir()
     lead(link / "data.txt", "nothing")
     before, app, others = runner._snapshot(), runner.repo / "app", listing(*folders)
     app.rename(runner.repo / "moved")
     lead(app, "moved")
-    if put_back == "_undo":
-        runner._undo(before)
-    else:
-        with pytest.raises(StageError, match="restored"):
+    with pytest.raises(StageError, match="moved or redirected app/link/data.txt, moved/link/data.txt, "):
+        if put_back == "_undo":
+            runner._undo(before)
+        else:
             runner._guard_paths("agent", before, allowed=["app/i/"])
-    assert listing(*folders) == others
+    assert (runner.repo / "moved" / "link" / "data.txt").is_symlink() and listing(*folders) == others
 
 
-def test_gits_link_goes_where_an_agent_changed_a_link_of_the_persons(runner, folders):
-    """A person can lead a link that git has to another folder. An agent can put a file in its place and move the folder
-    above. git then brings its own link back, which leads to the wrong folder, and a link of the person's leads through
-    it. So git's link goes, and the put-back stops there, as it does without the move (PR #112 review)."""
+@pytest.mark.parametrize("moved", [True, False], ids=["and moves the folder", "in its place"])
+def test_gits_link_goes_where_an_agent_changed_a_link_of_the_persons(runner, folders, moved):
+    """A person can lead a link that git has to another folder, and have a link of their own that leads through it. An
+    agent can put a file in its place. When the agent also moves the folder above, git brings its own link back, which
+    leads to the wrong folder, so that goes. The person's own link stays a link, and the error names it, since it does
+    not read as before (PR #112 review)."""
     (link := git_link(runner, folders[0])).unlink()
     lead(link, folders[1])
-    lead(runner.repo / "own.txt", link / "data.txt")
+    lead(own := runner.repo / "own.txt", link / "data.txt")
     before, others = runner._snapshot(), listing(*folders)
     link.unlink()
     link.write_text("made by the agent\n")
-    (runner.repo / "app").rename(runner.repo / "moved")
-    lead(runner.repo / "app", "moved")
-    with pytest.raises((OSError, StageError)):
+    if moved:
+        (runner.repo / "app").rename(runner.repo / "moved")
+        lead(runner.repo / "app", "moved")
+    with pytest.raises((OSError, StageError), match="own.txt"):
         runner._undo(before)
-    assert listing(*folders) == others
+    assert own.is_symlink() and listing(*folders) == others
 
 
 @pytest.mark.parametrize("to", ["data.txt", "sub"], ids=["to a file", "to a folder"])
@@ -944,9 +951,9 @@ def test_a_link_in_the_place_of_a_persons_file_costs_no_file_behind_it(runner, f
     before = runner._snapshot()
     mine.unlink()
     lead(mine, folders[0])
-    with pytest.raises(OSError):
-        runner._undo(before)
+    runner._undo(before)
     assert theirs.read_text() == "in kept\n"
+    assert not _is_link(mine) and mine.read_text() == "a person's file\n"
 
 
 @pytest.mark.parametrize("folder", ["heldout/", pytest.param("HeldOut/", marks=WINDOWS)])
@@ -1138,7 +1145,7 @@ def test_an_edit_is_named_when_a_persons_own_link_leads_to_another_edit_that_cam
     lead(other, "../../new.txt")
     mine.parent.unlink()
     lead(mine.parent, other.parent)
-    with pytest.raises(StageError, match="could not put back what a person had in app/i/page.tsx$"):
+    with pytest.raises(StageError, match=r"could not put back what a person had in app/i/page.tsx[^,]*$"):
         runner._undo(before)
     assert (store / mine.name).read_text() == "a person's edit\n" and other.read_text() == "another edit of theirs\n"
 
@@ -1198,7 +1205,7 @@ def test_an_edit_comes_back_when_its_name_leads_to_what_git_puts_back(runner, tm
     if own:
         edit.parent.unlink()
     lead(*(edit.parent, gits.parent) if own else (edit, gits))
-    with pytest.raises(StageError, match="had in app/i/page.tsx$") if own else contextlib.nullcontext():
+    with pytest.raises(StageError, match=r"had in app/i/page.tsx[^,]*$") if own else contextlib.nullcontext():
         runner._undo(before)
     assert (tmp_path / "store" / edit.name if own else edit).read_text() == "a person's edit\n"
     assert gits.read_text() == "committed\n" and not _is_link(gits)
@@ -1281,7 +1288,8 @@ def test_edits_behind_a_persons_own_link_come_back(runner, tmp_path, make, how):
         assert (place / "page.tsx").read_text() == "another text\n"
     else:
         back = place
-        named = "app/i/a.tsx, app/i/in/b.tsx, app/i/page.tsx" if how == "copy" else "app/i/page.tsx"
+        named = ", ".join(rf"app/i/{p} \(git cat-file -p \w+ prints it\)"  # nothing is written where the link leads
+                          for p in ("a.tsx", "in/b.tsx", "page.tsx"))
         with pytest.raises(StageError, match=f"could not put back what a person had in {named}$"):
             runner._undo(before)
     assert {name: (back / name).read_text() for name in edits} == edits
@@ -1318,7 +1326,7 @@ def test_a_link_in_the_place_of_the_folder_behind_a_persons_own_link_goes(runner
     lead(link, other.parent.parent if above else third if new == "to a third folder" else other.parent)
     edit.parent.unlink()
     lead(edit.parent, other.parent)
-    with pytest.raises(StageError, match="could not put back what a person had in app/i/page.tsx$"):
+    with pytest.raises(StageError, match=r"could not put back what a person had in app/i/page.tsx[^,]*$"):
         runner._undo(before)
     assert other.read_text() == "another edit of theirs\n" and _is_link(link) == above and not files(third)
     assert above or files(store) == {store / "page.tsx": "a person's edit\n"}
@@ -1352,7 +1360,7 @@ def test_a_persons_own_link_that_reads_as_before_stays(runner, tmp_path):
     before = runner._snapshot()
     mine.parent.unlink()
     lead(mine.parent, other.parent)
-    with pytest.raises(StageError, match="could not put back what a person had in app/i/page.tsx$"):
+    with pytest.raises(StageError, match="the stage moved or redirected app/i,"):
         runner._undo(before)
     assert other.read_text() == "another edit of theirs\n" and _is_link(place / mine.name)
 
@@ -1405,8 +1413,8 @@ def test_an_edit_comes_back_in_the_folder_behind_a_persons_own_link(runner, tmp_
             lead(edit, new)
         moved = store.rename((tmp_path if away else runner.repo) / "moved")
         lead(store, moved)
-    # the person's link is in the way of the first try when it leads nowhere
-    with pytest.raises(OSError) if how.startswith("delete") else contextlib.nullcontext():
+    # the person's link is in the way of the first try when its folder is gone; a new link there is seen before that
+    with pytest.raises(OSError) if how == "delete the folder" else contextlib.nullcontext():
         runner._undo(before)
     assert edit.read_text() == "a person's edit\n" and "My Store" in os.listdir(tmp_path)
     assert _is_link(edit.parent) and not _is_link(edit) and _is_link(store) == away
@@ -1422,27 +1430,28 @@ def test_an_edit_that_cannot_come_back_is_named(runner, monkeypatch):
         edit.rename(edit.with_name("zzz.txt"))
         lead(edit, "zzz.txt")
     monkeypatch.setattr(runner_mod, "_remove", held_open(runner_mod._remove, "page.tsx", PermissionError))
-    with pytest.raises(StageError, match="could not put back what a person had in app/i/page.tsx$"):
+    with pytest.raises(StageError, match=r"could not put back what a person had in app/i/page.tsx[^,]*$"):
         runner._undo(before)
     assert edits[0].read_text() == "a person's edit in z1.txt\n"
 
 
 @pytest.mark.parametrize("half", [b"", b"a person's"], ids=["an empty file", "half a file"])
 def test_an_edit_that_is_cut_off_is_named_and_costs_no_other_edit(runner, monkeypatch, half):
-    """An agent puts a link to one edit in the place of another. The disk is full when the first one comes back."""
+    """An agent moves two edits and leaves a link to each new name. The disk is full when the first one comes back."""
     other, edit = (runner.repo / path for path in PERSONS)
     other.write_text("a person's other edit\n")
     edit.write_text("a person's edit\n")
     before, write = runner._snapshot(), Path.write_bytes
-    other.unlink()
-    lead(other, PERSONS[1])
+    for path in (other, edit):
+        path.rename(path.with_name(f"moved-{path.name}"))
+        lead(path, f"moved-{path.name}")
 
     def full(self, data):
         write(self, data if data != before[PERSONS[1]] else half)
         if data == before[PERSONS[1]]:
             raise OSError(28, "No space left on device")
     monkeypatch.setattr(Path, "write_bytes", full)
-    with pytest.raises(StageError, match="could not put back what a person had in app/i/page.tsx$"):
+    with pytest.raises(StageError, match=r"could not put back what a person had in app/i/page.tsx[^,]*$"):
         runner._undo(before)
     assert other.read_text() == "a person's other edit\n" and edit.read_bytes() == half
 
@@ -1596,8 +1605,8 @@ def test_what_a_person_saves_when_something_in_its_folder_changes_stays(runner, 
     before, snapshot = runner._snapshot(), runner._snapshot
     lead(runner.repo / "link", "app/i")
 
-    def slow():
-        found = snapshot()
+    def slow(**kwargs):
+        found = snapshot(**kwargs)
         edit.write_text("saved meanwhile\n")
         os.utime(edit.parent, ns=(edit.stat().st_mtime_ns,) * 2)
         return found
@@ -1617,3 +1626,807 @@ def test_a_file_that_an_editor_empties_before_it_writes_stays_empty(runner, monk
     save_meanwhile(runner, monkeypatch, edit, text="")
     runner._undo(before)
     assert edit.read_text() == ""
+
+
+@pytest.mark.parametrize("left", [lead, pytest.param(junction, marks=WINDOWS)], ids=["a symlink", "a junction"])
+def test_the_link_in_the_place_of_the_checkout_stays_with_a_persons_own_link_in_it(runner, tmp_path, left):
+    """The person's link then ends in the moved checkout, so nothing is written through it. What it leads to comes back
+    there, and the link to the checkout stays."""
+    (runner.repo / ".gitignore").write_text("/data\n")
+    git(runner.repo, "add", "-A")
+    git(runner.repo, "commit", "-q", "-m", "ignore")
+    (runner.repo / "data").mkdir()
+    (runner.repo / "data" / "notes.txt").write_text("a person's notes\n")
+    lead(link := runner.repo / "notes.txt", "data/notes.txt")
+    before = runner._snapshot()
+    runner.repo.rename(moved := tmp_path / "moved")
+    left(runner.repo, moved)
+    (moved / "data" / "notes.txt").write_text("the agent's\n")
+    runner._undo(before)
+    assert _is_link(runner.repo) and link.read_text() == "a person's notes\n"
+
+
+def put_back_all(runner, before, put_back):
+    if put_back == "_undo":
+        runner._undo(before)
+    else:
+        with pytest.raises(StageError, match="restored"):
+            runner._guard_paths("agent", before, allowed=["specs/"])
+
+
+@WINDOWS
+@pytest.mark.parametrize("put_back", ["_undo", "_guard_paths"])
+@pytest.mark.parametrize("where", ["outside", "ignored", "committed"])
+def test_a_new_junction_goes_and_what_it_leads_to_stays(runner, tmp_path, put_back, where):
+    """git lists the files behind a new junction as new ones. Until 2026-12-27 the put-back deleted them there (#117,
+    item 9)."""
+    (target := tmp_path / "kept" if where == "outside" else runner.repo / "data").mkdir()
+    (target / "notes.txt").write_text("a person's file\n")
+    if where == "committed":
+        git(runner.repo, "add", "-A")
+        git(runner.repo, "commit", "-q", "-m", "data")
+    else:
+        (runner.repo / ".gitignore").write_text("data/\n")
+    before = runner._snapshot()
+    junction(runner.repo / "made", target)
+    put_back_all(runner, before, put_back)
+    assert (target / "notes.txt").read_text() == "a person's file\n"
+    assert not os.path.lexists(runner.repo / "made")
+
+
+@WINDOWS
+@pytest.mark.parametrize("put_back", ["_undo", "_guard_paths"])
+@pytest.mark.parametrize("where", ["outside", "in the checkout"])
+def test_a_folder_that_gave_way_to_a_junction_comes_back(runner, tmp_path, put_back, where):
+    """The files of the folder come back, with a person's edit, and nothing is written or removed where the junction
+    led (#117, items 9 and 10)."""
+    (other := tmp_path / "other" if where == "outside" else runner.repo / "lib").mkdir()
+    (other / "i").mkdir()
+    (other / "i" / "page.tsx").write_text("another folder's file\n")
+    (other / "own.txt").write_text("its own file\n")
+    if where == "in the checkout":
+        git(runner.repo, "add", "-A")
+        git(runner.repo, "commit", "-q", "-m", "lib")
+    (runner.repo / PERSONS[1]).write_text("a person's edit\n")
+    before, others = runner._snapshot(), files(other)
+    shutil.rmtree(runner.repo / "app")
+    junction(runner.repo / "app", other)
+    put_back_all(runner, before, put_back)
+    assert not _is_link(runner.repo / "app")
+    assert (runner.repo / PERSONS[1]).read_text() == "a person's edit\n"
+    assert (runner.repo / AGENTS[1]).read_text() == "committed\n"
+    assert files(other) == others
+
+
+@pytest.mark.parametrize("where", ["outside", "committed"])
+def test_nothing_is_written_through_a_new_link_in_a_files_place(runner, tmp_path, where):
+    """The restore wrote a person's edit into what an agent's link led to (#117, item 10)."""
+    if where == "outside":
+        (other := tmp_path / "other.txt").write_text("a person's file elsewhere\n")
+    else:
+        other = runner.repo / PERSONS[1]  # committed, without changes
+    (mine := runner.repo / PERSONS[0]).write_text("a person's edit\n")
+    before, theirs = runner._snapshot(), other.read_text()
+    mine.unlink()
+    lead(mine, other)
+    runner._undo(before)
+    assert not _is_link(mine) and mine.read_text() == "a person's edit\n"
+    assert other.read_text() == theirs
+
+
+def test_nothing_is_written_through_a_new_folder_link_that_git_ignores(runner, tmp_path):
+    """git lists no link that .gitignore covers, so only the write of a person's edit finds it (#117, item 10)."""
+    (other := tmp_path / "other").mkdir()
+    (other / "page.tsx").write_text("a person's file elsewhere\n")
+    (runner.repo / PERSONS[1]).write_text("a person's edit\n")
+    (runner.repo / ".git" / "info").mkdir(exist_ok=True)
+    (runner.repo / ".git" / "info" / "exclude").write_text("/app/i\n")
+    before = runner._snapshot()
+    shutil.rmtree(here := runner.repo / "app" / "i")
+    lead(here, other)
+    runner._undo(before)
+    assert not _is_link(here) and (runner.repo / PERSONS[1]).read_text() == "a person's edit\n"
+    assert (other / "page.tsx").read_text() == "a person's file elsewhere\n"
+
+
+@pytest.mark.parametrize("make", [lead, pytest.param(junction, marks=WINDOWS)])
+def test_nothing_is_written_through_a_new_link_behind_a_persons_own_link(runner, tmp_path, make):
+    """The walk before a stage does not follow a symbolic link, so only the snapshot's own list of the links on the way
+    to a person's files tells that this one is new (#117, item 10)."""
+    (other := tmp_path / "other.txt").write_text("a person's file elsewhere\n")
+    shutil.move(runner.repo / "app" / "i", kept := tmp_path / "kept")
+    make(runner.repo / "app" / "i", kept)
+    (kept / "page.tsx").write_text("a person's edit\n")
+    before = runner._snapshot()
+    (kept / "page.tsx").unlink()
+    lead(kept / "page.tsx", other)
+    runner._undo(before)
+    assert not _is_link(kept / "page.tsx") and (runner.repo / PERSONS[1]).read_text() == "a person's edit\n"
+    assert other.read_text() == "a person's file elsewhere\n"
+
+
+@WINDOWS
+@pytest.mark.parametrize("put_back", ["_undo", "_guard_paths"])
+def test_a_new_junction_behind_a_persons_own_junction_goes_first(runner, tmp_path, put_back):
+    """git goes into both, so it lists the files behind the new one as new ones (#117, item 9)."""
+    theirs, more, kept = folders = [tmp_path / name for name in ("theirs", "more", "kept")]
+    for folder in folders:
+        folder.mkdir()
+    (kept / "data.txt").write_text("a person's file\n")
+    junction(runner.repo / "work", theirs)
+    junction(theirs / "further", more)
+    before = runner._snapshot()
+    junction(more / "made", kept)
+    put_back_all(runner, before, put_back)
+    assert (kept / "data.txt").read_text() == "a person's file\n"
+    assert not os.path.lexists(more / "made") and _is_link(theirs / "further") and _is_link(runner.repo / "work")
+
+
+@WINDOWS
+def test_the_walk_before_a_stage_does_not_go_where_git_does_not(runner, tmp_path):
+    """A junction that .gitignore covers, to a large data folder say, is not read before each stage."""
+    (data := tmp_path / "data").mkdir()
+    (inner := tmp_path / "inner").mkdir()
+    junction(data / "in-data", inner)
+    junction(runner.repo / "data", data)
+    (runner.repo / ".gitignore").write_text("data\n")
+    assert [Path(spelt).name for spelt, *_ in runner._snapshot().links.values()] == ["data"]
+
+@WINDOWS
+@pytest.mark.parametrize("put_back", ["_undo", "_guard_paths"])
+def test_a_persons_own_junctions_stay(runner, tmp_path, put_back):
+    """Also one that the snapshot has no file behind: to an empty folder, behind another junction, and in a repository
+    of its own. What a stage writes behind them goes."""
+    empty, outer, inner, nested = folders = [tmp_path / name for name in ("empty", "outer", "inner", "nested")]
+    for folder in folders:
+        folder.mkdir()
+    git(runner.repo, "init", "-q", "--template=", "tool")
+    for link, to in (("empty", empty), ("outer", outer), ("tool/link", nested)):
+        junction(runner.repo / link, to)
+    junction(outer / "inner", inner)
+    before, had = runner._snapshot(), files(runner.repo, *folders)
+    for path in ("empty/new.txt", "outer/inner/new.txt", "tool/link/new.txt"):
+        (runner.repo / path).write_text("the stage's\n")
+    (runner.repo / "tool" / ".git").rename(tmp_path / "its-git")  # so git lists what is in it
+    put_back_all(runner, before, put_back)
+    assert files(runner.repo, *folders) == had
+
+
+@pytest.mark.parametrize("make", [lead, pytest.param(junction, marks=WINDOWS)])
+def test_a_link_that_a_stage_moved_stays_and_its_old_place_is_named(runner, tmp_path, make):
+    """The runner moves no link and removes nothing behind this one under its new name, so a person puts it back."""
+    (kept := tmp_path / "kept").mkdir()
+    (kept / "data.txt").write_text("a person's file\n")
+    (runner.repo / "work").mkdir()
+    make(runner.repo / "work" / "link", kept)
+    before = runner._snapshot()
+    (runner.repo / "work").rename(runner.repo / "moved")
+    with pytest.raises(StageError, match="moved or redirected moved/link, work/link,"):
+        runner._undo(before)
+    assert _is_link(runner.repo / "moved" / "link") and (kept / "data.txt").read_text() == "a person's file\n"
+
+
+@WINDOWS
+def test_the_path_guard_leaves_a_new_junction_that_it_puts_nothing_back_behind(runner, tmp_path):
+    """npm and pnpm make junctions. The guard removes a new one only when it puts back a path behind it."""
+    (made := tmp_path / "made").mkdir()
+    (made / "x.txt").write_text("x\n")
+    before = runner._snapshot()
+    junction(runner.repo / "allowed", made)
+    (runner.repo / PERSONS[0]).write_text("an agent's change\n")
+    with pytest.raises(StageError, match="restored"):
+        runner._guard_paths("agent", before, forbidden=[PERSONS[0]])
+    assert _is_link(runner.repo / "allowed") and (made / "x.txt").read_text() == "x\n"
+
+
+@pytest.mark.parametrize("make", [lead, pytest.param(junction, marks=WINDOWS)])
+def test_a_persons_own_link_that_leads_nowhere_now_stays(runner, tmp_path, make):
+    """A stage can lead a person's link to a folder that is not there. It stays, as any link that was there, and the
+    error says that it leads elsewhere, so the edit that reads as lost is not taken for lost."""
+    (runner.repo / PERSONS[1]).parent.rename(store := tmp_path / "store")
+    make(here := runner.repo / "app" / "i", store)
+    (runner.repo / PERSONS[1]).write_text("a person's edit\n")
+    before = runner._snapshot()
+    _remove(here)
+    (gone := tmp_path / "gone").mkdir()
+    make(here, gone)
+    gone.rmdir()
+    with pytest.raises(StageError, match=r"redirected app/i, .*put back what a person had in app/i/page.tsx[^,]*$"):
+        runner._undo(before)
+    assert _is_link(here) and (store / "page.tsx").read_text() == "a person's edit\n"
+
+
+@WINDOWS
+def test_a_junction_that_cannot_go_costs_a_person_no_edit(runner, tmp_path, monkeypatch):
+    """The put-back stops there, and a person's own files still come back, as after any error in it."""
+    (mine := runner.repo / PERSONS[0]).write_text("a person's edit\n")
+    before = runner._snapshot()
+    mine.write_text("the agent's\n")
+    shutil.rmtree(runner.repo / "app")
+    (other := tmp_path / "other").mkdir()
+    (other / "own.txt").write_text("its own file\n")
+    junction(runner.repo / "app", other)
+    monkeypatch.setattr(runner_mod, "_remove", held_open(_remove, "app", OSError))
+    with pytest.raises(OSError, match="holds app open"):
+        runner._undo(before)
+    assert mine.read_text() == "a person's edit\n" and (other / "own.txt").read_text() == "its own file\n"
+
+
+def test_the_cards_are_not_written_through_a_new_link(runner, tmp_path):
+    """A planning agent may change specs/<id>/, so the path guard lets a new file link there pass (#117, item 10)."""
+    item, card = SimpleNamespace(id="x"), "## D1: Go?\n\nContext: c\nOptions:\n- A. Yes\n\nAnswer: A\nApproved by: me\n"
+    (folder := runner.repo / "specs" / "x").mkdir(parents=True)
+    (folder / CARDS_FILE).write_text(card)
+    before, cards = runner._snapshot(), runner._cards_bytes(item)
+    (other := tmp_path / "other.md").write_text("another file's cards\n")
+    (folder / CARDS_FILE).unlink()
+    lead(folder / CARDS_FILE, other)
+    runner._guard_paths("planner", before, allowed=["specs/x/"])
+    with pytest.raises(StageError, match="removed or changed"):
+        runner._guard_cards(item, "planner", cards, before)
+    assert (folder / CARDS_FILE).read_text() == card and other.read_text() == "another file's cards\n"
+
+
+@WINDOWS
+@pytest.mark.parametrize("folder", ["specs", "specs/x"], ids=["above what the stage may change", "what it may change"])
+def test_a_spec_folder_that_gave_way_to_a_junction_comes_back_before_the_cards(runner, tmp_path, folder):
+    """The files behind it read as before, so only a look at the links finds it. The card guard then removed the
+    junction, and the next commit dropped each plan."""
+    item = SimpleNamespace(id="x")
+    for name in ("x/plan.md", "other/plan.md"):
+        (path := runner.repo / "specs" / name).parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("a plan\n")
+    git(runner.repo, "add", "-A")
+    git(runner.repo, "commit", "-q", "-m", "plans")
+    (runner.repo / "specs" / "x" / "draft.md").write_text("a person's draft\n")
+    before, cards, had = runner._snapshot(), runner._cards_bytes(item), files(runner.repo / "specs")
+    (runner.repo / folder).rename(tmp_path / "moved")
+    junction(runner.repo / folder, tmp_path / "moved")
+    with pytest.raises(StageError, match=f"{folder} was a junction to"):
+        runner._guard_paths("planner", before, allowed=["specs/x/"])
+    runner._guard_cards(item, "planner", cards, before)
+    assert not _is_link(runner.repo / folder) and files(runner.repo / "specs") == had
+
+
+@pytest.mark.parametrize("make", [lead, pytest.param(junction, marks=WINDOWS)])
+def test_nothing_is_written_through_a_link_that_another_link_leads_elsewhere(runner, tmp_path, make):
+    """A person's app/i leads through their link via. The stage leads via to another folder, so app/i has the same text
+    and ends elsewhere."""
+    (runner.repo / PERSONS[1]).parent.rename(theirs := tmp_path / "theirs")
+    make(runner.repo / "via", theirs)
+    make(runner.repo / "app" / "i", runner.repo / "via")
+    (theirs / "page.tsx").write_text("a person's edit\n")
+    (other := tmp_path / "other").mkdir()
+    (other / "page.tsx").write_text("a person's file elsewhere\n")
+    before = runner._snapshot()
+    _remove(runner.repo / "via")
+    make(runner.repo / "via", other)
+    with pytest.raises(StageError, match="redirected via, "):
+        runner._undo(before)
+    assert (other / "page.tsx").read_text() == "a person's file elsewhere\n"
+    assert (theirs / "page.tsx").read_text() == "a person's edit\n"
+
+
+@pytest.mark.parametrize("make", [lead, pytest.param(junction, marks=WINDOWS)])
+def test_a_delete_does_not_go_through_a_new_link(runner, tmp_path, make):
+    """The person had deleted a tracked file. The put-back deleted it again, through a link that the stage had put
+    above it, so a file elsewhere went (#117, item 10)."""
+    (runner.repo / PERSONS[1]).unlink()
+    (other := tmp_path / "other").mkdir()
+    (other / "page.tsx").write_text("a person's file elsewhere\n")
+    before = runner._snapshot()
+    shutil.rmtree(runner.repo / "app" / "i", ignore_errors=True)
+    make(runner.repo / "app" / "i", other)
+    with pytest.raises(StageError, match="restored"):
+        runner._guard_paths("agent", before, forbidden=[PERSONS[1]])
+    assert (other / "page.tsx").read_text() == "a person's file elsewhere\n"
+
+
+@pytest.mark.parametrize("put_back", ["_undo", "_guard_paths"])
+def test_a_persons_link_that_a_new_rule_hides_stays(runner, put_back):
+    """git stops listing the link, so the put-back took it for a path that the stage had changed, and removed it."""
+    lead(runner.repo / "mine", runner.repo / "app")
+    before = runner._snapshot()
+    (runner.repo / ".gitignore").write_text("mine\n")
+    put_back_all(runner, before, put_back)
+    assert _is_link(runner.repo / "mine")
+
+
+@WINDOWS
+@pytest.mark.parametrize("put_back", ["_undo", "_guard_paths"])
+def test_a_persons_junction_stays_when_a_stage_makes_a_repository_behind_it(runner, tmp_path, put_back):
+    """git then lists the junction as a new folder, which the put-back removed."""
+    (theirs := tmp_path / "theirs").mkdir()
+    (theirs / "notes.txt").write_text("a person's file\n")
+    junction(runner.repo / "work", theirs)
+    before = runner._snapshot()
+    git(theirs, "init", "-q", "--template=")
+    put_back_all(runner, before, put_back)
+    assert _is_link(runner.repo / "work") and (theirs / "notes.txt").read_text() == "a person's file\n"
+
+
+@pytest.mark.parametrize("left", [lead, pytest.param(junction, marks=WINDOWS)], ids=["a symlink", "a junction"])
+def test_a_link_in_a_folder_that_a_stage_renames_and_links_to_stays(runner, folders, left):
+    """The old path still reaches the person's link, through the stage's link to the new name. The link itself has
+    moved, so it stays where it is now."""
+    (work := runner.repo / "work").mkdir()
+    lead(work / "link", folders[0])
+    before, others = runner._snapshot(), listing(*folders)
+    work.rename(runner.repo / "moved")
+    left(work, runner.repo / "moved")
+    with pytest.raises(StageError, match="moved or redirected moved/link"):
+        runner._undo(before)
+    assert _is_link(runner.repo / "moved" / "link") and listing(*folders) == others
+
+
+@WINDOWS
+@pytest.mark.parametrize("put_back", ["_undo", "_guard_paths"])
+@pytest.mark.parametrize("how", ["a new link", "a link led elsewhere", "a renamed folder"])
+def test_no_junction_behind_a_stages_link_is_taken_for_a_new_one(runner, tmp_path, how, put_back):
+    """A junction that the put-back reaches through a link that the stage made or led elsewhere is not in that place.
+    The put-back took it for a new one and removed it, from another checkout or from where the stage moved it."""
+    (store := tmp_path / "store").mkdir()
+    (store / "page.tsx").write_text("a person's file elsewhere\n")
+    (other := tmp_path / "other" / "app").mkdir(parents=True)  # in another checkout of the person's
+    junction(other / "i", store)
+    (edit := runner.repo / "app" / "i" / "page.tsx").write_text("a person's edit\n")
+    theirs = other / "i"
+    if how == "a link led elsewhere":
+        (runner.repo / "app").rename(own := tmp_path / "own")
+        junction(runner.repo / "app", own)
+        edit = own / "i" / "page.tsx"
+    if how == "a renamed folder":
+        (work := runner.repo / "work").mkdir()
+        junction(work / "link", store)
+        theirs = runner.repo / "moved" / "link"
+    before = runner._snapshot()
+    if how == "a new link":
+        shutil.rmtree(runner.repo / "app")
+        lead(runner.repo / "app", other)
+    elif how == "a link led elsewhere":
+        _remove(runner.repo / "app")
+        junction(runner.repo / "app", other)
+    else:
+        work.rename(runner.repo / "moved")
+        lead(work, runner.repo / "moved")
+    with contextlib.suppress(StageError):
+        if put_back == "_undo":
+            runner._undo(before)
+        else:
+            runner._guard_paths("agent", before, allowed=["specs/"])
+    assert _is_link(theirs) and (store / "page.tsx").read_text() == "a person's file elsewhere\n"
+    assert edit.read_text() == "a person's edit\n"
+
+
+@WINDOWS
+@pytest.mark.parametrize("put_back", ["_undo", "_guard_paths"])
+@pytest.mark.parametrize("where", ["factory-runs/made", "heldout/link/made"])
+def test_nothing_goes_through_a_new_junction_in_the_record_or_a_held_out_folder(runner, tmp_path, where, put_back):
+    """The put-back left such a junction, since both folders have rules of their own, and removed files through it."""
+    (other := tmp_path / "other").mkdir()
+    (other / "only.txt").write_text("a person's only copy\n")
+    if where.startswith("heldout"):
+        runner.config.tests.heldout_paths = ["heldout/"]
+        (runner.repo / "heldout").mkdir()
+        (own := tmp_path / "own").mkdir()
+        (own / "t.py").write_text("a person's test\n")
+        junction(runner.repo / "heldout" / "link", own)
+    else:
+        (runner.repo / "factory-runs").mkdir()
+    before = runner._snapshot()
+    junction(runner.repo / where, other)
+    with contextlib.suppress(StageError):
+        if put_back == "_undo":
+            runner._undo(before)
+        else:
+            runner._guard_paths("agent", before, forbidden=["factory-runs/", "heldout/"])
+    assert (other / "only.txt").read_text() == "a person's only copy\n"
+
+
+@pytest.mark.parametrize("left", [lead, pytest.param(junction, marks=WINDOWS)], ids=["a symlink", "a junction"])
+@pytest.mark.parametrize("theirs", ["a file link", "a folder link"])
+@pytest.mark.parametrize("put_back", ["_undo", "_guard_paths"])
+def test_what_a_persons_link_leads_to_comes_back_when_a_stage_moves_its_folder(runner, put_back, theirs, left):
+    """The person's link then ends behind the stage's link to the moved folder. The put-back left the stage's text
+    there, and the person's text was nowhere. It now writes the text into the moved folder, and removes nothing."""
+    (runner.repo / ".gitignore").write_text("/data\n/data2\n")
+    git(runner.repo, "add", "-A")
+    git(runner.repo, "commit", "-q", "-m", "ignore")
+    (data := runner.repo / "data").mkdir()
+    if theirs == "a file link":
+        (kept := data / "notes.txt").write_text("a person's notes\n")
+        lead(link := runner.repo / "notes.txt", kept)
+        read = link
+    else:
+        (runner.repo / "app" / "i").rename(data / "sub")
+        (junction if os.name == "nt" else lead)(link := runner.repo / "app" / "i", data / "sub")
+        (kept := data / "sub" / "page.tsx").write_text("a person's notes\n")
+        read = link / "page.tsx"
+    before = runner._snapshot()
+    data.rename(moved := runner.repo / "data2")
+    left(data, moved)
+    (moved / kept.relative_to(data)).write_text("the agent's\n")
+    put_back_all(runner, before, put_back)
+    assert _is_link(link) and read.read_text() == "a person's notes\n" and _is_link(data)
+
+
+def replace(path, text):
+    """As an editor saves: a new file over the old one, so the file is another one to the disk."""
+    (new := path.with_name("tmp~")).write_text(text)
+    os.replace(new, path)
+
+
+@pytest.mark.parametrize("put_back", ["_undo", "_guard_paths"])
+def test_the_files_beside_a_changed_one_behind_a_moved_folder_stay(runner, put_back):
+    """A version of the put-back removed the stage's link to write one file back into the old place, and the person's
+    other links into that folder led nowhere (review of 2026-12-27)."""
+    (runner.repo / ".gitignore").write_text("/data\n/data2\n")
+    git(runner.repo, "add", "-A")
+    git(runner.repo, "commit", "-q", "-m", "ignore")
+    (data := runner.repo / "data").mkdir()
+    names = [f"n{k}.txt" for k in range(8)]
+    for name in names:
+        (data / name).write_text(f"a person's {name}\n")
+        lead(runner.repo / name, data / name)
+    (data / "beside.txt").write_text("git does not list this\n")
+    before = runner._snapshot()
+    data.rename(moved := runner.repo / "data2")
+    lead(data, moved)
+    replace(moved / names[3], "the agent's\n")
+    put_back_all(runner, before, put_back)
+    assert [(runner.repo / name).read_text() for name in names] == [f"a person's {name}\n" for name in names]
+    assert (data / "beside.txt").read_text() == "git does not list this\n"
+
+
+def test_a_link_to_a_folder_above_a_persons_file_stays(runner, tmp_path):
+    """An agent can move a folder that holds the file a person's link leads to, leave a link, and save the file anew.
+    A version of the put-back removed that link, also where the checkout was in the folder (review of 2026-12-27)."""
+    (store := tmp_path / "work" / "store").mkdir(parents=True)
+    (notes := store / "notes.txt").write_text("a person's notes\n")
+    lead(link := runner.repo / "notes.txt", notes)
+    before = runner._snapshot()
+    (tmp_path / "work").rename(tmp_path / "work2")
+    lead(tmp_path / "work", tmp_path / "work2")
+    replace(tmp_path / "work2" / "store" / "notes.txt", "the agent's\n")
+    runner._undo(before)
+    assert _is_link(tmp_path / "work") and link.read_text() == "a person's notes\n"
+
+
+def test_nothing_is_written_where_a_persons_link_led_once_it_leads_elsewhere(runner, tmp_path):
+    """A stage can lead a link on the way elsewhere. What is at the old end can be what a person saved since, so it
+    stays, and so does what the link leads to now (review of 2026-12-27)."""
+    (old := tmp_path / "old.txt").write_text("a person's notes\n")
+    (other := tmp_path / "other.txt").write_text("another file\n")
+    lead(via := tmp_path / "via.txt", old)
+    lead(runner.repo / "notes.txt", via)
+    before = runner._snapshot()
+    _remove(via)
+    lead(via, other)
+    old.write_text("a later save\n")
+    with pytest.raises(StageError, match=r"a person had in notes.txt \(git cat-file -p \w+ prints it\)$") as said:
+        runner._undo(before)
+    assert (old.read_text(), other.read_text()) == ("a later save\n", "another file\n")
+    assert printed(runner, str(said.value)) == "a person's notes"
+
+
+@WINDOWS
+@pytest.mark.parametrize("put_back", ["_undo", "_guard_paths"])
+def test_one_new_junction_under_two_names(runner, tmp_path, put_back):
+    """A person's junction gives a folder a second name. The put-back stopped with a TypeError at the second name of a
+    stage's junction in that folder, and left the agent's other changes (review of 2026-12-27)."""
+    (other := tmp_path / "other").mkdir()
+    (other / "only.txt").write_text("a person's only copy\n")
+    junction(runner.repo / "alias", runner.repo / "app")
+    before = runner._snapshot()
+    junction(runner.repo / "app" / "made", other)
+    (runner.repo / AGENTS[0]).write_text("the agent's\n")
+    put_back_all(runner, before, put_back)
+    assert (other / "only.txt").read_text() == "a person's only copy\n"
+    assert not os.path.lexists(runner.repo / "app" / "made")
+    assert (runner.repo / AGENTS[0]).read_text() == "committed\n"
+
+
+def test_a_held_out_link_that_a_stage_renames_comes_back_alone(runner, tmp_path):
+    """The renamed link is new, and goes. A version of the put-back took it for a moved one of the person's and left
+    it (review of 2026-12-27)."""
+    runner.config.tests.heldout_paths = ["heldout/"]
+    (runner.repo / "heldout").mkdir()
+    (own := tmp_path / "own").mkdir()
+    (own / "t.py").write_text("a person's test\n")
+    lead(link := runner.repo / "heldout" / "link", own)
+    before = runner._snapshot()
+    link.rename(renamed := link.with_name("renamed"))
+    runner._undo(before)
+    assert _is_link(link) and not os.path.lexists(renamed) and (own / "t.py").read_text() == "a person's test\n"
+
+
+@WINDOWS
+@pytest.mark.parametrize("put_back", ["_undo", "_guard_paths"])
+def test_a_change_behind_a_junction_that_has_to_stay_is_named(runner, put_back):
+    """Nothing is written through a person's junction that ends elsewhere since the stage, so a tracked file that the
+    stage changed behind it stays changed. git has no junction, so no snapshot holds that file to put it back."""
+    (runner.repo / ".gitignore").write_text("/data\n/data2\n")
+    git(runner.repo, "add", "-A")
+    git(runner.repo, "commit", "-q", "-m", "ignore")
+    (data := runner.repo / "data").mkdir()
+    (runner.repo / "app" / "i").rename(data / "sub")
+    junction(runner.repo / "app" / "i", data / "sub")
+    before = runner._snapshot()
+    data.rename(moved := runner.repo / "data2")
+    lead(data, moved)
+    (moved / "sub" / "page.tsx").write_text("the agent's\n")
+    with pytest.raises(StageError, match="moved or redirected app/i,"):
+        if put_back == "_undo":
+            runner._undo(before)
+        else:
+            runner._guard_paths("agent", before, allowed=["specs/"])
+
+
+def move_persons_notes(runner, tmp_path, theirs, stage):
+    """A person's link leads to notes.txt in a folder that git ignores, and a stage then takes that folder or file
+    elsewhere, so that the notes cannot go back without going through a link of the stage's."""
+    (runner.repo / ".gitignore").write_text("/data\n")
+    git(runner.repo, "add", "-A")
+    git(runner.repo, "commit", "-q", "-m", "ignore")
+    (data := runner.repo / "data").mkdir()
+    (notes := data / "notes.txt").write_text("a person's notes\n")
+    if theirs == "a file link":
+        lead(runner.repo / "notes.txt", notes)
+    else:
+        junction(runner.repo / "own", data)
+    before = runner._snapshot()
+    if stage == "copies the folder":
+        shutil.copytree(data, now := tmp_path / "bigger disk")
+        shutil.rmtree(data)
+        lead(data, now)
+        (now / "notes.txt").write_text("the agent's\n")
+    elif stage == "leads the folder elsewhere":
+        (now := tmp_path / "shared").mkdir()
+        (now / "x.txt").write_text("x\n")
+        shutil.rmtree(data)
+        lead(data, now)
+    else:
+        notes.rename(now := data / "notes-v2.txt")
+        lead(notes, now)
+        now.write_text("the agent's\n")
+    return before
+
+
+def printed(runner, said):
+    """What the first git command in the text of an error prints."""
+    return git(runner.repo, "cat-file", "-p", re.search(r"git cat-file -p (\w+) prints it", said)[1])
+
+
+@pytest.mark.parametrize("put_back", ["_undo", "_guard_paths"])
+@pytest.mark.parametrize("theirs, stage", [
+    ("a file link", "copies the folder"),
+    pytest.param("a junction", "copies the folder", marks=WINDOWS),
+    pytest.param("a junction", "leads the folder elsewhere", marks=WINDOWS),
+])
+def test_git_keeps_a_text_that_cannot_go_back_and_the_error_names_it(runner, tmp_path, put_back, theirs, stage):
+    """A version of the put-back wrote nothing through the stage's link and kept the text nowhere, where main left it
+    behind that link (review of 2026-12-27)."""
+    before = move_persons_notes(runner, tmp_path, theirs, stage)
+    with pytest.raises(StageError) as said:
+        if put_back == "_undo":
+            runner._undo(before)
+        else:
+            runner._guard_paths("agent", before, allowed=["specs/"])
+    assert printed(runner, str(said.value)) == "a person's notes"
+
+
+@pytest.mark.parametrize("put_back", ["_undo", "_guard_paths"])
+def test_a_stages_file_link_in_the_place_of_a_persons_file_goes_first(runner, tmp_path, put_back):
+    before = move_persons_notes(runner, tmp_path, "a file link", "renames the file")
+    put_back_all(runner, before, put_back)
+    notes = runner.repo / "data" / "notes.txt"
+    assert not _is_link(notes) and notes.read_text() == (runner.repo / "notes.txt").read_text() == "a person's notes\n"
+    assert (runner.repo / "data" / "notes-v2.txt").read_text() == "the agent's\n"
+
+
+def test_a_link_in_the_folder_that_a_stage_leads_a_persons_one_to_stays(runner, tmp_path):
+    """The file link at the old path, in the other folder, is not one in the person's folder."""
+    (runner.repo / ".gitignore").write_text("/data\n")
+    git(runner.repo, "add", "-A")
+    git(runner.repo, "commit", "-q", "-m", "ignore")
+    (data := runner.repo / "data").mkdir()
+    (notes := data / "notes.txt").write_text("a person's notes\n")
+    lead(runner.repo / "notes.txt", notes)
+    (shared := tmp_path / "shared").mkdir()
+    (other := tmp_path / "other.txt").write_text("another file\n")
+    lead(theirs := shared / "notes.txt", other)
+    before = runner._snapshot()
+    shutil.rmtree(data)
+    lead(data, shared)
+    with pytest.raises(StageError) as said:
+        runner._undo(before)
+    assert _is_link(theirs) and other.read_text() == "another file\n"
+    assert printed(runner, str(said.value)) == "a person's notes"
+
+
+@pytest.mark.parametrize("stop, raised", [(StageError("the put-back stopped"), StageError), (PermissionError("held"),
+                                          StageError), (KeyboardInterrupt(), KeyboardInterrupt)],
+                         ids=["an error", "a file that is held", "Ctrl-C"])
+def test_the_kept_text_is_named_also_when_the_put_back_stops(runner, tmp_path, monkeypatch, stop, raised):
+    before = move_persons_notes(runner, tmp_path, "a file link", "copies the folder")
+
+    def fail(*_):
+        raise stop
+
+    monkeypatch.setattr(runner, "_restore", fail)
+    with pytest.raises(raised) as stopped:
+        runner._undo(before)
+    said = " ".join([str(stopped.value), *getattr(stopped.value, "__notes__", [])])
+    assert str(stop) in said and printed(runner, said) == "a person's notes"
+
+
+def test_a_lost_text_is_named_also_when_it_cannot_be_kept(runner, tmp_path, monkeypatch):
+    before = move_persons_notes(runner, tmp_path, "a file link", "copies the folder")
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "no such folder"))
+    with pytest.raises(StageError, match="could not put back what a person had in notes.txt$"):
+        runner._undo(before)
+
+
+def test_one_more_blob_lists_the_kept_texts_that_the_error_has_no_room_for(runner, tmp_path):
+    (runner.repo / ".gitignore").write_text("/data\n")
+    git(runner.repo, "add", "-A")
+    git(runner.repo, "commit", "-q", "-m", "ignore")
+    (data := runner.repo / "data").mkdir()
+    names = [f"notes-{k:02}.txt" for k in range(20)]
+    for name in names:
+        (data / name).write_text(f"a person's {name}\n")
+        lead(runner.repo / name, data / name)
+    before = runner._snapshot()
+    shutil.copytree(data, now := tmp_path / "bigger disk")
+    shutil.rmtree(data)
+    lead(data, now)
+    for name in names:
+        (now / name).write_text("the agent's\n")
+    with pytest.raises(StageError, match=r"; git cat-file -p \w+ lists each ") as said:
+        runner._undo(before)
+    index = re.search(r"git cat-file -p (\w+) lists", str(said.value))[1]
+    lines = git(runner.repo, "cat-file", "-p", index).splitlines()
+    assert len(lines) == len(names) and printed(runner, lines[-1]) == f"a person's {names[-1]}"
+
+
+@WINDOWS
+def test_a_text_is_kept_when_a_stage_leads_a_persons_junction_to_a_copy(runner, tmp_path):
+    (data := tmp_path / "x" / "data").mkdir(parents=True)
+    (data / "notes.txt").write_text("a person's notes\n")
+    junction(own := runner.repo / "own", data)
+    before = runner._snapshot()
+    shutil.copytree(tmp_path / "x", tmp_path / "y")
+    shutil.rmtree(tmp_path / "x")
+    lead(tmp_path / "x", tmp_path / "y")
+    _remove(own)
+    junction(own, tmp_path / "y" / "data")
+    (tmp_path / "y" / "data" / "notes.txt").write_text("the agent's\n")
+    with pytest.raises(StageError) as said:
+        runner._undo(before)
+    assert printed(runner, str(said.value)) == "a person's notes"
+
+
+@WINDOWS
+@pytest.mark.parametrize("stage", ["copies the folder", "leads the junction elsewhere"])
+def test_a_held_out_text_behind_a_persons_junction_is_kept(runner, tmp_path, stage):
+    """_restore() gets nothing behind a person's junction that the stage changed, held-out files too. A version of the
+    put-back reported nothing for those, and their text was gone (review of 2026-12-27)."""
+    runner.config.tests.heldout_paths = ["heldout/"]
+    for name in ("own", "w", "z"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / f"{name}.txt").write_text(f"a person's {name}\n")
+    (runner.repo / "heldout").mkdir()
+    junction(runner.repo / "heldout" / "link", tmp_path / "own")
+    junction(tmp_path / "own" / "j", tmp_path / "w")
+    before = runner._snapshot()
+    if stage == "copies the folder":
+        shutil.copytree(tmp_path / "w", tmp_path / "w2")
+        shutil.rmtree(tmp_path / "w")
+        lead(tmp_path / "w", tmp_path / "w2")
+        (tmp_path / "w2" / "w.txt").write_text("the agent's\n")
+    else:
+        (tmp_path / "w" / "w.txt").write_text("the agent's\n")
+        _remove(tmp_path / "own" / "j")
+        junction(tmp_path / "own" / "j", tmp_path / "z")
+    with pytest.raises(StageError) as said:
+        runner._undo(before)
+    assert printed(runner, str(said.value)) == "a person's w"
+
+
+@WINDOWS
+def test_nothing_is_deleted_where_a_junction_behind_a_held_out_one_now_leads(runner, tmp_path):
+    """A person's junction is behind their held-out junction, and a stage leads it to another folder. The put-back took
+    the files there for new ones and deleted them, as main does."""
+    runner.config.tests.heldout_paths = ["heldout/"]
+    for name in ("own", "w", "z"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / f"{name}.txt").write_text(f"a person's {name}\n")
+    (runner.repo / "heldout").mkdir()
+    junction(runner.repo / "heldout" / "link", tmp_path / "own")
+    junction(tmp_path / "own" / "j", tmp_path / "w")
+    before = runner._snapshot()
+    _remove(tmp_path / "own" / "j")
+    junction(tmp_path / "own" / "j", tmp_path / "z")
+    with contextlib.suppress(StageError):
+        runner._undo(before)
+    assert (tmp_path / "z" / "z.txt").read_text() == "a person's z\n"
+
+
+@pytest.mark.parametrize("how", ["over a file", "over a folder", "beside a link led elsewhere"])
+def test_a_link_where_a_persons_work_was_goes_and_the_work_comes_back(runner, folders, how):
+    """A link that leads where one of the person's did can be theirs, moved. Where the stage put one over a file or a
+    folder, it goes all the same, so that the work there comes back."""
+    (edit := runner.repo / "app" / "i" / "page.tsx").write_text("a person's edit\n")
+    lead(own := runner.repo / "own", folders[0] / "data.txt" if how == "over a file" else folders[0])
+    before, others = runner._snapshot(), listing(*folders)
+    over = edit if how == "over a file" else runner.repo / "app"
+    edit.unlink() if how == "over a file" else shutil.rmtree(over)
+    if how.startswith("beside"):
+        lead(over, folders[0])
+        own.unlink()
+        lead(own, folders[1])
+    else:
+        own.rename(over)
+    if how == "over a file":
+        runner._undo(before)
+    else:  # the stage may change what is in app, so only the link in its place is put back
+        with pytest.raises(StageError):
+            runner._guard_paths("agent", before, allowed=["app/"])
+    assert edit.read_text() == "a person's edit\n" and not _is_link(over) and listing(*folders) == others
+
+
+@WINDOWS
+@pytest.mark.parametrize("repository", ["", "sub"], ids=["behind the junction", "further down"])
+@pytest.mark.parametrize("put_back", ["_undo", "_guard_paths"])
+def test_a_repository_behind_a_persons_junction_keeps_its_files_when_a_stage_unmakes_it(runner, tmp_path, put_back,
+                                                                                      repository):
+    """git lists a repository of its own as one folder, so nothing tells which files in it are new. When a stage takes
+    its .git away, they all stay, and so does the person's junction on the way to them."""
+    ((repo := tmp_path / "kept" / repository)).mkdir(parents=True)
+    (data := repo / "data.txt").write_text("a person's file\n")
+    git(repo, "init", "-q")
+    junction(runner.repo / "link", tmp_path / "kept")
+    before = runner._snapshot()
+    (repo / ".git").rename(tmp_path / "gone")
+    with pytest.raises(StageError, match="data.txt"):
+        if put_back == "_undo":
+            runner._undo(before)
+        else:
+            runner._guard_paths("agent", before, allowed=["specs/"])
+    assert _is_link(runner.repo / "link") and data.read_text() == "a person's file\n"
+
+
+@WINDOWS
+@pytest.mark.parametrize("put_back", ["_undo", "_guard_paths"])
+def test_git_writes_nothing_through_a_persons_junction_that_a_stage_led_elsewhere(runner, tmp_path, put_back):
+    """git puts back a folder that became a repository of its own as a whole, and writes through a junction below it."""
+    repo = runner.repo
+    (repo / "app" / "i").rename(store := tmp_path / "store")
+    junction(repo / "app" / "i", store)
+    (store / "page.tsx").write_text("a person's edit\n")
+    (other := tmp_path / "other").mkdir()
+    (other / "page.tsx").write_text("a person's file elsewhere\n")
+    before = runner._snapshot()
+    (repo / "app" / "i").rmdir()
+    junction(repo / "app" / "i", other)
+    git(repo, "rm", "-rq", "--cached", "app")
+    git(repo, "init", "-q", "--template=", "app")
+    (repo / "app" / "[id]" / "page.tsx").write_text("an agent's change\n")
+    with pytest.raises(StageError, match="moved or redirected app/i,"):
+        if put_back == "_undo":
+            runner._undo(before)
+        else:
+            runner._guard_paths("agent", before, allowed=["specs/"])
+    assert (other / "page.tsx").read_text() == "a person's file elsewhere\n"
+    assert (store / "page.tsx").read_text() == "a person's edit\n"
+    assert (repo / "app" / "[id]" / "page.tsx").read_text() == "committed\n"
+
+
+@WINDOWS
+def test_links_lists_a_junction_and_does_not_go_into_it(tmp_path):
+    (top := tmp_path / "top").mkdir()
+    (behind := tmp_path / "behind").mkdir()
+    (tmp_path / "further").mkdir()
+    junction(behind / "deeper", tmp_path / "further")
+    junction(top / "j", behind)
+    assert runner_mod._links(top) == ["j"]
