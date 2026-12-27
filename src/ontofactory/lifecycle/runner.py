@@ -2950,18 +2950,21 @@ def failure_excerpt(output: str, limit: int = 10) -> str:
 _FAILED_TEST = re.compile(r"(FAILED|ERROR) (\S+?\.py(?:::.*?)?)(?= - |$)")  # a test id in pytest's short test summary
 # unittest's line above the traceback of a failure, `ERROR: test_x (module.Class.test_x)`; some runners print no colon
 _UNITTEST_TEST = re.compile(r"(?:FAIL|ERROR):?\s+(\w+) \(([\w.]+)\)")
-_CRASH_LINE = re.compile(r".+\.py:\d+: ([A-Za-z_][\w.]*)")  # pytest's path:line: ExceptionType
+_CRASH_LINE = re.compile(r"(?![E>]\s{2,}).+\.py:\d+: ([A-Za-z_][\w.]*)")  # pytest's path:line: ExceptionType
 _RULE = re.compile(r"={3,}(?: (.+?) =+)?")  # a pytest banner such as `=== FAILURES ===`, or unittest's line of =
 _PYTEST_TEST_HEADER = re.compile(r"_{3,} .+ _{3,}")
 _UNINDENTED_EXCEPTION = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?::.*)?")
 
 
-def _pytest_report(lines: list[str], banner: str) -> list[str]:
+def _pytest_report(lines: list[str], banner: str, after: int) -> list[str]:
     """The first test report in a pytest section, before captured nested reports."""
     lines = [line.rstrip() for line in lines]
-    start = next((n for n, line in enumerate(lines) if (rule := _RULE.fullmatch(line)) and rule[1] == banner), None)
-    if start is None:
+    starts = [n for n, line in enumerate(lines) if (rule := _RULE.fullmatch(line)) and rule[1] == banner]
+    if not starts:
         return lines
+    # Consecutive runs have a new report after the previous summary. A captured nested run can
+    # also print its own summary, so keep the first section when no new one follows it.
+    start = next((n for n in starts if n >= after), starts[0])
     part = _until_rule(lines[start + 1:])
     headers = [n for n, line in enumerate(part) if _PYTEST_TEST_HEADER.fullmatch(line)]
     return part[:headers[1]] if len(headers) > 1 else part
@@ -2994,7 +2997,8 @@ def failure_fingerprint(check: str, output: str = "") -> str:
     test, part, unittest_type = "", lines, ""
     if found := next(filter(None, map(_FAILED_TEST.match, summary)), None):
         test, banner = found[2], "FAILURES" if found[1] == "FAILED" else "ERRORS"
-        report = _pytest_report(raw[:summaries[-1]] if summaries else raw, banner)
+        after = summaries[-2] + 1 if len(summaries) > 1 else 0
+        report = _pytest_report(raw[:summaries[-1]] if summaries else raw, banner, after)
         part = [line.strip() for line in report]
     else:
         for n, line in enumerate(lines[1:], 1):

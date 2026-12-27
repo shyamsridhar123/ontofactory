@@ -1905,6 +1905,41 @@ def test_pytest_fingerprint_ignores_an_indented_header_in_a_real_traceback(tmp_p
     assert runner_mod.failure_fingerprint("tests", result.stdout) == "tests|test_report.py::test_fixture|AssertionError"
 
 
+
+def test_pytest_fingerprint_ignores_a_location_in_an_exception_message(tmp_path):
+    test_file = tmp_path / "test_message.py"
+    test_file.write_text(
+        'def test_message():\n'
+        '    raise ValueError("input.py:1: Invalid")\n',
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", test_file.name],
+        cwd=tmp_path, capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert runner_mod.failure_fingerprint("tests", result.stdout) == "tests|test_message.py::test_message|ValueError"
+
+
+def test_pytest_fingerprint_uses_the_session_before_the_selected_summary(tmp_path):
+    output = []
+    for name, exception in (("first", "KeyError"), ("second", "ValueError")):
+        test_file = tmp_path / f"test_{name}.py"
+        test_file.write_text(
+            f'def test_{name}():\n'
+            f'    raise {exception}("failure")\n',
+            encoding="utf-8",
+        )
+        result = subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", test_file.name],
+            cwd=tmp_path, capture_output=True, text=True, timeout=30,
+        )
+        assert result.returncode == 1, result.stdout + result.stderr
+        output.append(result.stdout)
+    actual = runner_mod.failure_fingerprint("tests", "\n".join(output))
+    assert actual == "tests|test_second.py::test_second|ValueError"
+
+
 def test_tail_strips_terminal_colour_codes():
     """Regression (2026-11-26, Larkspur LFS-3): bench's coloured test report leaked escape codes into the receipt."""
     from ontofactory.lifecycle.runner import _tail
