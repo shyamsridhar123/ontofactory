@@ -1646,7 +1646,7 @@ class Runner:
         return f"; held-out tests passed: {_tail(output, 1)}"
 
     def _checkout_state(self) -> tuple[dict[str, bytes | None], list[str], dict[str, tuple[str, str] | None],
-                                       dict[str, bytes | _Link | None]]:
+                                       _Snapshot]:
         """What _clean_up needs to know from before the held-out command: _rule_files(), the _way() of each link, and
         _snapshot(). The links are those that _remove_new_links would find if the command changed nothing
         (_git_links()), and the linked folders that git does not show until the command writes a file behind them
@@ -1674,7 +1674,7 @@ class Runner:
         return [p.relative_to(self.repo).as_posix() for p in found]
 
     def _clean_up(self, rules: Mapping[str, bytes | None], blind: Sequence[str],
-                  links: Mapping[str, tuple[str, str] | None], before: Mapping[str, bytes | _Link | None]) -> None:
+                  links: Mapping[str, tuple[str, str] | None], before: _Snapshot) -> None:
         """Put the checkout back as _checkout_state() found it before the held-out command: each .gitignore first
         (_put_back_rules), so that git sees what it saw, then new links (_remove_new_links), then the rest (_undo). The
         first path that cannot be read or put back stops it, since going on in a checkout that is not as expected can
@@ -1741,7 +1741,7 @@ class Runner:
                 + ". Code that verify ran on the host can change them, and a person decides")
 
     # ------------------------------------------------------------ guards around agent runs
-    def _snapshot(self, unread: list[str] | None = None) -> dict[str, bytes | _Link | None]:
+    def _snapshot(self, unread: list[str] | None = None) -> _Snapshot:
         """Content of every path git reports as changed or untracked (ignored files and bytecode left out), of every
         ignored file under [project] protected_paths and [tests] heldout_paths: a script there may read one, as a
         sandbox script reads an ignored .env file (2026-12-05 review), so a stage that plants or changes one fails like
@@ -1759,9 +1759,12 @@ class Runner:
                 raise StageError(f"git ls-files failed: {(proc.stderr or proc.stdout).strip()}")
             paths.update(proc.stdout.split("\0"))
         # ponytail: holds the bytes of every held-out file; keep digests instead if held-out folders grow large
-        return {**self._read_each(paths, unread), **self._held_out_files(unread)}
+        found = _Snapshot({**self._read_each(paths, unread), **self._held_out_files(unread)})
+        found.ends = {p: _end(self.repo / p, fold=False) for p in (".", *_links_to(self.repo, found))}
+        found.inodes = {end: _inode(end) for end in found.ends.values()}
+        return found
 
-    def _guard_paths(self, who: str, before: dict, allowed: Sequence[str] | None = None,
+    def _guard_paths(self, who: str, before: _Snapshot, allowed: Sequence[str] | None = None,
                      forbidden: Sequence[str] = (), exempt: Iterable[str] = ()) -> None:
         """Fail the stage, after restoring them, when the agents changed paths outside `allowed`
         (when given) or inside `forbidden` (other than `exempt`)."""
@@ -1770,7 +1773,7 @@ class Runner:
         bad = [p for p in changed if (not _under(p, allowed) if allowed is not None
                                       else _under(p, forbidden) and not _under(p, exempt))]
         if bad:
-            self._restore(before, bad)
+            self._put_back_paths(before, bad)
             shown = ", ".join(bad[:8]) + (f" and {len(bad) - 8} more" if len(bad) > 8 else "")
             raise StageError(f"the {who} changed paths this stage may not change: {shown}; they were restored")
 
@@ -1817,12 +1820,68 @@ class Runner:
                      *self.config.project.protected_paths, *self.config.tests.heldout_paths]
         return {"forbidden": forbidden, "exempt": [f"{self._spec_rel(item)}/{CARDS_FILE}"]}
 
-    def _undo(self, before: dict) -> None:
+    def _undo(self, before: _Snapshot) -> None:
         """Put back every path an agent changed since the snapshot `before`, leaving the run record and the factory
         log, which the runner wrote since, as they are."""
         after, keep = self._snapshot(), self._record_paths()
-        self._restore(before, sorted(p for p in before.keys() | after.keys()
-                                     if before.get(p, _CLEAN) != after.get(p, _CLEAN) and not _under(p, keep)))
+        self._put_back_paths(before, sorted(p for p in before.keys() | after.keys()
+                                            if before.get(p, _CLEAN) != after.get(p, _CLEAN) and not _under(p, keep)))
+
+    def _put_back_paths(self, before: _Snapshot, paths: list[str]) -> None:
+        """_restore() paths, and lose no file that the stage renamed. The old name of such a file can still read as
+        before, through a link to the new name or, on Windows, by its old spelling. Then only the new name is in paths,
+        and the content goes with it. So each of a person's files that is in paths or reads as before at the start must
+        read as before at the end, also after an error. The same holds for each path, a person's own link too, that
+        reads as before once _restore() is done. One that does not comes back as a file (place), and new links on the
+        way go."""
+        def reads(p: str) -> bool:
+            return _state_bytes(self.repo / p) == before[p]
+
+        def place(p: str) -> tuple[Path, PurePosixPath]:
+            """The folder where p comes back, and its path from there. This is where p was, to which a person's own link
+            can lead. When that link is gone, or leads elsewhere now while another text is there, p comes back in the
+            place of the link."""
+            ways = [(self.repo / q, Path(before.ends[str(q)]), PurePosixPath(p).relative_to(q))
+                    for q in PurePosixPath(p).parents if str(q) in before.ends]  # the last is the checkout
+            _, folder, name = ways[0]
+            if any(_is_link(link) and _end(link) != os.path.normcase(end) for link, end, _ in ways) and (
+                    _state_bytes(folder / name) in (before[p], None)):
+                return folder, name  # a link on the way leads elsewhere now, and no other text is there
+            for link, folder, name in ways:
+                if _is_link(link) and _end(link) == _end(folder):
+                    break  # p leads there
+            return folder, name
+
+        behind = [f"{p}/" for p, was in before.items() if isinstance(was, _Link)]  # held out: _restore() has the rules
+        had = {p for p, was in before.items() if isinstance(was, bytes) and not _under(p, behind)}
+        mine = {p for p in had - before.ends.keys() if p in paths or reads(p)}
+        back = set()
+        try:
+            self._restore(before, paths)
+        finally:
+            mine |= {*filter(reads, had)}
+            while wrong := [p for p in mine - back if not reads(p)]:  # once each, and again when a link went
+                for p in sorted(wrong, key=lambda p: (p in before.ends, p)):  # a file can bring back what a link reads
+                    back.add(p)
+                    folder, name = place(p)
+                    top, to = Path(before.ends["."]), Path(_end(folder, fold=False))
+                    moved = _inode(to) == before.inodes.get(str(folder)) and not to.is_relative_to(top)
+                    if moved or top.is_relative_to(folder):
+                        folder = to  # the checkout, or this folder outside it, can be elsewhere now: a link to it stays
+                    else:
+                        folder, name = folder.parent, folder.name / name  # a link in its place is new, and goes
+                    with contextlib.suppress(OSError):  # the others are still tried
+                        links = _links_to(folder, [name])
+                        # not through a new link above that, and a link of theirs that reads right there stays
+                        if _end(folder) == os.path.normcase(folder) and (
+                                _state_bytes(folder / name) != before[p] or links and p not in before.ends):
+                            for q in links:
+                                _remove(folder / q)
+                                back = {p}  # what was behind that link can come back again
+                            (folder / name).parent.mkdir(parents=True, exist_ok=True)
+                            (folder / name).write_bytes(before[p])
+        if lost := sorted(p for p in back if not reads(p)):
+            raise StageError(f"the runner could not put back what a person had in {_names(lost)}")
 
     def _rule_files(self) -> tuple[dict[str, bytes | None], list[str]]:
         """Each .gitignore in the checkout by path, with its content, whether git sees it or not (None for a link,
@@ -2054,6 +2113,7 @@ class Runner:
             if before is None:
                 _remove(path)
             else:
+                path.parent.mkdir(parents=True, exist_ok=True)  # an agent can delete the whole folder
                 path.write_bytes(before)
             raise StageError(f"the {who} removed or changed decision card(s) {_cards(lost)}; existing cards stay "
                              f"exactly as they are, so {CARDS_FILE} was restored")
@@ -3125,12 +3185,27 @@ def _way(path: Path) -> tuple[str, str] | None:
     return os.readlink(path), "junction" if not path.is_symlink() else "folder" if folder else "file"
 
 
-def _end(link: Path) -> str:
-    """The path at the end of link, through each link on the way, to compare with another. Empty when Windows cannot
-    tell, as for a folder's link that leads to a file."""
+def _end(link: Path, fold: bool = True) -> str:
+    """The path at the end of link, through each link on the way, to compare with another, or as the disk spells it when
+    fold is False. Empty when Windows cannot tell, as for a folder's link that leads to a file."""
     with contextlib.suppress(OSError):
-        return os.path.normcase(os.path.realpath(link))
+        return os.path.normcase(os.path.realpath(link)) if fold else os.path.realpath(link)
     return ""
+
+
+def _inode(path: str | Path) -> tuple[int, ...]:
+    """The inode and device of path, which a move on the same disk does not change. Empty when nothing is there."""
+    with contextlib.suppress(OSError):
+        return os.stat(path)[1:3]
+    return ()
+
+
+class _Snapshot(dict):
+    """Runner._snapshot(). ends has the _end() of the checkout, as ".", and of each link or junction in the place of one
+    of the paths or above it, as the disk spells it. inodes has the _inode() of each of these ends."""
+
+    ends: dict[str, str]
+    inodes: dict[str, tuple[int, ...]]
 
 
 @dataclass(frozen=True)
