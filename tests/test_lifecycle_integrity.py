@@ -1,9 +1,13 @@
+import difflib
+import itertools
 import json
+import random
 import subprocess
 from pathlib import Path
 
 import pytest
 
+from ontofactory.lifecycle import integrity
 from ontofactory.lifecycle.integrity import (
     FROZEN_FILE, PATCH_FILE_MAX, changed_tests, check_digest, first_fail_to_pass, frozen_check_edits, frozen_paths,
     integrity_problems, patch, run_outcome,
@@ -413,19 +417,22 @@ def test_patch_writes_a_path_that_could_pass_for_a_line_as_a_json_string(repo):
                       '"two\\nM app.py"'))
 
 
-def test_patch_does_not_show_a_file_whose_name_is_not_valid_utf8(repo):
+def test_patch_does_not_show_a_file_whose_name_is_not_valid_utf8(repo, monkeypatch):
     """git names a file in bytes, and show finds one by its decoded name. Two names that are not valid UTF-8 decode to
     one name, here the name of a third file, so each of the three is named and none is shown: the text of one file
     never stands under the name of another. Where one such name goes and another comes, the two lines of the one
-    decoded name stand in status order: git's own order follows the clone's diff.orderFile."""
+    decoded name stand in status order: git's own order follows the clone's diff.orderFile. A size stands under the
+    name as diff decodes it: a small file whose name lost its byte that is not valid UTF-8 would lend its size to
+    a.py, a file over the limit, and patch would read that file (PR #121 review)."""
+    monkeypatch.setattr(integrity, "show", lambda *args: pytest.fail("patch may read none of these files"))
     base = git(repo, "rev-parse", "main")
     blob = git(repo, "rev-parse", "main:app.py").encode()
     entries = subprocess.run(["git", "ls-tree", "-z", "main"], cwd=repo, check=True, capture_output=True).stdout
 
-    def commit_with(*names):
+    def commit_with(*names, more=b""):
         files = b"".join(b"100644 blob " + blob + b"\t" + name + b"\0" for name in names)
         tree = subprocess.run(["git", "mktree", "-z"], cwd=repo, check=True, capture_output=True,
-                              input=entries + files).stdout
+                              input=entries + files + more).stdout
         return git(repo, "commit-tree", tree.decode().strip(), "-p", base, "-m", "names that are no UTF-8")
 
     head = commit_with(b"a\xfe.py", b"a\xff.py", "a\ufffd.py".encode())
@@ -433,12 +440,17 @@ def test_patch_does_not_show_a_file_whose_name_is_not_valid_utf8(repo):
     gone, come = commit_with(b"a\xfe.py"), commit_with(b"a\xff.py")
     for old, new in ((gone, come), (come, gone)):  # in one of the two, git lists the deleted name first
         assert patch(repo, old, new) == "".join(f'{status} "a\\ufffd.py"\n{NOT_SHOWN}\n' for status in "AD")
+    big = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=repo, check=True, capture_output=True,
+                         input=b"x" * (PATCH_FILE_MAX + 1)).stdout.strip()
+    head = commit_with(b"a\xfe.py", more=b"100644 blob " + big + b"\ta.py\0")
+    assert patch(repo, base, head) == f'A a.py\n{NOT_SHOWN}\nA "a\\ufffd.py"\n{NOT_SHOWN}\n'
 
 
-def test_patch_lists_a_submodule_whatever_the_clone_says(repo):
-    """A submodule's commit is a path that git holds as no file, so it is named and not shown. `git diff` leaves the
-    entry out when the clone's diff.ignoreSubmodules or a .gitmodules file in its folder says so, and the reviewer and
-    replay would then read two texts for one change."""
+def test_patch_lists_a_submodule_whatever_the_clone_says(repo, monkeypatch):
+    """A submodule's commit is a path that git holds as no file, so it is named and not shown, and nothing is read
+    for it. `git diff` leaves the entry out when the clone's diff.ignoreSubmodules or a .gitmodules file in its
+    folder says so, and the reviewer and replay would then read two texts for one change."""
+    monkeypatch.setattr(integrity, "show", lambda *args: pytest.fail("git holds no file to read at a submodule"))
     base = git(repo, "rev-parse", "main")
     entries = subprocess.run(["git", "ls-tree", "-z", "main"], cwd=repo, check=True, capture_output=True).stdout
     tree = subprocess.run(["git", "mktree", "-z"], cwd=repo, check=True, capture_output=True,
@@ -449,3 +461,236 @@ def test_patch_lists_a_submodule_whatever_the_clone_says(repo):
     (repo / ".gitmodules").write_text('[submodule "vendor"]\n\tpath = vendor\n\turl = ./vendor\n\tignore = all\n',
                                       encoding="utf-8")
     assert patch(repo, base, head) == f"A vendor\n{NOT_SHOWN}\n"
+
+
+def test_patch_reads_no_file_that_git_records_as_over_the_limit(repo, monkeypatch):
+    """git's record of a file's size decides before any read, so a file over PATCH_FILE_MAX bytes on a side never
+    comes into memory, as the new version or as the old one, and a changed file is not read when either of its
+    versions is over the limit. A file of PATCH_FILE_MAX bytes is read and shown. A file with a NUL byte on one side
+    alone is read and not shown. The sizes are those of the paths from the repository's root: patch reads the same
+    files when it gets a folder inside the repository, where a small file has the name of the one over the limit
+    (PR #121 review)."""
+    (repo / "turns.bin").write_bytes(b"text\n")
+    (repo / "grows.txt").write_bytes(b"small\n")
+    (repo / "shrinks.txt").write_bytes(b"x" * (PATCH_FILE_MAX + 1))
+    base = commit(repo, "a text file that turns binary, and two that change their size")
+    (repo / "big.txt").write_bytes(b"x" * (PATCH_FILE_MAX + 1))
+    (repo / "fits.txt").write_bytes(b"x" * PATCH_FILE_MAX)
+    (repo / "grows.txt").write_bytes(b"x" * (PATCH_FILE_MAX + 1))
+    (repo / "shrinks.txt").write_bytes(b"small\n")
+    (repo / "tests" / "big.txt").write_bytes(b"small\n")
+    (repo / "turns.bin").write_bytes(b"\x00\x01")
+    head = commit(repo)
+    read, real = [], integrity.show
+    monkeypatch.setattr(integrity, "show", lambda repo, commit, path: read.append(path) or real(repo, commit, path))
+    for folder in (repo, repo / "tests"):
+        for old, new, status, sign, span in ((base, head, "A", "+", "-0,0 +1"), (head, base, "D", "-", "-1 +0,0")):
+            assert patch(folder, old, new) == (
+                f"{status} big.txt\n{NOT_SHOWN}\n{status} fits.txt\n--- a/fits.txt\n+++ b/fits.txt\n@@ {span} @@\n"
+                f"{sign}{'x' * PATCH_FILE_MAX}\nM grows.txt\n{NOT_SHOWN}\nM shrinks.txt\n{NOT_SHOWN}\n"
+                f"{status} tests/big.txt\n--- a/tests/big.txt\n+++ b/tests/big.txt\n"
+                f"@@ {span} @@\n{sign}small\nM turns.bin\n{NOT_SHOWN}\n")
+    assert read == ["fits.txt", "tests/big.txt", "turns.bin", "turns.bin"] * 4
+
+
+def test_patch_counts_the_bytes_that_it_reads(repo, monkeypatch):
+    """The bytes that patch reads are counted as they were before the sizes came from git's record, so no side over
+    the limit is shown whatever size stands for its path, the new side or the old one. The file has two bytes for
+    each character, so a count of characters would show it. A tree that names a path twice has two sizes for it, and
+    the read finds the first file; git fsck refuses such a tree (PR #121 review)."""
+    base = git(repo, "rev-parse", "main")
+    (repo / "big.txt").write_bytes("\u00e9".encode() * (PATCH_FILE_MAX // 2 + 1))
+    head = commit(repo)
+    monkeypatch.setattr(integrity, "_sizes", lambda repo, commit: {"big.txt": 6})
+    for old, new, status in ((base, head, "A"), (head, base, "D")):
+        assert patch(repo, old, new) == f"{status} big.txt\n{NOT_SHOWN}\n"
+
+
+def test_diff_names_paths_from_the_root_whatever_the_clone_says(repo):
+    """diff names each changed file by its path from the repository's root, also from a folder inside it and in a
+    clone that sets diff.relative. git would else name the paths from that folder and list no change outside it, and
+    patch would read the root's file of the same name (PR #121 review)."""
+    base = git(repo, "rev-parse", "main")
+    (repo / "app.py").write_bytes(b"x = 2\n")
+    (repo / "tests" / "app.py").write_bytes(b"y = 1\n")
+    head = commit(repo)
+    git(repo, "config", "diff.relative", "true")
+    for folder in (repo, repo / "tests"):
+        assert integrity.diff(folder, base, head) == [("M", "app.py"), ("A", "tests/app.py")]
+        assert patch(folder, base, head) == ("M app.py\n--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n"
+                                             "A tests/app.py\n--- a/tests/app.py\n+++ b/tests/app.py\n@@ -0,0 +1 @@\n"
+                                             "+y = 1\n")
+
+
+def test_patch_does_not_show_a_file_whose_object_the_clone_does_not_hold(repo):
+    """git writes no size for a file whose object a clone does not hold, as a clone made without its files does not.
+    Such a file is not shown where it changed, as before the sizes were read, and where it did not change it takes
+    no other file's diff away."""
+    (repo / "gone.txt").write_bytes(b"the old version\n")
+    (repo / "same.txt").write_bytes(b"in both commits\n")
+    base = commit(repo, "two more files")
+    (repo / "gone.txt").write_bytes(b"the new version\n")
+    (repo / "app.py").write_bytes(b"x = 2\n")
+    head = commit(repo)
+    for name in ("gone.txt", "same.txt"):
+        sha = git(repo, "rev-parse", f"{base}:{name}")
+        lost = repo / ".git" / "objects" / sha[:2] / sha[2:]
+        lost.chmod(0o600)  # git writes its objects read-only, and Windows removes no such file
+        lost.unlink()
+    assert patch(repo, base, head) == ("M app.py\n--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n"
+                                       f"M gone.txt\n{NOT_SHOWN}\n")
+
+
+def test_patch_fails_where_the_clone_lacks_a_folder_of_a_commit(repo):
+    """git lists every file of a commit to give the sizes, so it reads every folder of the commit, also one that did
+    not change. Where the clone lacks such a folder, patch raises an error that names git ls-tree and the commit and
+    holds git's own words, as it raises one where git cannot list the changed files: it names no file as not shown
+    for a size that it could not read."""
+    (repo / "kept").mkdir()
+    (repo / "kept" / "same.txt").write_bytes(b"in both commits\n")
+    base = commit(repo, "a folder that does not change")
+    (repo / "app.py").write_bytes(b"x = 2\n")
+    head = commit(repo)
+    sha = git(repo, "rev-parse", f"{base}:kept")
+    lost = repo / ".git" / "objects" / sha[:2] / sha[2:]
+    lost.chmod(0o600)  # git writes its objects read-only, and Windows removes no such file
+    lost.unlink()
+    assert integrity.diff(repo, base, head) == [("M", "app.py")]  # git lists the change without that folder
+    with pytest.raises(ValueError, match=f"git ls-tree {base[:12]} in ") as error:
+        patch(repo, base, head)
+    assert sha in str(error.value)  # git's own words name the object that it could not read
+
+
+def repeated(changed=None):
+    """A file of 20,000 equal lines, with one line changed."""
+    return "".join("x = 2\n" if n == changed else "x = 1\n" for n in range(1, 20_001)).encode()
+
+
+def test_patch_shows_a_one_line_change_in_a_file_of_one_repeated_line_as_that_line(repo, monkeypatch):
+    """difflib's index leaves out each line that a new version of 200 lines or more holds over len // 100 + 1 times,
+    and where two versions share no other line difflib matches only the equal lines at their start: every line
+    after a change then shows as replaced. patch has difflib compare only the lines between those that both versions
+    share at the start and at the end, and takes the context from the shared lines. So a change of the first, a
+    middle or the last of 20,000 equal lines is one hunk of that line with the file's own lines around it and the
+    file's line numbers, and it costs few steps (PR #121 review)."""
+    (repo / "data.py").write_bytes(repeated())
+    base = commit(repo, "a file of one repeated line")
+    monkeypatch.setattr(integrity, "PATCH_WORK_MAX", 200)
+    same, change = " x = 1\n" * 3, "-x = 1\n+x = 2\n"
+    for changed, span, body in ((1, "1,4", change + same), (10_001, "9998,7", same + change + same),
+                                (20_000, "19997,4", same + change)):
+        (repo / "data.py").write_bytes(repeated(changed))
+        assert patch(repo, base, commit(repo)) == (
+            f"M data.py\n--- a/data.py\n+++ b/data.py\n@@ -{span} +{span} @@\n{body}"), changed
+
+
+def applied(old, hunks):
+    """The new version that the hunks of a unified diff make of old, with each hunk's two ranges checked against its
+    lines. Each hunk must also start and end with three lines of context, or at the file's first or last line:
+    `git apply` and patch find a hunk's place by them."""
+    assert not hunks or hunks[:2] == ["--- a/f", "+++ b/f"]
+    new, at, body = [], 0, hunks[2:]
+    for n, line in enumerate(body):
+        if line.startswith("@@"):
+            spans = (part[1:].partition(",") for part in line.split()[1:3])
+            (start, count), (new_start, new_count) = ((int(first), int(rest or 1)) for first, _, rest in spans)
+            lines = list(itertools.takewhile(lambda text: not text.startswith("@@"), body[n + 1:]))
+            assert count == sum(text[0] in " -" for text in lines), line
+            assert new_count == sum(text[0] in " +" for text in lines), line
+            upto = start - (count > 0)  # a range with no line names the line before it
+            before, after = (len(list(itertools.takewhile(lambda text: text[0] == " ", side)))
+                             for side in (lines, lines[::-1]))
+            assert (before == 3 or upto == 0) and (after == 3 or upto + count == len(old)), line
+            new, at = new + old[at:upto], upto
+            assert new_start - (new_count > 0) == len(new), line
+        elif line[0] == "+":
+            new.append(line[1:])
+        else:
+            assert old[at] == line[1:], line
+            new += [line[1:]] * (line[0] == " ")
+            at += 1
+    return new + old[at:]
+
+
+def test_the_hunks_give_the_new_version_and_are_difflibs_where_the_cut_changes_no_match():
+    """_hunks has difflib compare the lines between those that both versions share at the start and at the end, and
+    writes the hunks itself. For 900 pairs of versions the hunks make the new version of the old one, each hunk's
+    ranges count its lines, and each hunk has its context (applied). They are difflib.unified_diff's own lines
+    where the cut can change no match: where the first lines differ and the last lines differ, also in versions of
+    repeated lines, and where no version holds a line twice. In the pair of 200 lines the new version holds one line
+    four times, so difflib starts no shared block at it and replaces every line. A version that is the other one
+    twice shares all of it at the start and at the end, and the two cuts must not meet."""
+    rng = random.Random(59)
+
+    def edited(lines, fresh):
+        """lines with some left out, some changed and some added, each new line from fresh()."""
+        out = []
+        for line in lines:
+            roll = rng.random()
+            out += [] if roll < 0.1 else [fresh()] if roll < 0.2 else [line, fresh()] if roll < 0.3 else [line]
+        return out
+
+    ten = [f"line {n}" for n in range(10)]
+    pairs = [(ten * 2, ten), (ten, ten * 2),
+             ([f"old {n}" for n in range(197)] + ["dup"] * 3, ["dup"] * 4 + [f"new {n}" for n in range(196)])]
+    for case in range(900):
+        if case % 3 == 0:  # no line twice in a version: every line is a number of its own
+            numbers = itertools.count()
+            old = [f"line {next(numbers)}" for _ in range(rng.randrange(40))]
+            new = edited(old, lambda: f"line {next(numbers)}")
+        else:  # few texts, so lines repeat
+            texts = [f"text {n}" for n in range(rng.choice((1, 2, 5)))]
+            old = [rng.choice(texts) for _ in range(rng.randrange(40))]
+            new = edited(old, lambda: rng.choice(texts))
+            if case % 3 == 1:  # between a start and an end that the versions share
+                shared = [[rng.choice(texts) for _ in range(rng.choice((0, 1, 3, 4, 9)))] for _ in range(2)]
+                old, new = [*shared[0], *old, *shared[1]], [*shared[0], *new, *shared[1]]
+            else:  # between a first and a last line that differ, so nothing is cut
+                old, new = ["old first", *old, "old last"], ["new first", *new, "new last"]
+        pairs.append((old, new))
+    for old, new in pairs:
+        hunks = integrity._hunks(old, new, "f")
+        assert applied(old, hunks) == new, (old, new)
+        no_cut = old[:1] != new[:1] and old[-1:] != new[-1:]
+        if no_cut or all(len(set(lines)) == len(lines) for lines in (old, new)):
+            assert hunks == list(difflib.unified_diff(old, new, "a/f", "b/f", lineterm="")), (old, new)
+    assert integrity._hunks([], [], "f") == [] == integrity._hunks(["same"] * 9, ["same"] * 9, "f")
+
+
+def test_patch_does_not_show_a_file_whose_versions_cost_too_many_steps_to_compare(repo, monkeypatch):
+    """Comparing two versions costs one step for each old line that a search for a shared block reads and one for
+    each place where difflib's index of the new version holds that line (_Matcher). Here the first search reads
+    three lines, one of which the new version holds once, and finds it; a search on each side of it reads one line:
+    six steps. A file that costs more than PATCH_WORK_MAX has a line that says so in place of its diff, and none
+    that says its text is escaped. The file after it is shown, for the one search that it costs. A search whose
+    cost goes over the limit does not run: with six steps allowed difflib searches three times and once, with five
+    twice and once, and with three once, for the second file (PR #121 review)."""
+    (repo / "a.txt").write_bytes(b"a\xe9\nkept\nb\n")
+    base = commit(repo, "three lines, one with a byte that is not valid UTF-8")
+    (repo / "a.txt").write_bytes(b"c\nkept\nd\n")
+    (repo / "app.py").write_bytes(b"x = 2\n")
+    head = commit(repo)
+    shown = f"{ESCAPED}\n--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n-a\\xe9\n+c\n kept\n-b\n+d\n"
+    searches, search = [], difflib.SequenceMatcher.find_longest_match
+    monkeypatch.setattr(difflib.SequenceMatcher, "find_longest_match",
+                        lambda self, *ranges: searches.append(ranges) or search(self, *ranges))
+    for limit, ran in ((6, 4), (5, 3), (3, 1)):
+        monkeypatch.setattr(integrity, "PATCH_WORK_MAX", limit)
+        searches.clear()
+        costly = f"(not shown: comparing the two versions of this file takes over {limit} steps)\n"
+        assert patch(repo, base, head) == ("M a.txt\n" + (shown if limit == 6 else costly)
+                                           + "M app.py\n--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n")
+        assert len(searches) == ran, limit
+
+
+def test_a_step_is_a_place_in_difflibs_index_and_no_place_of_a_line_that_the_index_leaves_out(monkeypatch):
+    """A search costs one step for each old line that it reads and one for each place that difflib's index holds for
+    that line. From 200 lines on the index leaves out a line that comes often, so the 250 equal lines between two
+    changes cost no step for their places in the new version: the one search reads 252 lines for 252 steps. The pair
+    is shown with a bound of 252 steps and is not with one of 251 (PR #121 review)."""
+    assert integrity.PATCH_WORK_MAX == 10_000_000  # docs/DESIGN.md names it: see the comment on the constant
+    old, new = ["a", *["same"] * 250, "b"], ["c", *["same"] * 250, "d"]
+    monkeypatch.setattr(integrity, "PATCH_WORK_MAX", 252)
+    assert applied(old, integrity._hunks(old, new, "f")) == new
+    monkeypatch.setattr(integrity, "PATCH_WORK_MAX", 251)
+    assert integrity._hunks(old, new, "f") is None

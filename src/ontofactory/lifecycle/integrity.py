@@ -26,6 +26,7 @@ from __future__ import annotations
 import ast
 import difflib
 import hashlib
+import itertools
 import json
 import re
 import subprocess
@@ -131,10 +132,13 @@ def _commit(sha: str) -> str:
 
 def diff(repo: str | Path, base: str, head: str) -> list[tuple[str, str]]:
     """(status letter, path) of each file that differs between two commits, from git objects; a rename is a delete
-    and an add. --ignore-submodules=none: a clone's diff.ignoreSubmodules, or a .gitmodules file in its folder, would
-    hide a submodule's new commit, and the runner and replay would then list two changes."""
-    command, env = _git_command(repo, "diff", "--no-color", "--no-renames", "--ignore-submodules=none",
-                                "--name-status", "-z", _commit(base), _commit(head), "--")
+    and an add. The paths are from the root of the repository, also when repo is a folder inside it.
+    --ignore-submodules=none: a clone's diff.ignoreSubmodules, or a .gitmodules file in its folder, would hide a
+    submodule's new commit, and the runner and replay would then list two changes. diff.relative=false: in a clone
+    that sets diff.relative, git would name the paths from repo and list no change outside it, where show and _sizes
+    read from the root (PR #121 review)."""
+    command, env = _git_command(repo, "-c", "diff.relative=false", "diff", "--no-color", "--no-renames",
+                                "--ignore-submodules=none", "--name-status", "-z", _commit(base), _commit(head), "--")
     proc = subprocess.run(command, capture_output=True, env=env,
                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if proc.returncode:
@@ -151,35 +155,69 @@ def show(repo: str | Path, commit: str, path: str) -> bytes | None:
     return proc.stdout if proc.returncode == 0 else None
 
 
+def _sizes(repo: str | Path, commit: str) -> dict[str, int]:
+    """The bytes of each file of commit by its path, as git records them: git reads no file for this, but it reads
+    every folder of the commit, so the clone must hold them all. The paths are from the root of the repository, as
+    diff and show name them, also when repo is a folder inside it (--full-tree). A path that git holds as no file,
+    such as a submodule, has no entry, and neither has a file whose object this clone does not hold: git writes BAD
+    for its size. A name is decoded as diff decodes it."""
+    # shortcut: lists every file of the commit to learn the sizes of the changed ones, ask git for the changed
+    # entries alone (diff --raw, then cat-file --batch-check) when a repository is large enough for the listing to
+    # show in a verify's time
+    command, env = _git_command(repo, "ls-tree", "-r", "-l", "-z", "--full-tree", _commit(commit))
+    proc = subprocess.run(command, capture_output=True, env=env,
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if proc.returncode:
+        raise ValueError(f"git ls-tree {commit[:12]} in {repo}: {proc.stderr.decode('utf-8', 'replace').strip()}")
+    sizes: dict[str, int] = {}
+    for entry in filter(None, proc.stdout.decode("utf-8", "replace").split("\0")):
+        meta, _, path = entry.partition("\t")  # mode, type, object id and size, then a tab and the path
+        size = meta.split()[3]
+        if size.isdigit():  # else "-" for what is no file, or BAD for a file whose object this clone does not hold
+            sizes[path] = int(size)
+    return sizes
+
+
 def _text(data: bytes | None) -> str | None:
     return None if data is None else data.decode("utf-8-sig", errors="replace").replace("\r\n", "\n")
 
 
 # shortcut: a first estimate with no run behind it, set it from the files the first real items leave not shown; a new
-# value changes the text of every diff that has a file not shown, so raise runner.REVIEW_DIFF_VERSION with it
+# value changes the text of every diff with a not-shown line that names it, so raise runner.REVIEW_DIFF_VERSION with it
 PATCH_FILE_MAX = 1_000_000  # bytes of one side of a file that patch() still shows
+# shortcut: a first estimate from timings on one machine, where the two slowest files that were tried took 5 to 11 s
+# (PR #121), set it from the files the first real items leave not shown; a new value changes which files a diff
+# shows, so raise runner.REVIEW_DIFF_VERSION with it
+PATCH_WORK_MAX = 10_000_000  # steps that patch() spends to compare the two versions of one file (_Matcher)
 
 
 def patch(repo: str | Path, base: str, head: str, skip: Sequence[str] = ()) -> str:
     """The change from base to head as text for a reviewer, from git objects alone. For each file that differs, in
-    path order: a line with its status letter and path, then the unified diff of its two versions (_lines, so a
-    change between CRLF and LF, of a BOM or of the last line's end alone shows no line). A file with a NUL byte or
-    more than PATCH_FILE_MAX bytes on a side, a file that git holds as no file (a submodule) and a file whose name
-    holds U+FFFD have a line that says the file is not shown, in place of the diff. diff writes U+FFFD in place of
-    the bytes of a name that are not valid UTF-8, and show finds a file by that decoded name, which two such names
-    can share. A shown file with a byte that is not valid UTF-8 on a side has a line that says its text is escaped
-    (_lines). A path that is an entry of skip is left out; an entry is spelled as git names the path, so every host
-    builds one text from one skip. A path with a double quote, a backslash or a character outside printable ASCII
-    is written as a JSON string, so no file name can start a line of its own and no Python version's Unicode tables
-    decide how a name is written. The text has no file modes: a symbolic link reads as a file whose text is its
-    target, and a change of mode alone shows no line.
+    path order: a line with its status letter and path, then the unified diff of its two versions (_hunks on _lines,
+    so a change between CRLF and LF, of a BOM or of the last line's end alone shows no line). A file with a NUL byte
+    or more than PATCH_FILE_MAX bytes on a side, a file that git holds as no file (a submodule), a file whose object
+    this clone does not hold and a file whose name holds U+FFFD have a line that says the file is not shown, in place
+    of the diff: for a missing object, the line's words are "no file in git". git's record of a file's size decides
+    before any read (_sizes), so a file over the limit never comes into memory where each path names one file. A
+    hand-made tree can break that, with one name twice or with a folder named ".": the read then finds another file
+    than the one whose size was listed. So the bytes that are read are counted too, and no tree has a side over the
+    limit shown. A file whose two versions cost more than PATCH_WORK_MAX steps to compare has a line that says so, in
+    place of the diff (_hunks). diff writes U+FFFD in place of the bytes of a name that are not valid UTF-8, and show
+    finds a file by that decoded name, which two such names can share. A shown file with a byte that is not valid
+    UTF-8 on a side has a line that says its text is escaped (_lines). A path that is an entry of skip is left out; an
+    entry is spelled as git names the path, so every host builds one text from one skip. A path with a double quote,
+    a backslash or a character outside printable ASCII is written as a JSON string, so no file name can start a line
+    of its own and no Python version's Unicode tables decide how a name is written. The text has no file modes: a
+    symbolic link reads as a file whose text is its target, and a change of mode alone shows no line.
 
     `git diff` does not write this text: git's patch text changes with the git version and with attribute files that
     are no git objects, and _git_command's --literal-pathspecs rules out leaving a folder out in the same call. Here
-    replay rebuilds the same text on another clone, host and git. Its one outside input is difflib, as `ontofactory
-    check` has ast."""
+    replay rebuilds the same text on another host and git, from any clone that holds every object of the two
+    commits. Where git cannot list the changes or the sizes, as with a clone's diff.orderFile that names no file,
+    patch raises an error and builds no text. Its one outside input is difflib, as `ontofactory check` has ast."""
     left_out = set(skip)
     out: list[str] = []
+    sizes = [_sizes(repo, base), _sizes(repo, head)]
     # shortcut: two git processes per changed file and the whole text in memory, read blobs with one `git cat-file
     # --batch` when a branch with thousands of changed files shows up
     # by path, then by status: two names that decode to one path would else keep git's order, which a clone's
@@ -189,20 +227,95 @@ def patch(repo: str | Path, base: str, head: str, skip: Sequence[str] = ()) -> s
             continue
         plain = path.isascii() and path.isprintable() and not set(path) & set('"\\')
         shown = path if plain else json.dumps(path)
-        old = b"" if status == "A" else show(repo, base, path)
-        new = b"" if status == "D" else show(repo, head, path)
         out.append(f"{status} {shown}")
-        if ("\ufffd" in path or old is None or new is None
+        there = (status != "A", status != "D")  # the sides that hold the file
+        # a path with no size is no file in git, or its object is missing here: it counts as one over the limit, so
+        # neither is read
+        fits = "\ufffd" not in path and all(side.get(path, PATCH_FILE_MAX + 1) <= PATCH_FILE_MAX
+                                            for side, held in zip(sizes, there) if held)
+        old, new = (show(repo, commit, path) if fits and held else b"" for commit, held in zip((base, head), there))
+        if (not fits or old is None or new is None
                 or any(b"\0" in side or len(side) > PATCH_FILE_MAX for side in (old, new))):
             out.append(f"(not shown: a binary file, a file over {PATCH_FILE_MAX} bytes, no file in git, or a name "
                        "that holds U+FFFD or is not valid UTF-8)")
             continue
         # a side has a byte that is not valid UTF-8: only there do the two ways to decode it give two texts
         escape = any(side.decode(errors="replace") != side.decode(errors="backslashreplace") for side in (old, new))
+        hunks = _hunks(_lines(old, escape), _lines(new, escape), shown)
+        if hunks is None:
+            out.append(f"(not shown: comparing the two versions of this file takes over {PATCH_WORK_MAX} steps)")
+            continue
         if escape:  # the text says so: else a backslash that is written twice reads as two backslashes
             out.append("(escaped: each byte that is not valid UTF-8 is written as \\xNN, and each backslash as two)")
-        out += difflib.unified_diff(_lines(old, escape), _lines(new, escape), f"a/{shown}", f"b/{shown}", lineterm="")
+        out += hunks
     return "".join(line + "\n" for line in out)
+
+
+class _TooMuchWork(Exception):
+    """A _Matcher's searches cost more than PATCH_WORK_MAX steps."""
+
+
+class _Matcher(difflib.SequenceMatcher):
+    """difflib's matcher with a bound on its work, so that no file an agent writes holds verify or replay up for
+    long: difflib's time grows with the square of the lines and faster where few texts repeat (PR #121 review). A
+    search for the longest block that two ranges share costs one step for each old line it reads and one for each
+    place where difflib's index of the new version holds that line, which is how often the search's inner loop can
+    run. From 200 lines on, the index holds no line that comes over len // 100 + 1 times in the lines that the
+    matcher gets as the new version: in _hunks, those between the shared start and end. The count follows from the
+    two versions alone, so the runner and replay stop at the same file on every host."""
+
+    def __init__(self, a: list[str], b: list[str]):
+        super().__init__(None, a, b)
+        self.left = PATCH_WORK_MAX
+        self.cost = list(itertools.accumulate((1 + len(self.b2j.get(line, ())) for line in a), initial=0))
+
+    def find_longest_match(self, alo=0, ahi=None, blo=0, bhi=None):
+        self.left -= self.cost[len(self.a) if ahi is None else ahi] - self.cost[alo]
+        if self.left < 0:
+            raise _TooMuchWork
+        return super().find_longest_match(alo, ahi, blo, bhi)
+
+
+def _hunks(old: list[str], new: list[str], name: str) -> list[str] | None:
+    """The unified diff of a file's two versions as difflib.unified_diff writes it, with three lines of context: the
+    two header lines with name, then each hunk. No line when the versions hold the same lines. None when comparing
+    them costs more than PATCH_WORK_MAX steps (_Matcher).
+
+    difflib compares only the lines between those that both versions share at the start and at the end. The context
+    before the first change and after the last one comes from those shared lines, so each hunk has the file's own
+    lines around it. difflib finds a shared block by a line that its index holds (_Matcher), and where two ranges
+    share no such line it matches only the equal lines at their start. So without the cut a one-line change in a
+    file of 200 or more equal lines shows every line after it as replaced (PR #121 review)."""
+    most = min(len(old), len(new))
+    start = next((i for i in range(most) if old[i] != new[i]), most)
+    end = next((i for i in range(most - start) if old[-1 - i] != new[-1 - i]), most - start)
+    # shortcut: between two changes that lie far apart in a file of lines that difflib's index leaves out, the diff
+    # still shows the lines between as replaced, use another matcher when the diff of a real item shows that
+    try:
+        middle = _Matcher(old[start:len(old) - end], new[start:len(new) - end]).get_grouped_opcodes(3)
+        groups = [[(tag, *(at + start for at in where)) for tag, *where in group] for group in middle]
+    except _TooMuchWork:
+        return None
+    if groups:  # neither end of the lines between is shared: no context yet before the first change or after the last
+        before, after, old_end, new_end = min(start, 3), min(end, 3), len(old) - end, len(new) - end
+        groups[0].insert(0, ("equal", start - before, start, start - before, start))
+        groups[-1].append(("equal", old_end, old_end + after, new_end, new_end + after))
+    out = [f"--- a/{name}", f"+++ b/{name}"] if groups else []
+    for group in groups:
+        (_, i1, _, j1, _), (_, _, i2, _, j2) = group[0], group[-1]
+        out.append(f"@@ -{_span(i1, i2 - i1)} +{_span(j1, j2 - j1)} @@")
+        for tag, i1, i2, j1, j2 in group:
+            if tag == "equal":
+                out += [" " + line for line in old[i1:i2]]
+            else:  # replace, delete or insert: one of the two ranges can be empty
+                out += ["-" + line for line in old[i1:i2]] + ["+" + line for line in new[j1:j2]]
+    return out
+
+
+def _span(start: int, length: int) -> str:
+    """A hunk's range of lines as difflib writes it: the number of the first line, then the number of lines unless
+    it is 1. A range with no line names the line before it."""
+    return f"{start + 1}" if length == 1 else f"{start + (1 if length else 0)},{length}"
 
 
 def _lines(data: bytes, escape: bool) -> list[str]:

@@ -13,6 +13,7 @@ import sys
 from types import SimpleNamespace
 
 import pytest
+from test_heldout_paths import KINDS, WINDOWS, lead
 from test_heldout_tests import held_out, held_out_lines, run_in
 from test_lifecycle_runner import (  # noqa: F401  (fixtures)
     BRIEF, COMMIT, EMPTY_GRAPH, ENGINE_FIXTURES, IMPACT, R1_TOKENS, STAGES, Factory, check_lines, f,
@@ -472,11 +473,15 @@ def test_a_reviewer_call_that_is_not_counted_stops_the_run_in_every_mode(f, mode
     assert call["error"] and reviews(f) == [] and f.github.named("pr_create") == []
 
 
-def test_a_held_out_test_committed_on_the_branch_stays_out_of_the_reviewers_diff(f):
+@pytest.mark.parametrize("resolved", [True, False])
+def test_a_held_out_test_committed_on_the_branch_stays_out_of_the_reviewers_diff(f, monkeypatch, resolved):
     """The changed files under [tests] heldout_paths are left out of the diff beside those of the spec folder, and the
     line names each one, so replay builds the same text. A person committed a held-out test on the item's branch:
-    base..head holds it, and the reviewer's prompt does not."""
+    base..head holds it, and the reviewer's prompt does not. The file's name alone keeps it out too: the second case
+    switches the rule for real paths off, as it is off where Windows cannot tell where the held-out folder leads."""
     held_out(f)
+    if not resolved:
+        monkeypatch.setattr(runner_mod, "_leads_into", lambda path, ends: False)
     item = f.runner().run("LFS-1", issue=1)
     assert statuses(item)[-1] == ("decide", "waiting")
     (f.repo / "heldout").mkdir()
@@ -493,6 +498,102 @@ def test_a_held_out_test_committed_on_the_branch_stays_out_of_the_reviewers_diff
     assert "heldout" not in call.prompt and "test_hidden_rounding_7f3a" not in call.prompt
     assert "test_hidden_rounding_7f3a" in patch(f.repo, line["base"], line["head"])  # the change holds it
     assert line["diff_sha256"] == attempts.sha256(patch(f.repo, line["base"], line["head"], line["skip"]))
+
+
+@pytest.mark.parametrize("held, target, kind", [
+    ("hidden.py", "private/test_secret.py", "link"), ("hidden/", "private", "link"),
+    pytest.param("hidden/", "private", "junction", marks=WINDOWS)])
+def test_a_file_that_a_held_out_link_leads_to_stays_out_of_the_reviewers_diff(f, held, target, kind):
+    """[tests] heldout_paths may name a link, and the cell's copy then leaves out the file or folder that it leads
+    to. The reviewer's diff leaves it out too. A person changed a file there on the item's branch: the line names
+    the file in skip as git does, and the prompt holds none of it (PR #121 review)."""
+    held_out(f)
+    f.config.tests.heldout_paths = [held]
+    item = f.runner().run("LFS-1", issue=1)
+    assert statuses(item)[-1] == ("decide", "waiting")
+    (f.repo / "private").mkdir()
+    (f.repo / "private" / "test_secret.py").write_text("def test_secret_rounding_9c1e():\n    assert round(2.5) == 2\n")
+    lead(f.repo / held.rstrip("/"), f.repo / target, kind)
+    git(f.repo, "add", "private/test_secret.py")
+    git(f.repo, "commit", "-q", "-m", "a held-out test behind a link, by a person")
+    f.answer_cards()
+    item = f.runner().run("LFS-1")
+    assert item.stage("verify").status == "passed", item.stage("verify").evidence
+    (line,) = reviews(f)
+    (call,) = prompts(f, "review_diff")
+    assert "private/test_secret.py" in line["skip"]
+    assert all(path.startswith("specs/LFS-1/") for path in line["skip"] if path != "private/test_secret.py")
+    assert "private" not in call.prompt and "test_secret_rounding_9c1e" not in call.prompt
+    assert "test_secret_rounding_9c1e" in patch(f.repo, line["base"], line["head"])  # the change holds it
+    assert line["diff_sha256"] == attempts.sha256(patch(f.repo, line["base"], line["head"], line["skip"]))
+
+
+def test_leads_into_compares_real_paths_and_takes_a_path_it_cannot_resolve_for_a_held_out_one(tmp_path, monkeypatch):
+    """_leads_into finds a file at or under the place a held-out path leads to, and no file beside it. With no
+    held-out path it finds none. With one whose end Windows cannot tell, it finds only a path whose own end Windows
+    cannot tell: such a path counts as held out, so the reviewer's prompt never holds what may be a held-out file.
+    A held-out path that leads to a root, whose real path ends in the separator, takes each file under that root."""
+    (tmp_path / "private").mkdir()
+    ends = [runner_mod._end(tmp_path / "private")]
+    for inside in ("private", "private/test_secret.py", "private/deep/gone.py"):
+        assert runner_mod._leads_into(tmp_path / inside, ends), inside
+    for beside in ("private.py", "private_notes/test_secret.py", "app.py"):
+        assert not runner_mod._leads_into(tmp_path / beside, ends), beside
+    assert not runner_mod._leads_into(tmp_path / "private" / "test_secret.py", [])
+    assert not runner_mod._leads_into(tmp_path / "app.py", [""])
+    # a real path that starts with the separator, as each POSIX path does and a Windows path on a share
+    monkeypatch.setattr(runner_mod, "_end", lambda path: os.sep * 2 + os.path.join("server", "share", "app.py"))
+    assert not runner_mod._leads_into(tmp_path / "app.py", [""])
+    monkeypatch.setattr(runner_mod, "_end", lambda path: os.sep + "app.py")
+    assert runner_mod._leads_into(tmp_path / "app.py", [os.sep])
+    monkeypatch.setattr(runner_mod, "_end", lambda path: "")
+    assert runner_mod._leads_into(tmp_path / "app.py", ends) and not runner_mod._leads_into(tmp_path / "app.py", [])
+    assert runner_mod._leads_into(tmp_path / "app.py", [""])
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_leads_into_follows_a_link_on_the_way_of_the_changed_file_too(tmp_path, kind):
+    """A second link in the checkout gives a held-out file one more path. _leads_into follows the links on the way
+    of the changed file as it follows those of the held-out path, so it finds the file under that path too, and no
+    file beside the link (PR #121 review)."""
+    (tmp_path / "private").mkdir()
+    for name in ("hidden", "second"):
+        lead(tmp_path / name, tmp_path / "private", kind)
+    ends = [runner_mod._end(tmp_path / "hidden")]
+    for inside in ("second", "second/test_secret.py", "hidden/deep/gone.py"):
+        assert runner_mod._leads_into(tmp_path / inside, ends), inside
+    assert not runner_mod._leads_into(tmp_path / "second.py", ends)
+
+
+@pytest.mark.parametrize("end", [" ", "\t", "\r", "\x0b", "\x0c", "\x1c", "\x85", "\xa0", "\u2028", "\u3000"])
+def test_a_fence_keeps_the_white_space_at_the_end_of_its_last_line(end):
+    """Between its marker lines a fence holds the text without the line break at its end, and with every other
+    white space there: str.rstrip() would take each of these characters (PR #121 review)."""
+    text = f"M zz_last.txt\n+TOKEN=abc{end}\n"
+    first, _, rest = runner_mod._fenced("DIFF", text).partition("\n")
+    body, _, last = rest.rpartition("\n")
+    assert body + "\n" == text
+    assert first.startswith("----- BEGIN DIFF ") and last.startswith("----- END DIFF ")
+
+
+def test_the_reviewer_reads_the_diff_to_the_last_space_of_its_last_line(f):
+    """The prompt holds the diff text that the line's digest names, with the white space at the end of its last line.
+    A person committed a file whose one line ends with a space, and its path is the last of the change (PR #121
+    review)."""
+    item = f.runner().run("LFS-1", issue=1)
+    assert statuses(item)[-1] == ("decide", "waiting")
+    (f.repo / "zz_last.txt").write_bytes(b"TOKEN=abc \n")
+    git(f.repo, "add", "zz_last.txt")
+    git(f.repo, "commit", "-q", "-m", "a line that ends with a space, by a person")
+    f.answer_cards()
+    item = f.runner().run("LFS-1")
+    assert item.stage("verify").status == "passed", item.stage("verify").evidence
+    (line,) = reviews(f)
+    (call,) = prompts(f, "review_diff")
+    begin = re.search(r"^----- BEGIN DIFF ([0-9A-F]{12}) -----\n", call.prompt, re.M)
+    shown = call.prompt[begin.end():call.prompt.index(f"\n----- END DIFF {begin[1]} -----")]
+    assert shown.endswith("\n+TOKEN=abc ")
+    assert attempts.sha256(shown + "\n") == line["diff_sha256"]  # the reviewer read the text the line's digest names
 
 
 MOVES_HEAD = (  # a [tests] heldout_command that commits, then reports as a passing pytest run does

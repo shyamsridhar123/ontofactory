@@ -1139,11 +1139,12 @@ class Runner:
         """The diff reviewer (#59), on the head `ontofactory check` just passed: a separate agent call that gets the
         issue title as quoted data and the change from the base to HEAD between marker lines (integrity.patch, without
         the changed files under the item's spec folder and [tests] heldout_paths, which _under finds as the path guard
-        does), reads, and may change nothing (_settle). It gets no brief and no impact text, whatever [rules]
-        brief-impact says: the item's diff alone. One review-diff decision line on that head records the verdict
-        (review_verdict), the base, the head, the mode, the files left out, the diff's sha256, the reply's RESULT line
-        and its findings (review_findings). Replay recomputes the digest from git objects and the verdict from the
-        recorded reply. The review posts no status of its own.
+        does, and without those whose real path is at or under the real path of a held-out one, which _leads_into
+        finds as the cell's copy does), reads, and may change nothing (_settle). It gets no brief and no impact text,
+        whatever [rules] brief-impact says: the item's diff alone. One review-diff decision line on that head records
+        the verdict (review_verdict), the base, the head, the mode, the files left out, the diff's sha256, the reply's
+        RESULT line and its findings (review_findings). Replay recomputes the digest from git objects and the verdict
+        from the recorded reply. The review posts no status of its own.
 
         [rules] review-diff: off makes no call and writes no line. shadow changes nothing: verify goes on whatever the
         reply says, and the line has verdict NO_VERDICT where no call starts (a diff over REVIEW_DIFF_MAX, the item's
@@ -1156,9 +1157,11 @@ class Runner:
         if mode == "off":
             return {}, ""
         head, base = self._git("rev-parse", "HEAD"), self._base(item)
+        held = self.config.tests.heldout_paths
+        ends = [_end(self.repo / path) for path in held]  # where each one leads, when it is a link or behind one
         # the changed files the reviewer does not get, by the names git has, so replay leaves out the same on any host
         skip = sorted(path for _, path in diff(self.repo, base, head)
-                      if _under(path, [self._spec_rel(item), *self.config.tests.heldout_paths]))
+                      if _under(path, [self._spec_rel(item), *held]) or _leads_into(self.repo / path, ends))
         text = patch(self.repo, base, head, skip)
         result, findings, why = None, [], ""
         if len(text) > REVIEW_DIFF_MAX:
@@ -3167,9 +3170,11 @@ def _issue_values(wi: WorkItem) -> dict:
 
 
 def _fenced(label: str, text: str) -> str:
-    """Untrusted text as prompt data, between BEGIN and END lines that carry a random marker nobody can predict."""
-    marker = secrets.token_hex(6).upper()
-    return f"----- BEGIN {label} {marker} -----\n{text.rstrip()}\n----- END {label} {marker} -----"
+    """Untrusted text as prompt data, between BEGIN and END lines that carry a random marker nobody can predict. Of
+    the white space at the end of text only the line breaks go: the last line of a diff keeps its spaces, which the
+    review-diff line's digest covers."""
+    marker, body = secrets.token_hex(6).upper(), text.rstrip("\n")
+    return f"----- BEGIN {label} {marker} -----\n{body}\n----- END {label} {marker} -----"
 
 
 def _issue_sha(wi: WorkItem) -> str:
@@ -3192,6 +3197,18 @@ def _under(path: str, prefixes: Iterable[str]) -> bool:
     path = fold(path)
     return any(path.startswith(p) if p.endswith("/") else path == p or path.startswith(p + "/")
                for p in map(fold, prefixes))
+
+
+def _leads_into(path: Path, ends: Sequence[str]) -> bool:
+    """path is at or inside one of ends (each an _end()) once every link on its way is followed, as the cell's copy
+    finds a held-out file under another name (claude.copy_checkout). With an entry in ends, also true where _end
+    gives no path for path, which Windows can cause: a file that may be a held-out one stays out of the diff
+    reviewer's prompt. A link that leads nowhere, or back to itself, has a path of its own there. An empty entry of
+    ends matches no path: the cell's copy fails on that held-out path, so the engine starts no agent."""
+    if not ends:
+        return False
+    end = _end(path)
+    return not end or any(end == e or end.startswith(e.rstrip(os.sep) + os.sep) for e in ends if e)
 
 
 def _names(paths: Sequence[str], limit: int = 400) -> str:
