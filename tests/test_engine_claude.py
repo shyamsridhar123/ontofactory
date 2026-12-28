@@ -601,6 +601,7 @@ TEMPLATE_FIELDS = {
             "repo_conventions", "impact", *WORDS, "copy_rule", "test_site", "test_command"},
     "plan_checks": {"item_id", "issue_title", "checks", "ontology_brief", "impact", "repo_conventions", *WORDS},
     "review_check": {"item_id", "path", "frozen", "changed"},
+    "review_diff": {"item_id", "issue_title", "diff", "spec_dir"},  # no ontology_brief: the item's diff alone (#59)
 }
 
 

@@ -155,11 +155,11 @@ def rechained(record, out, seq, **fields):
 
 
 def test_each_agent_line_names_the_model_its_role_asked_for_and_replay_matches_it(f, capsys, tmp_path):
-    engine = on(f, PER_ROLE)
+    engine = on(f, PER_ROLE + 'review_diff = "example-reviewer"\n')
     f.through_decide()
     lines = agent_lines(f)
-    assert {"plan", "implement", "fix"} <= {rec["role"] for rec in lines}
-    want = {"plan": PLANNER, "fix": FIXER}
+    assert {"plan", "implement", "fix", "review_diff"} <= {rec["role"] for rec in lines}
+    want = {"plan": PLANNER, "fix": FIXER, "review_diff": "example-reviewer"}
     assert [(rec["role"], rec["deployment"]) for rec in lines] == [(rec["role"], want.get(rec["role"], DEFAULT))
                                                                    for rec in lines]
     assert engine.models == [(rec["role"], rec["deployment"]) for rec in lines]

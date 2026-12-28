@@ -45,7 +45,7 @@
 </p>
 
 <p align="center">
-  <a href="docs/assets/rubber-hose-explainer.mp4"><img src="docs/assets/rubber-hose-explainer.avif" alt="One Map, a 92-second rubber hose cartoon with subtitles. A note says that big discounts need a manager's OK. The ontology is a map of the business's records, roles and rules, and every agent reads it. A router reads a GitHub issue from Larkspur Field Supply, a fictitious firm, and sends it to the proof lane because it touches money. The factory writes no code until a simulated approver answers its decision card. An executable spec checks the code, and the pull request merges, deploys and passes a smoke test." width="100%"></a>
+  <a href="docs/assets/rubber-hose-explainer.mp4"><img src="docs/assets/rubber-hose-explainer.avif" alt="One Map, a 92-second rubber hose cartoon with subtitles. A note says that big discounts need a manager's OK. The ontology is a map of the business's records, roles and rules, and the agents read it. A router reads a GitHub issue from Larkspur Field Supply, a fictitious firm, and sends it to the proof lane because it touches money. The factory writes no code until a simulated approver answers its decision card. An executable spec checks the code, and the pull request merges, deploys and passes a smoke test." width="100%"></a>
   <br>
   <sub>The loop is silent. The <a href="docs/assets/rubber-hose-explainer.mp4">MP4 file</a> (1:32, 16 MB) has the narration and the music.</sub>
 </p>
@@ -105,7 +105,7 @@ Each stage attempt, route decision, agent call, human action, push and CI round 
 
 ## The ontology
 
-ontofactory builds two maps of an app: an AST code graph, and an ontology of its entities, fields, roles, lifecycle events, requirements and contracts. Every agent gets a brief from the ontology, and the seven check rules read both maps and the diff. Adapters for Frappe, Django and SQL read the app's declarations from files, and never run its code. A term that NVIDIA Auto Ontology proposes goes in only after a person certifies it. `ontology export` writes the ontology, its OWL schema or its SHACL shapes as RDF. [Configuration](docs/configuration.md#adapters) covers the adapters, and [DESIGN.md](docs/DESIGN.md#ontology) the schema.
+ontofactory builds two maps of an app: an AST code graph, and an ontology of its entities, fields, roles, lifecycle events, requirements and contracts. Every agent but the [diff reviewer](docs/how-it-works.md#verification) gets a brief from the ontology, and the seven check rules read both maps and the diff. Adapters for Frappe, Django and SQL read the app's declarations from files, and never run its code. A term that NVIDIA Auto Ontology proposes goes in only after a person certifies it. `ontology export` writes the ontology, its OWL schema or its SHACL shapes as RDF. [Configuration](docs/configuration.md#adapters) covers the adapters, and [DESIGN.md](docs/DESIGN.md#ontology) the schema.
 
 ## Quickstart
 

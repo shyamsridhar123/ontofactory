@@ -185,6 +185,23 @@ def test_rules_table_takes_all_eleven_protocol_rules_and_each_has_a_default_mode
         **dict.fromkeys(PROTOCOL_RULES[3:10], "shadow"), "brief-impact": "block"}
 
 
+def test_rules_table_takes_the_diff_reviewers_mode_which_is_no_protocol_rule(tmp_path):
+    """[rules] review-diff (#59) sets the mode of the diff reviewer after verify's checks. It starts in shadow, where
+    its verdict is logged and changes nothing. It is no rule of the protocol block and no `ontofactory check` rule, so
+    the 11 ids that check 6 compares stay as they are."""
+    from ontofactory.config import CHECK_RULES, DEFAULT_MODES, REVIEW_DIFF, RULES
+
+    assert REVIEW_DIFF == "review-diff" and REVIEW_DIFF not in RULES and REVIEW_DIFF not in CHECK_RULES
+    assert Config().mode(REVIEW_DIFF) == "shadow" and set(DEFAULT_MODES) == {*RULES, REVIEW_DIFF}
+    for mode in ("block", "shadow", "off"):
+        config = load_config(write(tmp_path, f'[rules]\nreview-diff = "{mode}"\nB1 = "block"\n'))
+        assert (config.mode(REVIEW_DIFF), config.mode("B1")) == (mode, "block")
+    with pytest.raises(ConfigError, match=r"\[rules\] review-diff: expected one of block, shadow, off, got 'on'"):
+        from_dict({"rules": {"review-diff": "on"}})
+    with pytest.raises(ConfigError, match=r"\[rules\]: unknown rule 'review_diff'; expected one of .*, review-diff$"):
+        from_dict({"rules": {"review_diff": "shadow"}})
+
+
 def test_tests_approval_and_protected_path_keys_load(tmp_path):
     config = load_config(write(tmp_path, (
         '[tests]\ncommand = "bash sandbox/test-app.sh"\n'

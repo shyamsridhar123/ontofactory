@@ -58,7 +58,7 @@ def test_metrics_count_a_fix_that_said_fixed_when_the_next_verify_failed(f, caps
 
     f.engine.actions["fix"] = first_fix_misses
     item = f.runner().run("LFS-1", issue=1)
-    assert [c.name for c in f.engine.calls] == ["plan_test", "implement_test", "fix", "fix"]
+    assert [c.name for c in f.engine.calls] == ["plan_test", "implement_test", "fix", "fix", "review_diff"]
     assert item.stage("verify").status == "passed" and item.metrics["fix_attempts"] == 2
     capsys.readouterr()
     assert cli_main(["metrics", "--repo", str(f.repo)]) == 0
