@@ -83,14 +83,15 @@ def test_squash_requires_exact_tree_and_parent_not_equal_commit_names(history):
         check_squash(repo, merged, base, "c"*40)
 
 
-def test_checkout_control_change_cannot_be_pushed_as_an_enrolled_product(history):
+@pytest.mark.parametrize("folder", [".github", ".gitea"])
+def test_checkout_control_change_cannot_be_pushed_as_an_enrolled_product(history, folder):
     from ontofactory.lifecycle.bend_release import guard_controls
     repo, base, head, _ = history
     guard_controls(repo, base, head)
-    path = repo / ".github/workflows/ci.yml"
+    path = repo / folder / "workflows/ci.yml"
     path.parent.mkdir(parents=True)
     path.write_text("# changed test fixture")
-    git(repo, "add", ".github")
+    git(repo, "add", folder)
     git(repo, "commit", "-qm", "change CI definition")
     with pytest.raises(ValueError, match="controls"):
         guard_controls(repo, base, git(repo, "rev-parse", "HEAD").decode().strip())

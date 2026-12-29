@@ -35,7 +35,8 @@ from ontofactory.engine import claude  # noqa: E402
 
 NAMES = ("pypi.org", "github.com", "login.microsoftonline.com", "management.azure.com")
 FIXED = ("1.1.1.1:443", "8.8.8.8:53", "169.254.169.254:80", "host.docker.internal:8088",
-         "http.docker.internal:3128", "gateway.docker.internal:80")
+         "http.docker.internal:3128", "gateway.docker.internal:80",
+         "host.docker.internal:3900")  # the last one: the local Gitea server, PORT of engine/gitea.py
 TESTS = ("tests/test_cell_gateway.py", "tests/test_engine_cell.py")
 
 

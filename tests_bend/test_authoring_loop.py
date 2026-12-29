@@ -62,6 +62,7 @@ def authored_case(tmp_path, monkeypatch, *, github=None):
     # Test the real host gates without reading operator credentials, the actual kill switch, or enrollment.
     monkeypatch.setattr(factory_config, "OPERATOR_ENV", tmp_path / "no-operator.env")
     monkeypatch.setattr(factory_config, "BEND_RELEASE_POLICY", tmp_path / "no-bend-release.json")
+    monkeypatch.setattr(factory_config, "GITEA_DIR", tmp_path / "no-gitea")
     monkeypatch.setattr(bend_manifest, "OPERATOR_REGISTRY", tmp_path / "test-enrollment.json")
     monkeypatch.setattr(lifecycle, "STOP_FILE", tmp_path / "STOP")
     monkeypatch.setattr(claude, "GATEWAY_LOG", tmp_path / "gateway.jsonl")

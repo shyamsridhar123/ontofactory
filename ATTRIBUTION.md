@@ -23,6 +23,10 @@ The [Dockerfile](src/ontofactory/engine/cell/bend.Dockerfile) uses these pinned 
 
 Archive hashes and container base-image digests live in `tools/bend_image.py`; the accepted release image IDs live in [the compiler binding](src/ontofactory/pdd/bend_build.py) and [the application test runner](src/ontofactory/pdd/bend_app_tests.py). Preserve upstream notices when changing or redistributing these inputs. Listing a tool here does not relicense its bundled components or establish that a rebuilt image is an approved release toolchain.
 
+## Gitea
+
+`tools/gitea_setup.py` starts the upstream container image `gitea/gitea`, release 28.5.0, by the digest in that file. ontofactory holds and redistributes no Gitea code. Gitea is under the MIT license.
+
 ## NVIDIA Auto Ontology
 
 [`src/ontofactory/ontology/autoontology/`](src/ontofactory/ontology/autoontology/) contains `models.py` and `rules.py` from [NVIDIA Auto Ontology](https://github.com/NVIDIA/auto-ontology) at commit `d5217e0`, copyright 2026 NVIDIA CORPORATION & AFFILIATES, under the [Apache License 2.0](src/ontofactory/ontology/autoontology/LICENSE).
