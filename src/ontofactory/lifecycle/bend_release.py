@@ -43,7 +43,8 @@ def guard_controls(repo, base, head):
                               _commit(base), _commit(head), "--")
     for raw in changed.split(b"\0"):
         parts = raw.lower().split(b"/")
-        if parts[0] in {b".github", b".ontofactory", b".claude"} or parts[-1] in {b".gitmodules", b".gitattributes"}:
+        if (parts[0] in {b".github", b".gitea", b".ontofactory", b".claude"}
+                or parts[-1] in {b".gitmodules", b".gitattributes"}):
             raise ValueError("enrolled product cannot change delivery controls; review infrastructure separately")
 
 

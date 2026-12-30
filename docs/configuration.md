@@ -111,6 +111,7 @@ crosshair = "../ontofactory/.tools/verify/Scripts/crosshair.exe"
 | | `card_approvers` | empty (any name) | Names an `Approved by:` line must start with |
 | `[intake]` | `allow` | empty (no filter) | GitHub logins. The runner takes an issue only when it has the `factory:go` label, and logins in this list opened it and put the label on. The shift needs it |
 | `[tools]` | `graphify`, `crosshair` | empty | Tool paths; a relative path is relative to the repository root, a bare name is looked up on PATH |
+| `[crew]` | `repository` | empty (off) | The name of this repository on the [local Gitea server](#the-local-gitea-server), in the organization `ontofactory`. `tools/gitea_setup.py` makes the server, the accounts and the repository. The name has letters, digits, `.`, `_` and `-` only. It starts with a letter, a digit or `_`, and it has at most 100 characters. It needs `[engine] cell = true`, because outside the [agent cell](DESIGN.md#where-agent-written-code-runs) an agent runs on the host, where the token files are. With it set, a run starts only while `gitea/token-digests` in the [operator's folder](#operator-files) holds a digest. Without one, `ontofactory run` and `plan` refuse the run with exit code 2, and an `ontofactory shift` pass that takes an item fails with the refusal in the shift log. `run --incident` is refused before it opens its issue, and `run --lane` before it changes the lane |
 
 On the Python path, with `trusted_command` set, verify refuses a run at the base until `reset_command` is set too. Otherwise the base would reuse the test site that the head's run migrated.
 
@@ -216,7 +217,71 @@ The operator's files are in `~/.ontofactory/`, outside every repository. Do not 
 | `STOP` | The kill switch. While it exists, the shift starts nothing, a run starts no stage, no agent call starts, and the drill runner, `tools/drill_runner.py`, runs no drill. A stage whose agent call it refused waits, and the next run after you remove `STOP` resumes that stage. A refused [diff reviewer](#rules) call in `shadow` mode is the exception: verify goes on without that call. A smoke stage that already runs still rolls back. When a live drill fails, the drill runner adds the drill's output to `STOP`, and makes the file when it does not exist. Read the output and fix the cause before you remove `STOP`. The drill runner runs that drill again on its first turn after you remove `STOP` |
 | `github-app/` | The App's `app.json` and its private key, which `tools/github_app.py` saves |
 | `cell/` | The [model gateway](DESIGN.md#guards-for-runs-with-no-person)'s log, `log/gateway.jsonl`, and its token while an agent call runs. Each line of the log holds the token counts and the cost of one reply. The day cap reads the log, so do not edit or delete it |
+| `gitea/` | One token file for each role account of the [local Gitea server](#the-local-gitea-server), such as `crew-sync.token`, which `tools/gitea_setup.py` saves. `crew-owner.password` is the first password of the account for a person. Delete that file after the first sign-in. `token-digests` holds the sha256 of each token, which the runner reads in place of a token |
 | `shift.log`, `drill.log`, `shift.lease` | `shift.log` has one line for each shift pass. `drill.log` has one line for each drill that the drill runner runs or skips for its config key. It also has one line for each turn that has a drill due but runs none, because `STOP` exists, a shift holds the lease or an agent call runs. `shift.lease` is the lock that lets one shift or drill runner turn run at a time |
+
+## The local Gitea server
+
+`tools/gitea_setup.py` sets up one Gitea server on this machine, and on it the repository that `[crew] repository` names. It starts one container, `ontofactory-gitea`, from the upstream image `gitea/gitea`, which the tool pins by its digest. The server listens on `127.0.0.1:3900`. It uses SQLite, and its data is in the Docker volume `ontofactory-gitea-data`. The tool needs Docker and git.
+
+```bash
+python tools/gitea_setup.py --repo ../larkspur-erp
+python tools/gitea_setup.py --repo ../larkspur-erp --check
+```
+
+`--repo` is the checkout whose `.ontofactory/config.toml` sets `[crew] repository`, and the default is the current folder. The first command makes the server, the accounts and their tokens, the organization `ontofactory`, the repository, the teams and the rule on `main`. When the repository on the server has no `main` yet, the tool pushes it with the token of `crew-sync`. The commit comes from the checkout's `origin/` ref for `[project] default_branch`, and the tool runs no fetch first. Before that push the tool reads the repository with each role token. When the server refuses a token, the tool pushes nothing and names each refused role, so that you can delete those token files and run the tool again. It prints no token, no password and no key. The exit code is 0 after the line `done` and 1 after a `FAIL` line. An option that the tool does not know ends it with the usage text and exit code 2.
+
+The second command makes no part of that setup. When the container does not run or a token file is missing, it stops and tells you to run the tool without `--check` first. Otherwise it runs 15 checks on the running server, with a scratch repository for the checks that write. One check reads the repository of `[crew] repository` itself: its rule on `main`, that it is private and that it has `main`. That check also fails when the rule has a team in its merge list or in its approvals list, or a bypass list. The tool prints one line for each check that ran, and its last line is `PASS`, or `FAIL` with what failed.
+
+The tool makes the container with these eight settings. It passes each key as a `GITEA__<section>__<KEY>` variable of the container.
+
+| Setting | How the tool sets it |
+| --- | --- |
+| A generated key | `[security] SECRET_KEY` |
+| The install lock | `[security] INSTALL_LOCK = true` |
+| Registration off | `[service] DISABLE_REGISTRATION = true` |
+| Sign-in required to view | `[service] REQUIRE_SIGNIN_VIEW = true` |
+| The port on 127.0.0.1 only | `-p 127.0.0.1:3900:3000` on the container |
+| SSH off | `[server] DISABLE_SSH = true`, and no published port 22 |
+| The egress list | `[security] EGRESS_MODE = strict` with `ALLOWED_HOST_LIST = loopback`, and the same two keys under `[migrations]` |
+| Actions off | `[actions] ENABLED = false` |
+
+The four role accounts are of type Bot. Each is the one member of a team of its own name, and the tool gives that team this access to the repository. The tool saves one token for each role account in the operator's [`gitea/` folder](#operator-files).
+
+| Account | Access |
+| --- | --- |
+| `crew-board` | code read, issues write, pulls read |
+| `crew-sync` | code write |
+| `crew-author` | code read, issues write, pulls read |
+| `crew-review-diff` | code read, issues write, pulls read |
+
+The admin account, `crew-admin`, has a random password that the tool never reads, so nobody knows it. Admin work on the server therefore needs `docker exec`. The tool keeps no admin token: each run makes one, holds it in memory and deletes each token of the admin account at its end, also after a failure and after Ctrl-C. Ctrl-C ends the run with the line `FAIL interrupted`, and Ctrl-C during those deletes ends them. When the server refuses a delete or gives no answer to it, the tool sends the other deletes, says that the admin tokens were not all deleted and ends with exit code 1. An admin token then stays on the server until the next run deletes it. The same holds after a run that the system kills, and after a token command that makes a token and prints none that the tool can read. Run one copy of the tool at a time: a run that ends deletes the admin token of a run that is still at work.
+
+The account for a person is `crew-owner`, in a team with read access. The tool writes its first password to `crew-owner.password` in the `gitea/` folder and prints the path of that file, never the password. When the tool makes the account and does not get as far as that file, for example because it cannot save it, it runs the delete command for the account, prints that command's exit code and stops. After exit code 0 the next run makes the account again with a new password. After another exit code the account can still be there, with a password that nobody has. Delete it with `docker exec -u git ontofactory-gitea gitea admin user delete --username crew-owner`, then run the tool again. Sign in as `crew-owner` at `http://127.0.0.1:3900` with the password from the file. The account must change its password at the first sign-in, so the server then asks for a new one. Delete the file after that.
+
+A second run makes nothing that exists already. It does not change the visibility of a repository, the access of a team or a rule that it finds. It puts the repository and the member into each team that has the access that the tool gives it, also into a team that was there, and it gives a repository that it finds the rule and `main` when they are missing. When the repository on the server is not private, the tool stops before it gives access or pushes. When a team has another access than the tool gives it, the tool stops before it adds the repository or the member to that team, and before it pushes. It takes the teams in the order of the table above, with the team of `crew-owner` last, so the teams before that one have their repository and member by then. When the rule on `main` is not the tool's rule, or has a team in its merge list or in its approvals list, or a bypass list, the tool stops before it pushes. The tool sets no restart policy, so after a restart of the machine the container is stopped, and a run of the tool starts it. For a new token of a role, delete its token file and run the tool. The tool then deletes the old tokens of that account on the server and makes a new one. A run that makes a role account makes a new token for it too, and writes it over a token file that was kept from an earlier server. When a run stops after it made the role accounts and before it made their tokens, the next run takes the kept files as they are, and it then stops before the push with the names of the refused roles.
+
+To remove the server:
+
+```bash
+docker rm -f ontofactory-gitea
+docker volume rm ontofactory-gitea-data
+```
+
+Then delete the operator's `gitea/` folder. After that, a repository whose `[crew] repository` is set starts no run until you empty the key or run the tool again.
+
+The setup has these limits:
+
+- Gitea is outside the landing path. No stage of a run calls the server or waits for it.
+- Nothing here stops code that runs on the host from reading the token files, [agent-written code](DESIGN.md#where-agent-written-code-runs) included.
+- A role token has no expiry, and it reaches each repository that its account can reach.
+- When the runner stops a run because an agent's output holds a role token, the token stays in the events file of that call. It is also in the call's line of the factory log when the agent's `RESULT:` line held it. Make a new token for each role before the next run.
+- The first command does not test that a token file holds the token of its own role, because each role can read the repository. The second command uses each token in its role, so it fails when two token files are swapped.
+- With the egress list, the server sends no webhook to the host.
+- A container on a Docker network that is not internal can reach the port through `host.docker.internal`. The test and smoke containers of larkspur-erp run on such a network. They hold no token. The agent cell must not reach the port. `tools/cell_check.py` asks for the port from the cell by the name `host.docker.internal`, and the drill fails when the cell reaches it. It does not ask for the port by an address of the host.
+- The client sends no call to a path that ends in `status` or that has a part `statuses`. So the tool cannot set up a repository with one of these two names.
+- A `--check` run that the system kills leaves its scratch repository, `crew-check-` and eight hex characters, on the server and its clone in the temp folder. No later run removes them. When the request that makes the scratch repository gets no answer or an error status, the tool sends no delete for it, and the `not run` line of each of the nine checks on the scratch repository names it. Ctrl-C during that request can leave the repository too, and then no line of the run names it.
+- The tool makes the `gitea/` folder with mode `0700` and each file in it with mode `0600`. A folder that was there before the first run keeps its mode. On Windows the file mode has no effect, and each file takes the access list of the folder. A folder that the tool makes there gets an access list with entries for SYSTEM, the Administrators group and the folder's owner only (seen with Python 3.11.13, 3.12.12 and 3.13.17).
 
 ## Commits and commands
 

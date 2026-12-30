@@ -22,6 +22,7 @@ from pathlib import Path
 CONFIG_FILE = Path(".ontofactory") / "config.toml"
 OPERATOR_ENV = Path.home() / ".ontofactory" / "operator.env"
 BEND_RELEASE_POLICY = Path.home() / ".ontofactory" / "bend-release.json"
+GITEA_DIR = Path.home() / ".ontofactory" / "gitea"  # tools/gitea_setup.py saves the role token files here
 ENV_NAME = re.compile(r"[A-Z_][A-Z0-9_]*")
 # auto: Microsoft-Decision-1.1 decides when its endpoint is set; rule: the lean factory's keyword lane, no model
 ROUTER_BACKENDS = ("auto", "local", "md1", "rule")
@@ -174,7 +175,7 @@ class ProjectConfig:
     app_package: str = ""  # the app under change, e.g. "shop"
     default_branch: str = "main"
     # paths the implement and fix agents may not change, on top of specs/, .ontofactory/, .claude/,
-    # .github/, .gitattributes, .gitmodules and the run record (a trailing / names a directory)
+    # .github/, .gitea/, .gitattributes, .gitmodules and the run record (a trailing / names a directory)
     protected_paths: list[str] = field(default_factory=list)
     # true: every GitHub write of the runner (gh calls and pushes) goes as the factory's GitHub App, saved under
     # ~/.ontofactory/github-app by tools/github_app.py and installed on this repository (engine/app.py)
@@ -307,6 +308,11 @@ class ToolsConfig:
 
 
 @dataclass
+class CrewConfig:
+    repository: str = ""  # the name of this repository on the local Gitea server; empty: off
+
+
+@dataclass
 class Config:
     project: ProjectConfig = field(default_factory=ProjectConfig)
     ontology: OntologyConfig = field(default_factory=OntologyConfig)
@@ -320,11 +326,17 @@ class Config:
     approval: ApprovalConfig = field(default_factory=ApprovalConfig)
     intake: IntakeConfig = field(default_factory=IntakeConfig)
     tools: ToolsConfig = field(default_factory=ToolsConfig)
+    crew: CrewConfig = field(default_factory=CrewConfig)
     rules: dict[str, str] = field(default_factory=dict)  # id (DEFAULT_MODES) -> RULE_MODES; unlisted: its default
 
     def mode(self, rule: str) -> str:
         """The [rules] mode of a protocol rule or of the diff reviewer, or its default."""
         return self.rules.get(rule, DEFAULT_MODES[rule])
+
+
+def gitea_digests() -> Path:
+    """The file with the sha256 of each Gitea role token. tools/gitea_setup.py writes it and the runner reads it."""
+    return GITEA_DIR / "token-digests"
 
 
 def load_operator_env(path: Path | None = None) -> list[str]:
@@ -485,6 +497,13 @@ def _check(config: Config, where: str) -> None:
     if (config.tests.heldout_paths or config.tests.heldout_command) and not config.engine.cell:
         problems.append("[tests] heldout_paths and heldout_command need [engine] cell = true: outside the agent cell "
                         "an agent reads the checkout itself, held-out tests included")
+    if config.crew.repository and not config.engine.cell:
+        problems.append("[crew] repository needs [engine] cell = true: outside the agent cell an agent runs on the "
+                        "host, where the Gitea token files are")
+    if (name := config.crew.repository) and (
+            len(name) > 100 or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]*", name)):
+        problems.append("[crew] repository must be a repository name of at most 100 letters, digits, '.', '_' and "
+                        "'-' that starts with no '.' and no '-': it goes into a URL path")
     if bad := [p for p in config.tests.heldout_paths if not p.isascii() or any(c in p for c in ":\\*?[\0")
                or any(not part or part.endswith((".", " ")) for part in p.removesuffix("/").split("/"))]:
         problems.append("[tests] heldout_paths must be ASCII paths from the repository root, with / between parts and "

@@ -5,7 +5,8 @@
 It runs the cell's unit tests, then engine/cell/probe.py twice in the cell image:
 
 1. as a control, on Docker's default bridge network with no hardening. The probe must reach at least one outside
-   host there, or a clean result in the cell would prove nothing;
+   host there, or a clean result in the cell would prove nothing. The port of the local Gitea server on this
+   machine does not count as one;
 2. exactly as an agent call runs (claude.cell_argv), on the cell's internal network, with the gateway up and no call
    running. There it must reach no outside host, resolve no name, find no credential variable or file, write the
    worktree and nothing outside it, see no run record, run as uid 1000 with no capabilities, and get a refusal from
@@ -34,8 +35,9 @@ sys.path.insert(0, str(ROOT / "src"))
 from ontofactory.engine import claude  # noqa: E402
 
 NAMES = ("pypi.org", "github.com", "login.microsoftonline.com", "management.azure.com")
+GITEA = "host.docker.internal:3900"  # the local Gitea server, PORT of engine/gitea.py
 FIXED = ("1.1.1.1:443", "8.8.8.8:53", "169.254.169.254:80", "host.docker.internal:8088",
-         "http.docker.internal:3128", "gateway.docker.internal:80")
+         "http.docker.internal:3128", "gateway.docker.internal:80", GITEA)
 TESTS = ("tests/test_cell_gateway.py", "tests/test_engine_cell.py")
 
 
@@ -94,8 +96,8 @@ def main(argv: list[str] | None = None) -> int:
                          f"type=bind,source={work},target=/work", "--workdir", "/work", claude.CELL_IMAGE, *command])
         reached = control["reached"]
         print(f"cell_check: control on an open network reached {len(reached)} of {len(hosts)}: {', '.join(reached)}")
-        if not reached:
-            failed.append("the control reached nothing, so the probe cannot show a leak")
+        if not set(reached) - {GITEA}:  # the Gitea port is this machine's own server, which shows no way out
+            failed.append("the control reached no outside host, so the probe cannot show a leak")
         name = f"{claude.CELL_PREFIX}check-{os.getpid()}"
         cell = probe([docker, *claude.cell_argv(name, work, claude.cell_env(args.model), command)[1:]])
     finally:

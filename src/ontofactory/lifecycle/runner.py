@@ -51,17 +51,18 @@ may have rewritten (pdd.intent.rewrites), for the issue author to accept.
 Agent stages are fenced. Issue text reaches a prompt only as quoted data. After each agent run
 the runner restores, and fails the stage on, any path that stage may not change: the planning
 agents may touch only specs/<id>/; implement and fix may touch nothing under specs/,
-.ontofactory/, .claude/, .github/, the run record or [project] protected_paths, except to append
+.ontofactory/, .claude/, .github/, .gitea/, the run record or [project] protected_paths, except to append
 a card to the item's own decision-cards.md. Existing decision cards stay exactly as they were,
 and any answer or approver an agent writes on a new card is emptied before the commit, so only
 a person answers a card. The runner's own git calls never run repository hooks or fsmonitor.
 
 A call that stops the run. A call that is not counted (metrics.counted: it left no accounting record with all four
 token counts, a cost and raw events, and a lost sign-in or network would fail every later call the same way), a call
-whose raw events hold a credential shape, and a call during which a file the git guard watches changed stop the run
-as systemic: no other agent call starts, nothing the call changed is committed, and the stage fails with evidence that
-starts `systemic:` and names the call's line once it is written. The git guard watches the files that tell a person's
-git which config and hooks to use. In git's common folder, which run() asks git for once, these are config,
+whose raw events hold a credential shape or a role token of the local Gitea server, a call that could not be scanned
+for that token while [crew] repository is set, and a call during which a file the git guard watches changed stop the
+run as systemic: no other agent call starts, nothing the call changed is committed, and the stage fails with evidence
+that starts `systemic:` and names the call's line once it is written. The git guard watches the files that tell a
+person's git which config and hooks to use. In git's common folder, which run() asks git for once, these are config,
 config.worktree, commondir and every file under hooks/. Under its worktrees/ they are each folder, with the commondir
 and config.worktree in it. The checkout's .git counts too when it is a file. In a linked worktree the common folder is
 the main clone's .git. A checkout whose own git folder is neither the common folder nor one under its worktrees/ is
@@ -138,7 +139,7 @@ from functools import cache, partial
 from pathlib import Path, PurePosixPath
 
 from ..adapters import words as adapter_words
-from ..config import REVIEW_DIFF, Config, load_config
+from ..config import REVIEW_DIFF, Config, gitea_digests, load_config
 from ..pdd.verify import PYTEST_FLAGS
 from ..router.policy import DOWNGRADE
 
@@ -196,7 +197,8 @@ AGENT_FORMS = tuple(t[len("Bash("):-len(":*)")] for t in CODE_TOOLS if t.startsw
 PROMPT_TOOLS = {"plan": PLAN_TOOLS, "plan_test": PLAN_TOOLS, "plan_checks": PLAN_TOOLS,
                 "review_intent": REVIEW_TOOLS, "review_overpromise": REVIEW_TOOLS}
 CHECK_REVIEW_TOOLS = ["Read", "Grep", "Glob"]  # the check reviewer and the diff reviewer read and change nothing
-PROTECTED = (".ontofactory/", ".claude/", ".github/", ".gitattributes", ".gitmodules")  # beside specs/ and the record
+# beside specs/ and the record
+PROTECTED = (".ontofactory/", ".claude/", ".github/", ".gitea/", ".gitattributes", ".gitmodules")
 NO_CONVENTIONS = f"No {CONVENTIONS_FILE.as_posix()} in this repository: follow the existing code and tests."
 PLAN_PROMPTS = ("plan", "review_intent", "review_overpromise")
 FIX_REQUIRED = ("ontology_brief", "uncovered_requirements", "vacuous_clauses")  # fix.md has no slot for these
@@ -475,8 +477,19 @@ class Runner:
                     self._bend_lease = None
                     self._bend_transport_policy = None
 
+    def _gitea_ready(self) -> None:
+        """Refuse while [crew] repository is set and the digest file gives no digest, since no agent call could be
+        scanned for a Gitea role token. A run asks this before its first stage. An incident and a lane assignment ask
+        it too, before the issue, the comment and the label that a refused run would leave on GitHub. end() makes no
+        agent call and does not ask."""
+        if self.config.crew.repository and not gitea_digest_set():
+            raise ValueError(f"refused: [crew] repository is set and {gitea_digests().name} in the operator's "
+                             ".ontofactory/gitea folder is missing or gives no digest, so no agent call can be scanned "
+                             "for a Gitea role token: run tools/gitea_setup.py")
+
     def _run_item(self, item_id, issue, restart_from, stop_after, approver_kind, active_minutes):
         self._ready(item_id)
+        self._gitea_ready()
         self._stop = self._stopped = None  # a rerun after a systemic stop is the protocol's to decide
         self._paused = False
         self._git_common = None  # asked again for this run
@@ -569,6 +582,7 @@ class Runner:
 
     def _observe_incident(self, title, body, suspects_pr_url):
         self._ready()
+        self._gitea_ready()
         started = self._now()
         text = body + (f"\n\nSuspected change: {suspects_pr_url}" if suspects_pr_url else "")
         url = self.github.issue_create(title, text, ["incident"])
@@ -600,6 +614,7 @@ class Runner:
         if item is None or not item.done("route") or (item.route or {}).get("lane") != "human":
             raise ValueError(f"{item_id} is not an item the router sent to the human lane")
         self._ready()
+        self._gitea_ready()
         person = self._person(approver_kind, active_minutes)
         if not self._route_lines(item.id):  # its lane label would name an issue no route line names
             raise ValueError(_UNLOGGED_ROUTE.format(item=item.id))
@@ -2687,9 +2702,10 @@ class Runner:
         Its log line is written once the stage's guards ran (_settle), or after the fix attempt's commit (_fix).
         Refused, starting nothing, once a call stopped the run (whatever the caller does next), once the item's calls
         cost the spend ceiling by Claude Code's estimates, and as systemic when the git files _git_state reads differ
-        from what run() found. A call that is not counted, whose raw events hold a credential shape, or during which
-        one of those files changed stops the run (_stop): no later agent call starts, and the stage fails as systemic
-        once the call's line is written."""
+        from what run() found. A call that is not counted, whose raw events hold a credential shape or a Gitea role
+        token, that could not be scanned for that token while [crew] repository is set, or during which one of those
+        files changed stops the run (_stop): no later agent call starts, and the stage fails as systemic once the
+        call's line is written."""
         if self._stop is not None:
             raise StageError(self._stopped or self._stop[1])
         if STOP_FILE.exists():
@@ -2722,6 +2738,14 @@ class Runner:
         if kinds := credential_shapes(getattr(result, "events", None)):
             why.append(f"its raw events, kept because the gate recounts the call from them, hold a {', '.join(kinds)} "
                        "credential shape: rotate the secret before anything else runs")
+        digests = gitea_digest_set()
+        if self.config.crew.repository and not digests:
+            why.append(f"[crew] repository is set and {gitea_digests().name} in the operator's .ontofactory/gitea "
+                       "folder is missing or gives no digest, so this call's raw events were not scanned for a Gitea "
+                       "role token: run tools/gitea_setup.py before anything else runs")
+        elif gitea_token_seen(getattr(result, "events", None), digests):
+            why.append("its raw events, kept because the gate recounts the call from them, hold a Gitea role token: "
+                       "delete the role token files and run tools/gitea_setup.py before anything else runs")
         if changed := _changed(git_before, git_after):
             why.append(_git_moved(changed, "during the call"))
         if tree_before is not None and (tampered := [p for p in _changed(tree_before, self._git_tree())
@@ -3121,6 +3145,28 @@ def credential_shapes(data: object) -> list[str]:
     or tab read as a space (_ESCAPES): kinds only, never a match."""
     text = _ESCAPES.sub(b" ", data) if isinstance(data, bytes) else b""
     return [kind for kind, shape in CREDENTIAL_SHAPES.items() if shape.search(text)]
+
+
+def gitea_digest_set() -> set[str]:
+    """The sha256 of each Gitea role token: the lines of config.gitea_digests(), which tools/gitea_setup.py writes,
+    that are 64 lower-case hex characters. Empty when the file is missing, cannot be read or has no such line."""
+    try:
+        lines = gitea_digests().read_bytes().splitlines()
+    except OSError:
+        return set()
+    return {line.decode() for line in lines if re.fullmatch(rb"[0-9a-f]{64}", line)}
+
+
+def gitea_token_seen(data: object, digests: set[str]) -> bool:
+    """Whether a call's raw event bytes hold a Gitea role token, which is 40 lower-case hex characters: true when the
+    sha256 of 40 such characters in a row is in digests (gitea_digest_set). Each window of each longer run is hashed,
+    since hex characters can stand right beside a token, the b of a JSON escape before it, say. A window is cut from
+    data itself, since the bytes of a match are copied each time they are read, a megabyte for each window of a run
+    that long. The runner reads digests only, so it holds no token, and the answer is yes or no, never a match."""
+    if not digests or not isinstance(data, bytes):
+        return False
+    return any(hashlib.sha256(data[start:start + 40]).hexdigest() in digests
+               for run in re.finditer(rb"[0-9a-f]{40,}", data) for start in range(run.start(), run.end() - 39))
 
 
 def _changed(before: dict | None, after: dict) -> list[str]:

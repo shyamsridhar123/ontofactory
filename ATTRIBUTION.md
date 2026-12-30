@@ -1,6 +1,6 @@
 # Attribution and third-party sources
 
-ontofactory's own code is under the [MIT License](LICENSE). The upstream projects below retain their own licenses and notices. This page records the sources used by the ontology integration and Bend pilot; it is not a complete inventory of transitive container packages.
+ontofactory's own code is under the [MIT License](LICENSE). The upstream projects below retain their own licenses and notices. This page records the sources used by the ontology integration, the Bend pilot and the local Gitea server; it is not a complete inventory of transitive container packages.
 
 ## Bend
 
@@ -22,6 +22,10 @@ The [Dockerfile](src/ontofactory/engine/cell/bend.Dockerfile) uses these pinned 
 | [Bun](https://github.com/oven-sh/bun) | `1.4.0` | Compiles the Bend CLI and ontofactory's inspector into executables. Bun's [license file](https://github.com/oven-sh/bun/blob/bun-v1.4.0/LICENSE.md) identifies its MIT license and separate terms for linked components, including JavaScriptCore. |
 
 Archive hashes and container base-image digests live in `tools/bend_image.py`; the accepted release image IDs live in [the compiler binding](src/ontofactory/pdd/bend_build.py) and [the application test runner](src/ontofactory/pdd/bend_app_tests.py). Preserve upstream notices when changing or redistributing these inputs. Listing a tool here does not relicense its bundled components or establish that a rebuilt image is an approved release toolchain.
+
+## Gitea
+
+`tools/gitea_setup.py` starts the upstream container image `gitea/gitea`, release 28.5.0, by the digest in that file. ontofactory holds and redistributes no Gitea code. Gitea is under the MIT license.
 
 ## NVIDIA Auto Ontology
 

@@ -1563,7 +1563,7 @@ def test_prompts_name_the_protected_paths(f):
 
     item = Item(id="LFS-9", type="feature", title="t", issue_url="https://github.com/o/r/issues/9")
     note = f.runner()._protected_note(item)
-    for path in ("tests/smoke/run.py", ".github/", ".ontofactory/", "specs/"):
+    for path in ("tests/smoke/run.py", ".github/", ".gitea/", ".ontofactory/", "specs/"):
         assert f"`{path}`" in note
     assert "a person" in note
 

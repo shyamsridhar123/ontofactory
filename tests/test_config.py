@@ -96,6 +96,7 @@ def test_unknown_key_is_rejected_with_section_and_allowed_keys(tmp_path):
     ("[ontology]\nmodules = 'Selling'\n", "expected a list of strings"),
     ("[ontology]\nmodules = ['Selling', 3]\n", "expected a list of strings"),
     ("[deploy]\ncommand = ['bash', 'x']\n", "expected a string"),
+    ("[crew]\nrepository = 3\n", "expected a string"),
     ("project = 'x'\n", r"\[project\] must be a table"),
 ])
 def test_wrong_types_are_rejected(tmp_path, toml, message):
@@ -273,3 +274,46 @@ def test_per_role_models_that_leave_a_role_with_no_model_are_refused():
     with pytest.raises(ConfigError, match=r"\[engine\] models leaves out .*implement.*set \[engine\] model"):
         from_dict({"engine": {"models": {"plan": "example-planner"}}})
     assert from_dict({"engine": {"model": "example-default", "models": {"plan": "example-planner"}}}).engine.models
+
+
+def test_crew_repository_is_empty_by_default_and_loads_when_set(tmp_path):
+    """[crew] repository is the name of this repository on the local Gitea server. Empty, the default, means off."""
+    assert Config().crew.repository == load_config(tmp_path).crew.repository == ""
+    config = load_config(write(tmp_path, '[engine]\ncell = true\n\n[crew]\nrepository = "larkspur-erp"\n'))
+    assert config.crew.repository == "larkspur-erp"
+
+
+def test_crew_refuses_an_unknown_key(tmp_path):
+    """repository is the only key of the section. The server's URL is a constant of the client."""
+    with pytest.raises(ConfigError, match=r"\[crew\]: unknown key 'url'; expected one of repository$"):
+        load_config(write(tmp_path, '[crew]\nurl = "http://127.0.0.1:3900"\n'))
+
+
+def test_crew_repository_must_be_a_repository_name(tmp_path):
+    """The name goes into a URL path on the local Gitea server. It holds ASCII letters, digits, '.', '_' and '-' only,
+    it starts with no '.' and no '-', and it has at most 100 characters."""
+    # the last name ends in a line break, in the form that TOML writes it
+    for name in ("a/b", "..", "-x", "larkspur erp", "a" * 101, "larksp\u00fcr", "larkspur-erp\\n"):
+        with pytest.raises(ConfigError, match=r"\[crew\] repository must be a repository name of at most 100 letters, "
+                                              r"digits, '\.', '_' and '-' that starts with no '\.' and no '-'"):
+            load_config(write(tmp_path, f'[engine]\ncell = true\n\n[crew]\nrepository = "{name}"\n'))
+    for name in ("_Larkspur.erp-2", "a" * 100):
+        config = load_config(write(tmp_path, f'[engine]\ncell = true\n\n[crew]\nrepository = "{name}"\n'))
+        assert config.crew.repository == name
+
+
+def test_crew_repository_needs_the_agent_cell(tmp_path):
+    """Outside the agent cell an agent runs on the host, where the Gitea role token files are. [engine] cell is false
+    by default, so a file with no [engine] table is refused too."""
+    for engine in ("", "[engine]\ncell = false\n\n"):
+        with pytest.raises(ConfigError, match=r"\[crew\] repository needs \[engine\] cell = true"):
+            load_config(write(tmp_path, f'{engine}[crew]\nrepository = "larkspur-erp"\n'))
+    config = load_config(write(tmp_path, '[engine]\ncell = true\n\n[crew]\nrepository = "larkspur-erp"\n'))
+    assert config.crew.repository == "larkspur-erp"
+
+
+def test_no_test_gets_the_operators_gitea_folder_and_the_digest_file_follows_the_folder():
+    """tests/conftest.py points config.GITEA_DIR away from the operator's folder, where tools/gitea_setup.py saves the
+    role token files. gitea_digests reads the folder at each call, so the digest file moves with it."""
+    assert config.GITEA_DIR != Path.home() / ".ontofactory" / "gitea"
+    assert config.gitea_digests() == config.GITEA_DIR / "token-digests"
