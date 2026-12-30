@@ -1,10 +1,11 @@
 """Client for the local Gitea server: a token header to http://127.0.0.1:3900 only, paged lists, push by URL.
 
-request() is the one function that opens a connection, and it asks for URL + path only. It refuses a full URL, takes
-no URL from a reply, follows no redirect and uses no proxy of the environment, so the token header reaches no second
-host. A Gitea object holds one account's token for its life. Its call() refuses a merge path and a status path, its
-pages() reads a list to the first empty page, and its push() runs one `git push` to the repository's URL with the
-header in git's environment, so the token is in no argument list and the clone gets no remote.
+request() is the one function of this module that opens a connection, and it asks for URL + path only. It refuses a
+full URL, takes no URL from a reply, follows no redirect and uses no proxy of the environment, so the token header
+reaches no second host. A Gitea object holds one account's token for its life. Its call() refuses a merge path and a
+status path, its pages() reads a list to the first empty page, and its push() runs one `git push` to the repository's
+URL with the header in git's environment, so the token is in no argument list and the clone gets no remote. That git
+process opens a connection of its own, to the same URL.
 
 No module of the package imports this one. tools/gitea_setup.py uses it, and the two time limits are set for that
 tool. HTTP_TIMEOUT_S limits each socket operation, not a whole call, and a reply has no size limit. A push that
@@ -16,6 +17,7 @@ listen on the port and get the header.
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import os
 import re
@@ -34,13 +36,19 @@ ROLES = ("crew-board", "crew-sync", "crew-author", "crew-review-diff")
 # a copy of the list in Runner._git_proc (lifecycle/runner.py), which is local there; a test keeps the two in step
 HARDENED = ["-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false",
             "-c", "maintenance.auto=false", "-c", "gc.auto=0"]
+CONFIG_FILES = ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM")  # git_env() keeps these
 HTTP_TIMEOUT_S = 60  # the value of engine/app.py
 PUSH_TIMEOUT_S = 600  # a first push sends a whole history
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def http_error_302(self, *args):  # noqa: ANN002
+        return None  # no Location is read: the 3xx surfaces as an HTTPError, so the token header goes nowhere else
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302  # the base class binds its own
+
     def redirect_request(self, *args, **kwargs):  # noqa: ANN002, ANN003
-        return None  # the 3xx surfaces as an HTTPError, so the token header goes nowhere else
+        return None  # for a status that a later urllib gives to the base class: that one is not followed either
 
 
 # the empty ProxyHandler keeps a proxy of the environment out of the path
@@ -59,9 +67,11 @@ def request(method: str, path: str, authorization: str | None = None,
             body: dict | None = None) -> tuple[int, object]:
     """One request for URL + path. Returns (status, data) for each answer of the server, an error status and a
     redirect status included: data is the parsed JSON, else the text, else None for an empty body. Raises GiteaError
-    with status None when the server gives no answer."""
-    if not path.startswith("/") or re.search(r"[\s\x00-\x1f\x7f-\x9f]", path):
-        raise ValueError(f"a request path starts with / and holds no white space and no control character: {path!r}")
+    with status None when the server gives no answer or one that ends early."""
+    # no #: urllib sends nothing after it, so a query that follows it would not reach the server
+    if not path.startswith("/") or re.search(r"[\s#\x00-\x1f\x7f-\x9f]", path):
+        raise ValueError("a request path starts with / and holds no white space, no control character and no #: "
+                         f"{path!r}")
     headers = {"Accept": "application/json"}
     data = None
     if body is not None:
@@ -76,7 +86,8 @@ def request(method: str, path: str, authorization: str | None = None,
                 status, raw = reply.status, reply.read()
         except urllib.error.HTTPError as exc:  # an error status, or the redirect that the opener does not follow
             status, raw = exc.code, exc.read()
-    except OSError as exc:  # a URLError and a timeout are OSErrors too
+    # a URLError and a timeout are OSErrors too. An answer that ends early is an HTTPException, which is not one
+    except (OSError, http.client.HTTPException) as exc:
         reason = str(getattr(exc, "reason", exc))
         if authorization:
             reason = reason.replace(authorization, "***")  # an error text can echo a header
@@ -87,6 +98,15 @@ def request(method: str, path: str, authorization: str | None = None,
         return status, json.loads(raw)
     except (ValueError, RecursionError):
         return status, raw.decode("utf-8", "replace")
+
+
+def git_env() -> dict[str, str]:
+    """The environment for a git process that must act on the folder it runs in: the factory's, without each
+    variable that starts with GIT_, except the three of CONFIG_FILES. GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE name
+    another repository, work tree or index, and git follows them before its working directory. The three that stay
+    choose the config files that git reads: without them git would read a file that the caller switched off."""
+    return {name: value for name, value in os.environ.items()
+            if not name.upper().startswith("GIT_") or name.upper() in CONFIG_FILES}
 
 
 class Gitea:
@@ -142,13 +162,16 @@ class Gitea:
             raise GiteaError("git is not on PATH, so nothing was pushed")
         argv = [git, *HARDENED, "push", *("--push-option=" + option for option in options),
                 f"{URL}/{ORG}/{repository}.git", refspec]
-        # the environment of GitHub.git_env for this URL, and an empty proxy for it, so that no proxy gets the header
-        env = {**os.environ, "GIT_CONFIG_COUNT": "3",
+        # the header pair and the empty helper of GitHub.git_env for this URL, on git_env() in place of os.environ,
+        # and an empty proxy for it: a proxy of the environment or of http.proxy gets no header. A proxy key for a
+        # longer URL in a config file that git reads would still win, and trace2 keys there can write the header out
+        env = {**git_env(), "GIT_CONFIG_COUNT": "3",
                "GIT_CONFIG_KEY_0": f"http.{URL}/.extraheader",
                "GIT_CONFIG_VALUE_0": f"AUTHORIZATION: basic {self._basic}",
                "GIT_CONFIG_KEY_1": "credential.helper", "GIT_CONFIG_VALUE_1": "",
                "GIT_CONFIG_KEY_2": f"http.{URL}/.proxy", "GIT_CONFIG_VALUE_2": "",
-               "GIT_TERMINAL_PROMPT": "0"}
+               "GIT_TERMINAL_PROMPT": "0",
+               "GIT_ASKPASS": ""}  # empty: git then starts no askpass program, also none of SSH_ASKPASS or core.askPass
         with tempfile.TemporaryFile() as out:  # a file, not a pipe: a process that git started can hold a pipe open
             proc = subprocess.Popen(argv, cwd=clone, env=env, stdin=subprocess.DEVNULL, stdout=out,
                                     stderr=subprocess.STDOUT, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))

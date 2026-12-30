@@ -4,9 +4,14 @@ second run makes nothing that exists. No token, password or key reaches the scre
 and each run deletes its admin token at its end, also after a failure. --check makes nothing of the kept setup, and
 each of its 15 checks passes on the answers of a real server and fails on a wrong one.
 
-No test starts docker, git or a network connection. FakeDocker stands in for the tool's docker helper, FakeServer and
-Script for the client's opener, and World holds the fakes for git, the push, the port test and the pause. Where a
-server of the pinned release was asked on 2026-12-29, the fakes give its statuses, messages and output forms.
+No test starts docker or a network connection, and one test starts git: it makes the commits of the scratch clone
+under a private home folder. FakeDocker stands in for the tool's docker helper, FakeServer and Script for the client's
+opener, and World holds the fakes for git, the push, the port test and the pause. Where a server of the pinned release
+was asked on 2026-12-29, the fakes give what the records of that day hold: the statuses, the output of the account
+commands and of the token commands with --raw, and the messages of a refused review, of a refused merge call, of a
+token route with no Basic header, of a deleted token and of a missing account, and the seven lines that git printed
+for a refused push (REFUSAL, with the repository and the commit of that day). One form is made up: the message
+`The target couldn't be found.` of a 404 for a thing that is no account.
 """
 
 import base64
@@ -68,8 +73,13 @@ PUSHES = {(SYNC, "origin:refs/heads/main", ()): 0, (SYNC, "c0:refs/heads/main", 
           (SYNC, "c1:refs/heads/main", ()): 0, (AUTHOR, "a1:refs/for/main", A): 0, (AUTHOR, "b1:refs/for/main", B): 0,
           (AUTHOR, "a2:refs/for/main", A): 0, (AUTHOR, "b2:refs/for/main", B): 0,
           (AUTHOR, "b3:refs/for/main", (*B, "force-push")): 0}
-REFUSAL = "remote: error: the server refused the push"
+REFUSAL = ("remote: \nremote: error:        \nremote: error: User permission denied for writing.        \n"
+           "remote: error:        \nTo http://127.0.0.1:3900/ontofactory/probe.git\n"
+           " ! [remote rejected] 10340aadefe3f1670a0cf648df1a86ca41ed8373 -> main (pre-receive hook declined)\n"
+           "error: failed to push some refs to 'http://127.0.0.1:3900/ontofactory/probe.git'\n")
+ONE_LINE = " ".join(REFUSAL.splitlines())  # what say() prints of it
 MERGE_LIST = {"message": "User not allowed to merge PR"}
+REJECTION = {"state": "REQUEST_CHANGES", "official": True}  # the row of a rejection by crew-review-diff
 
 
 def commit(name):
@@ -131,15 +141,17 @@ def reply(status, data=None):
 class FakeDocker:
     """Stands in for the tool's docker helper. It records each argument list with the names of the variables in env,
     and plays ps, inspect, pull, run, start, port, image inspect and exec. An account command makes the account on
-    the FakeServer and puts a password line on stdout where the real command does, and a token command returns a new
-    token. force holds answers to give for a command in place of the played one. With stdout=False the caller gets
-    no stdout, as from the real helper."""
+    the FakeServer and puts a password line on stdout where the real command does, a delete command takes the
+    account away, and a token command returns a new token. wordy names an account whose token command makes its
+    token and prints it after a text. force holds answers to give for a command in place of the played one. With
+    stdout=False the caller gets no stdout, as from the real helper."""
 
     def __init__(self, world):
         self.world, self.calls, self.force = world, [], {}
         self.running = None  # None: no container
         self.variables = {}  # each -e variable of docker run, the key with its value from env
         self.passwords = {}
+        self.wordy = None  # an account whose token command prints its token after a text, as without --raw
         self.internal = "internal-" + digest("the second secret of the settings file")
 
     def __call__(self, args, env=None, timeout=180, stdout=True):
@@ -153,8 +165,8 @@ class FakeDocker:
     def key(self, args):
         """A short name for a command: what an exec runs and for which account, else the first word."""
         if args[:4] == IN:
-            return "settings" if args[4] == "sh" else (
-                f"{'create' if 'create' in args else 'token'} {args[args.index('--username') + 1]}")
+            kind = next((kind for kind in ("create", "delete") if kind in args), "token")
+            return "settings" if args[4] == "sh" else f"{kind} {args[args.index('--username') + 1]}"
         if args[0] == "inspect":
             return "running" if "{{.State.Running}}" in args else "image id"
         return args[0]
@@ -185,17 +197,21 @@ class FakeDocker:
             bot = "--user-type" in args and args[args.index("--user-type") + 1] == "bot"
             accounts[account] = {"type": "Bot" if bot else "User", "admin": "--admin" in args}
             line = ""
-            if "--random-password" in args:  # 12 characters with a quote among them
-                self.passwords[account] = "Aa1'" + digest(account)[:8]
+            if "--random-password" in args:  # 12 characters with a quote among them, new in each command
+                self.passwords[account] = "Aa1'" + digest(f"{account} {len(self.calls)}")[:8]
                 line = f"generated random password is '{self.passwords[account]}'\n"
             return 0, f"{line}New user '{account}' has been successfully created!\n", ""
-        if account not in accounts:
+        if account not in accounts:  # the stderr of a token command, and the last stderr line of a delete command
             return 1, "", f"Command error: user does not exist [uid: 0, name: {account}]\n"
+        if kind == "delete":
+            del accounts[account]
+            return 0, "", ""
         name = args[args.index("--token-name") + 1]
         if any(row["account"] == account and row["name"] == name and row["live"] for row in self.world.tokens.values()):
             return 1, "", "Command error: access token name has been used already\n"
         token = self.world.token(account, name, args[args.index("--scopes") + 1].split(","))
-        return 0, f"{token}\n" if "--raw" in args else f"Access token was successfully created: {token}\n", ""
+        raw = "--raw" in args and account != self.wordy
+        return 0, f"{token}\n" if raw else f"Access token was successfully created: {token}\n", ""
 
     def settings(self):
         """The settings file of the container: keys before the first section, the image's own keys with a second
@@ -303,7 +319,7 @@ class FakeServer:
         if found := re.fullmatch("/repos/ontofactory/([^/]+)(/.*)?", path):
             repo, rest = self.repos.get(found[1]), found[2] or ""
             if repo and (method, rest) == ("GET", ""):
-                return 200, {"name": found[1], "empty": repo["branch"] is None}
+                return 200, {"name": found[1], "empty": repo["branch"] is None, "private": repo["body"]["private"]}
             if repo and (method, rest) == ("GET", "/branches/main") and repo["branch"]:
                 return 200, {"name": "main", "commit": {"id": repo["branch"]}}
             if repo and (method, rest) == ("GET", "/branch_protections/main") and repo["rule"]:
@@ -482,7 +498,8 @@ def tool(monkeypatch):
 
 
 def run(world, *args, repo=True):
-    """One run of the tool on the fakes, in a newly loaded module, as a new process has it. Returns the exit code."""
+    """One run of the tool on the fakes, in a newly loaded module, as a new process has it. Returns the exit code,
+    or the name KeyboardInterrupt when Ctrl-C leaves main(): outside this helper it would end the whole test run."""
     tool = world.tool = load()
     tool.docker, tool.git, tool.port_taken, tool.pause = (world.docker, world.fake_git, world.fake_port_taken,
                                                           world.fake_pause)
@@ -490,6 +507,8 @@ def run(world, *args, repo=True):
         return tool.main([*(["--repo", str(world.repo)] if repo else []), *args])
     except SystemExit as exc:
         return exc.code
+    except KeyboardInterrupt:
+        return "KeyboardInterrupt"
     finally:
         world.lines += tool.said
 
@@ -500,7 +519,9 @@ def pull(number, title, head, **more):
 
 
 def review(login, **flags):
-    return {"user": {"login": login}, "official": False, "stale": False, "dismissed": False, **flags}
+    """A review row. A row of the real server has the state of the review, and a dismissed approval keeps APPROVED."""
+    return {"user": {"login": login}, "state": "APPROVED", "official": False, "stale": False, "dismissed": False,
+            **flags}
 
 
 def main_at(name):
@@ -531,6 +552,8 @@ def expected(world):
         (ADMIN, "POST", f"{S}/branch_protections"): [(201, rule)],
         (ADMIN, "GET", f"{ITEM}/branch_protections/main"): [(200, rule)],
         (ADMIN, "GET", f"{S}/branch_protections/main"): [(200, rule)],
+        (ADMIN, "GET", ITEM): [(200, {"name": REPO, "empty": False, "private": True})],
+        (ADMIN, "GET", f"{ITEM}/branches/main"): [main_at("origin")],
         (ADMIN, "GET", f"{S}/branches/main"): [main_at("c1")],
         (AUTHOR, "GET", f"{S}/pulls?state=open&limit=50&page=1"): [
             (200, [pull(1, "check-a", "a1")]), (200, [pull(2, "check-b", "b1"), pull(1, "check-a", "a1")])],
@@ -542,10 +565,10 @@ def expected(world):
         (BOARD, "GET", A_REVIEWS + PAGE): [(200, [review(BOARD)])],
         (BOARD, "GET", A_REVIEWS + PAGE_2): [(200, [])],
         (REVIEW, "POST", A_REVIEWS): [(200, review(REVIEW, official=True))],
-        (REVIEW, "POST", B_REVIEWS): [(200, review(REVIEW, official=True))],
+        (REVIEW, "POST", B_REVIEWS): [(200, review(REVIEW, **REJECTION))],
         (REVIEW, "GET", A_REVIEWS + PAGE): [(200, [review(BOARD, **stale), review(REVIEW, official=True, **stale)])],
         (REVIEW, "GET", A_REVIEWS + PAGE_2): [(200, [])],
-        (REVIEW, "GET", B_REVIEWS + PAGE): [(200, [review(REVIEW, official=True, stale=True)])],
+        (REVIEW, "GET", B_REVIEWS + PAGE): [(200, [review(REVIEW, **REJECTION, stale=True)])],
         (REVIEW, "GET", B_REVIEWS + PAGE_2): [(200, [])],
         (AUTHOR, "GET", f"{S}/pulls/2"): [(200, pull(2, "check-b", "b2")), (200, pull(2, "check-b", "b3"))],
         **{(role, "POST", MERGE): [(405, MERGE_LIST)] for role in (BOARD, AUTHOR, REVIEW)},
@@ -675,6 +698,22 @@ def test_an_admin_token_command_that_fails_twice_stops_the_tool(world):
     assert world.keys()[-3:] == [f"token {ADMIN}", f"create {ADMIN}", f"token {ADMIN}"]
 
 
+def test_a_failed_admin_token_command_is_reported_with_the_failed_account_command(world):
+    """Step 3. On a complete setup the admin account exists, so a token command that fails has another cause. The
+    account command then fails with `user already exists`. The FAIL line holds the exit code and stderr of both
+    commands, the token command first, and the token command does not run again."""
+    assert run(world) == 0
+    world.screen()
+    world.docker.force[f"token {ADMIN}"] = [(2, "", "Command error: database is locked")]  # the other gives code 1
+    before = len(world.docker.calls)
+    assert run(world) == 1
+    assert world.screen() == [
+        f"container {CONTAINER}: there",
+        f"FAIL step 3: the token command for {ADMIN} failed (exit 2): Command error: database is locked; then the "
+        f"account command for {ADMIN} failed (exit 1): Command error: CreateUser: user already exists [name: {ADMIN}]"]
+    assert world.keys(before) == ["ps", "running", f"token {ADMIN}", f"create {ADMIN}"]
+
+
 @pytest.mark.parametrize("method, path, status, text", [
     ("GET", "/version", 403, "step 3: GET /version with the new admin token gave status 403, want 200"),
     ("GET", f"/users/{BOARD}", 500, f"step 4: GET /users/{BOARD} gave status 500, want 200"),
@@ -709,7 +748,7 @@ def test_a_first_run_works_in_the_plans_order(world):
         f"token digests: written to {folder / 'token-digests'}",
         "organization ontofactory: made", f"repository ontofactory/{REPO}: made",
         *(f"team {name}: made" for name in ROWS), "rule on main: made, 13 of 13 fields equal",
-        f"main: pushed {commit('origin')[:12]}", f"role tokens: each of the 4 reads ontofactory/{REPO}",
+        f"role tokens: each of the 4 reads ontofactory/{REPO}", f"main: pushed {commit('origin')[:12]}",
         "admin tokens: 1 found, 1 deleted", "done"]
     assert [event for event in world.events if event[1] in ("POST", "PUT", "PUSH", "DELETE")] == [
         (ADMIN, "POST", "/orgs"), (ADMIN, "POST", "/orgs/ontofactory/repos"),
@@ -744,6 +783,31 @@ def test_a_role_account_that_its_command_did_not_make_stops_the_tool(world):
                                    "admin tokens: 1 found, 1 deleted"]
 
 
+@pytest.mark.parametrize("repository", ["a repository that was there before the first run",
+                                        "a repository of the setup that is public now"])
+def test_a_repository_that_is_not_private_stops_the_tool(world, repository):
+    """Step 9. The tool reads the repository back after it finds or makes it. One that is not private stops the
+    tool before a team call, a rule call and the first push: the tool makes no repository private that it finds.
+    No line says that the repository is there, and the admin token is still deleted."""
+    if repository == "a repository that was there before the first run":
+        world.server.repos[REPO] = {"body": {"name": REPO, "private": False}, "sent": None, "rule": None,
+                                    "branch": None}
+    else:
+        assert run(world) == 0
+        world.server.repos[REPO]["body"]["private"] = False
+    world.screen()
+    requests, pushes = len(world.server.requests), len(world.pushes)
+    assert run(world) == 1
+    lines = world.screen()
+    assert lines[-2:] == [
+        f"FAIL step 9: the repository ontofactory/{REPO} is not private, and the tool makes no repository private "
+        "that it finds", "admin tokens: 1 found, 1 deleted"]
+    assert not any(line.startswith("repository ") for line in lines)
+    assert not any("/teams" in request["path"] or "branch_protections" in request["path"]
+                   for request in world.server.requests[requests:])
+    assert len(world.pushes) == pushes and world.of(ADMIN) == []
+
+
 def test_teams_have_the_plans_access_rows(world):
     """Step 10. Each role account, and crew-owner, has one team with its own name, the access of its row, the
     repository and the account as the one member. The team is made with permission read and the row as its
@@ -756,15 +820,28 @@ def test_teams_have_the_plans_access_rows(world):
         assert team["members"] == {name} and team["repos"] == {REPO}
 
 
-def test_a_team_that_reads_back_with_another_access_stops_the_tool(world):
-    """Step 10. The tool reads each team back and compares its units_map with the row. A team that an earlier hand
-    gave more access stops the tool before the rule and the first push."""
-    assert run(world) == 0
+@pytest.mark.parametrize("team", ["a team that was there before the first run", "a team of the setup"])
+def test_a_team_that_reads_back_with_another_access_stops_the_tool(world, team):
+    """Step 10. The tool reads each team back and compares its units_map with the row, before it puts the repository
+    and the member into the team. A team that an earlier hand gave more access stops the tool there, before the
+    rule and the first push, so a team that was there before the first run gets no repository and no member."""
+    more = {"repo.code": "write", "repo.pulls": "write"}
+    if team == "a team of the setup":
+        assert run(world) == 0
+        world.server.teams[3]["units_map"] = more
+    else:
+        world.server.teams[2] = {"name": SYNC, "units_map": more, "repos": set(), "members": set()}
     world.screen()
-    world.server.teams[3]["units_map"] = {"repo.code": "write", "repo.pulls": "write"}
+    start = len(world.events)
     assert run(world) == 1
     assert world.screen()[-2:] == [f"FAIL step 10: the team {SYNC} does not have the access of its row",
                                    "admin tokens: 1 found, 1 deleted"]
+    board = 2 if team == "a team of the setup" else 3  # the team of crew-board, whose row comes before crew-sync
+    assert [event[2] for event in world.events[start:] if event[1] in ("PUT", "PUSH")] == [
+        f"/teams/{board}/repos/ontofactory/{REPO}", f"/teams/{board}/members/{BOARD}"]
+    if team != "a team of the setup":
+        assert world.server.teams[2]["repos"] == world.server.teams[2]["members"] == set()
+        assert world.server.repos[REPO]["rule"] is None
 
 
 def test_the_rule_is_the_tested_rule_with_three_differences(world):
@@ -781,20 +858,25 @@ def test_the_rule_is_the_tested_rule_with_three_differences(world):
     assert sent == RULE and len(sent) == 13
 
 
-@pytest.mark.parametrize("rule", ["a new rule", "a rule that is there"])
+@pytest.mark.parametrize("rule", ["a new rule", "a rule that is there", "a rule with a team on its merge list"])
 def test_a_stored_rule_that_differs_stops_the_tool(world, rule):
     """Step 11. The server can drop a name from a rule's approvals list and still answer 201. The tool reads the
     rule back and compares each field, so a stored rule that differs stops it and the line names the fields, for a
-    new rule and for one that was there. The tool changes no rule and pushes nothing after that."""
+    new rule and for one that was there. A rule with a team on its merge list stops it too: the tool sends no such
+    field, and with it a role account could merge. The tool changes no rule and pushes nothing after that."""
     if rule == "a new rule":
         world.server.drop = REVIEW
     else:
         assert run(world) == 0
-        world.server.repos[REPO]["rule"].update(approvals_whitelist_username=[], required_approvals=0)
+        world.server.repos[REPO]["rule"].update(
+            {"merge_whitelist_teams": [SYNC]} if rule == "a rule with a team on its merge list" else
+            {"approvals_whitelist_username": [], "required_approvals": 0})
     world.screen()
     requests, pushes = len(world.server.requests), len(world.pushes)
     assert run(world) == 1
-    fields = "approvals_whitelist_username" + ("" if rule == "a new rule" else ", required_approvals")
+    fields = {"a new rule": "approvals_whitelist_username",
+              "a rule that is there": "approvals_whitelist_username, required_approvals",
+              "a rule with a team on its merge list": "merge_whitelist_teams"}[rule]
     assert world.screen()[-2:] == [
         f"FAIL step 11: the stored rule on main (status 200) differs from the sent rule in: {fields}",
         "admin tokens: 1 found, 1 deleted"]
@@ -822,7 +904,7 @@ def test_role_tokens_go_to_one_file_each_with_the_tested_scopes(world):
     assert re.fullmatch(r"setup-\d{8}T\d{6}Z-[0-9a-f]{4}", calls[f"token {ADMIN}"][-4])
     assert sorted(path.name for path in config.GITEA_DIR.iterdir()) == sorted(
         [*(f"{role}.token" for role in ROLES), "crew-owner.password", "token-digests"])
-    if os.name != "nt":  # the modes have no effect on Windows
+    if os.name != "nt":  # on Windows the file mode has no effect, and each file takes the access list of its folder
         assert stat.S_IMODE(config.GITEA_DIR.stat().st_mode) == 0o700
         assert {stat.S_IMODE(path.stat().st_mode) for path in config.GITEA_DIR.iterdir()} == {0o600}
 
@@ -852,8 +934,9 @@ def test_a_second_run_makes_nothing(world):
         *(f"account {role}: there" for role in ROLES), f"account {OWNER}: there",
         *(f"token of {role}: there" for role in ROLES), f"token digests: written to {folder / 'token-digests'}",
         "organization ontofactory: there", f"repository ontofactory/{REPO}: there",
-        *(f"team {name}: there" for name in ROWS), "rule on main: there, 13 of 13 fields equal", "main: there",
-        f"role tokens: each of the 4 reads ontofactory/{REPO}", "admin tokens: 1 found, 1 deleted", "done"]
+        *(f"team {name}: there" for name in ROWS), "rule on main: there, 13 of 13 fields equal",
+        f"role tokens: each of the 4 reads ontofactory/{REPO}", "main: there", "admin tokens: 1 found, 1 deleted",
+        "done"]
 
 
 @pytest.mark.parametrize("answer", [204, 403])
@@ -889,6 +972,57 @@ def test_a_lost_token_file_of_an_old_account_deletes_its_tokens_first(world, ans
         assert code == 1 and made == [f"token {ADMIN}"] and not path.exists()
         assert world.screen()[-2:] == [f"FAIL step 6: the delete of an old token of {AUTHOR} gave status 403, want 204",
                                        "admin tokens: 1 found, 1 deleted"]
+
+
+@pytest.mark.parametrize("files", ["the files of the first run", "a file that holds no token"])
+def test_a_kept_token_file_does_not_count_for_an_account_that_the_run_made(world, files):
+    """Step 6. After the data volume is removed, each role account is new and has no token on the server, so a
+    token file that was kept fits no account. Here a complete run is followed by one run on a new server, with the
+    files of the first run in the folder. That run makes a new token for each role and writes it over the kept
+    file. It ends with done: each token file holds the one token that the server knows for its role, and the digest
+    file holds the four new digests. The tool does not read the kept file of an account that it made, so a file
+    that holds no token does not stop the run."""
+    assert run(world) == 0
+    world.screen()
+    old = [world.of(role)[0] for role in ROLES]
+    if files == "a file that holds no token":
+        (config.GITEA_DIR / f"{BOARD}.token").write_text("not a token\n", encoding="utf-8")
+    for row in world.tokens.values():  # the new server knows no token of the old one
+        row["live"] = False
+    world.server, world.docker.running = FakeServer(world), None
+    world.patch.setattr(gitea, "_OPEN", world.server)
+    assert run(world) == 0
+    lines, folder = world.screen(), config.GITEA_DIR
+    assert lines[-1] == "done" and [line for line in lines if line.startswith("token of ")] == [
+        f"token of {role}: written to {folder / f'{role}.token'}" for role in ROLES]
+    for role, kept in zip(ROLES, old):
+        (token,) = world.of(role)
+        assert token != kept and (folder / f"{role}.token").read_bytes() == f"{token}\n".encode()
+    assert config.gitea_digests().read_text(encoding="utf-8").split() == [digest(world.of(role)[0]) for role in ROLES]
+
+
+def test_a_rotation_that_fails_partway_leaves_no_live_token_without_its_digest(world):
+    """Step 6. The runner knows a token only by its digest. Here the four token files are gone and the token command
+    of the second role fails. The tool deletes the old tokens of each of the four roles before it makes the first
+    new one, so after the run the one live role token on the server is the new token of the first role, and the
+    digest file holds its digest."""
+    assert run(world) == 0
+    world.screen()
+    old = [world.of(role)[0] for role in ROLES]
+    for role in ROLES:
+        (config.GITEA_DIR / f"{role}.token").unlink()
+    world.docker.force[f"token {SYNC}"] = [(1, "", "Command error: the token was not made\n")]
+    start = len(world.events)
+    assert run(world) == 1
+    events = world.events[start:]
+    deletes = [at for at, event in enumerate(events) if event[1] == "DELETE" and event[2].split("/")[2] in ROLES]
+    assert len(deletes) == 4 and deletes[-1] < events.index(("docker", f"token {BOARD}"))
+    (new,) = world.of(BOARD)
+    assert new not in old and [world.of(role) for role in ROLES[1:]] == [[], [], []]
+    assert config.gitea_digests().read_bytes() == f"{digest(new)}\n".encode()
+    assert world.screen()[-2:] == [
+        f"FAIL step 6: the token command for {SYNC} failed (exit 1): Command error: the token was not made",
+        "admin tokens: 1 found, 1 deleted"]
 
 
 @pytest.mark.parametrize("mode", [(), ("--check",)])
@@ -932,45 +1066,177 @@ def test_the_owner_password_goes_to_a_file_and_only_its_path_is_printed(world):
 
 def test_an_owner_account_with_no_password_line_stops_the_tool(world):
     """Step 5. When the account command ends with code 0 and prints no password line, the account exists and nobody
-    knows its password. The tool stops, says so, writes no file and prints no part of stdout."""
-    world.docker.force[f"create {OWNER}"] = [(0, f"New user '{OWNER}' has been successfully created!\n", "")]
+    knows its password. The tool stops and runs the delete command for the account, so that the next run makes it
+    again. It says both, writes no file and prints no part of stdout."""
+    play = world.docker.play
+
+    def no_line(key, args, env):
+        code, out, err = play(key, args, env)
+        return code, out.partition("\n")[2] if key == f"create {OWNER}" else out, err  # without the first line
+
+    world.docker.play = no_line
     assert run(world) == 1
     lines = world.screen()
-    assert lines[-2:] == [
-        f"FAIL step 5: the account {OWNER} exists and its password is unknown: the command printed no password line",
+    assert lines[-3:] == [
+        f"FAIL step 5: the account command for {OWNER} printed no password line",
+        f"step 5: the password of {OWNER} was not saved, and the delete command for the account gave exit code 0",
         "admin tokens: 1 found, 1 deleted"]
     assert "successfully created" not in "\n".join(lines + world.lines)
+    assert not (config.GITEA_DIR / "crew-owner.password").exists() and OWNER not in world.server.accounts
+
+
+@pytest.mark.parametrize("fault", ["a move that the system refuses", "Ctrl-C at the move"])
+def test_an_owner_account_whose_password_was_not_saved_is_deleted_and_made_again(world, fault):
+    """Step 5. The account command makes the account before the tool saves its password. Here the first run cannot
+    move crew-owner.password into place, or Ctrl-C comes there. It runs the delete command for the account that it
+    made, with stdout dropped, says the exit code of that command and ends with exit code 1. An account that stays
+    would read as `there` in the next run, with a password that nobody has. The second run makes the account again:
+    the file holds the password that the server has now, and no part file stays."""
+    replace = os.replace
+
+    def refused(source, target):
+        if Path(target).name == "crew-owner.password":
+            raise KeyboardInterrupt() if fault == "Ctrl-C at the move" else PermissionError("the move was refused")
+        replace(source, target)
+
+    world.patch.setattr(os, "replace", refused)
+    assert run(world) == 1
+    first, last = world.docker.passwords[OWNER], world.docker.calls[-1]
+    assert world.screen()[-3:] == [
+        f"step 5: the password of {OWNER} was not saved, and the delete command for the account gave exit code 0",
+        "admin tokens: 1 found, 1 deleted",
+        "FAIL interrupted" if fault == "Ctrl-C at the move" else "FAIL PermissionError: the move was refused"]
+    assert (last["args"], last["stdout"]) == ([*IN, "gitea", "admin", "user", "delete", "--username", OWNER], False)
+    assert OWNER not in world.server.accounts
+    world.patch.setattr(os, "replace", replace)
+    assert run(world) == 0
+    password, lines = world.docker.passwords[OWNER], world.screen()
+    assert f"account {OWNER}: made" in lines and password != first
+    assert (config.GITEA_DIR / "crew-owner.password").read_bytes() == f"{password}\n".encode()
+    assert not list(config.GITEA_DIR.glob("*.part")) and first not in "\n".join(lines + world.lines)
+
+
+@pytest.mark.parametrize("ending, code, error", [
+    ("the command's own error", 1, None),
+    ("docker ran to no end", None, "docker did not run to its end (TimeoutExpired)"),
+    ("an error of docker", 1, "error during connect: the daemon went away")])
+def test_a_failed_owner_account_command_deletes_only_an_account_that_can_be_of_this_run(world, ending, code, error):
+    """Step 5. The read of crew-owner gives 404. The account command's own error is exit code 1 with `Command
+    error:` on stderr, and it comes before the command makes an account. Here another process made the account
+    after the read: the tool runs no delete command, and that account stays. With no exit code docker did not run to
+    its end, and with exit code 1 and another text docker failed. In both the command can have made the account.
+    Here it did, and the tool runs the delete command."""
+    play = world.docker.play
+
+    def create(key, args, env):
+        if key != f"create {OWNER}":
+            return play(key, args, env)
+        if error is None:
+            world.server.accounts[OWNER] = {"type": "User", "admin": False}  # the other process
+            return play(key, args, env)  # the user exists already
+        play(key, args, env)
+        return code, "", error
+
+    world.docker.play = create
+    assert run(world) == 1
+    lines = world.screen()
     assert not (config.GITEA_DIR / "crew-owner.password").exists()
+    if error is None:
+        assert lines[-2:] == [f"FAIL step 5: the account command for {OWNER} failed (exit 1): Command error: "
+                              f"CreateUser: user already exists [name: {OWNER}]", "admin tokens: 1 found, 1 deleted"]
+        assert f"delete {OWNER}" not in world.keys() and OWNER in world.server.accounts
+    else:
+        assert lines[-3:] == [
+            f"FAIL step 5: the account command for {OWNER} failed (exit {code}): {error}",
+            f"step 5: the password of {OWNER} was not saved, and the delete command for the account gave exit code 0",
+            "admin tokens: 1 found, 1 deleted"]
+        assert world.keys()[-1] == f"delete {OWNER}" and OWNER not in world.server.accounts
 
 
-@pytest.mark.parametrize("account, step", [(OWNER, 5), (BOARD, 4), (ADMIN, 3)])
-def test_an_account_command_that_fails_prints_no_stdout(world, account, step):
+@pytest.mark.parametrize("account, step, stderr", [
+    (OWNER, 5, "more than 300 characters"), (OWNER, 5, "less than 300 characters"), (OWNER, 5, "empty"),
+    (OWNER, 5, "two lines"), (BOARD, 4, "more than 300 characters"), (ADMIN, 3, "more than 300 characters")])
+def test_an_account_command_that_fails_prints_no_stdout(world, account, step, stderr):
     """Section 4.2. An account command prints its password line before it makes the account, so a failed command
-    can hold a password too. The tool reports a failed one with its step, its exit code and at most 300 characters
-    of stderr, and for the owner's account it writes no password file."""
-    password, error = "Zz9'" + digest("a failed command")[:8], "Command error: " + "the account was not made. " * 20
+    can hold a password too. The tool reports a failed one with its step, its exit code and the first 300 characters
+    of stderr as one line, and with no stdout: also not after a stderr that is shorter than the cut, and not in
+    place of an empty one. For the owner's account it writes no password file. After an error text of the command
+    it runs no delete command: the command's own error comes before it makes the account. After an empty stderr the
+    tool cannot tell, and its delete command finds no account and gives 1. The account commands of the admin and of
+    a role run with their stdout dropped, so no password line reaches the tool there."""
+    password = "Zz9'" + digest("a failed command")[:8]
+    error = {"more than 300 characters": "Command error: " + "the account was not made. " * 20,
+             "less than 300 characters": "Command error: the account was not made.\n", "empty": "",
+             "two lines": "Command error: the account\nwas not made.\n"}[stderr]
     world.docker.force[f"create {account}"] = [(1, f"generated random password is '{password}'\n", error)]
     assert run(world) == 1
     lines = world.screen()
-    assert f"FAIL step {step}: the account command for {account} failed (exit 1): {error.strip()[:300]}" in lines
-    assert len(error.strip()) > 300 and "generated random password" not in "\n".join(lines + world.lines)
-    assert password not in "\n".join(lines + world.lines)
+    fail = f"the account command for {account} failed (exit 1): {' '.join(error.split())[:300]}"
+    if account == ADMIN:  # step 3 runs the account command after a failed token command, and reports both
+        fail = (f"the token command for {ADMIN} failed (exit 1): Command error: user does not exist [uid: 0, name: "
+                f"{ADMIN}]; then {fail}")
+    assert f"FAIL step {step}: {fail}" in lines and (len(error.strip()) > 300) == (stderr == "more than 300 characters")
     assert not (config.GITEA_DIR / "crew-owner.password").exists() and world.of(ADMIN) == []
+    kept = [call["stdout"] for call in world.docker.calls if call["key"] == f"create {account}"]
+    if account == OWNER:  # the one account command whose stdout the tool reads
+        text = "\n".join(lines + world.lines)
+        assert kept == [True] and "generated random password" not in text and password not in text
+        deleted = [f"step 5: the password of {OWNER} was not saved, and the delete command for the account gave "
+                   "exit code 1"] * (stderr == "empty")
+        assert lines[-2 - len(deleted):-1] == [f"FAIL step {step}: {fail}", *deleted]
+        assert (f"delete {OWNER}" in world.keys()) == (stderr == "empty")
+    else:
+        assert kept == [False]
+
+
+@pytest.mark.parametrize("start, kept", [(280, 320), (261, 301), (299, 339), (260, 300), (300, 300), (None, 300)])
+def test_a_failed_command_shows_no_part_of_a_secret_that_lies_across_the_cut_of_stderr(world, start, kept):
+    """Section 4.2. A FAIL line keeps the first 300 characters of the stderr of a failed command, and the mask knows
+    whole values only. Here the token command of crew-author fails, and its stderr holds the kept token of crew-sync
+    from the character `start` on. A token that starts before the cut and ends after it stays whole in the line, so
+    the screen has *** in its place and no 8 characters of it. The list said holds the token, which check 14 looks
+    for. A token that ends at the cut or starts at it moves no cut, and a stderr of 400 characters with no secret
+    is cut at 300, as before."""
+    assert run(world) == 0
+    world.screen()
+    token, text = world.of(SYNC)[0], "Command error: " + "z" * 385
+    error = text if start is None else text[:start] + token + text[start:]
+    (config.GITEA_DIR / f"{AUTHOR}.token").unlink()
+    world.docker.force[f"token {AUTHOR}"] = [(1, "", error)]
+    assert run(world) == 1
+    lines, fail = world.screen(), f"FAIL step 6: the token command for {AUTHOR} failed (exit 1): "
+    assert lines[-2:] == [fail + error[:kept].replace(token, "***"), "admin tokens: 1 found, 1 deleted"]
+    assert world.lines[-2] == fail + error[:kept] and len(text) == 400
+    assert not any(token[at:at + 8] in "\n".join(lines) for at in range(33))
 
 
 @pytest.mark.parametrize("account, step", [(ADMIN, 3), (SYNC, 6)])
 def test_a_token_that_fails_the_shape_test_is_not_printed(world, account, step):
-    """Section 4.2. A token command that exits 0 has its token in stdout before the mask knows it. When stdout is
-    not one token alone, as without --raw, the tool stops with the step and prints no part of stdout."""
-    token = hashlib.sha1(b"a token after a text").hexdigest()
-    world.docker.force[f"token {account}"] = [(0, f"Access token was successfully created: {token}\n", "")]
+    """Section 4.2. A token command that exits 0 has its token in stdout before the mask knows it. When the last line
+    of stdout is not a token of 40 lower-case hex characters, as without --raw, the tool stops with the step and
+    prints no part of stdout. The server has made that token, and the run does not delete it, which is a limit of
+    the tool. The tool has no client for an admin token that it could not read, so the token stays live until the
+    next run deletes each admin token. A role token with no file stays live until the next run, which finds the
+    account there and deletes its tokens."""
+    world.docker.wordy = account
     assert run(world) == 1
     lines = world.screen()
     assert (f"FAIL step {step}: the token command for {account} printed no token of 40 lower-case hex characters"
             in lines)
+    (token,) = world.of(account)
     text = "\n".join(lines + world.lines)
     assert token not in text and token[-8:] not in text and "successfully created" not in text
-    assert not (config.GITEA_DIR / f"{SYNC}.token").exists() and world.of(ADMIN) == []
+    assert not (config.GITEA_DIR / f"{SYNC}.token").exists()
+    assert ("admin tokens: 1 found, 1 deleted" in lines) == (account == SYNC)  # the role case ends its admin token
+    assert world.of(ADMIN) == ([token] if account == ADMIN else [])
+    world.docker.wordy = None
+    assert run(world) == 0
+    lines = world.screen()
+    assert token not in world.of(account) and world.of(ADMIN) == []
+    if account == ADMIN:
+        assert "admin tokens: 2 found, 2 deleted" in lines
+    else:
+        assert (config.GITEA_DIR / f"{SYNC}.token").read_text(encoding="utf-8").split() == world.of(SYNC)
 
 
 @pytest.mark.parametrize("secret", ["a role token", "its Basic pair", "the admin token", "the owner password",
@@ -993,6 +1259,24 @@ def test_an_unexpected_error_is_reported_through_say(world, secret):
     assert lines[-2:] == ["admin tokens: 1 found, 1 deleted", "FAIL RuntimeError: git broke near ***"]
     assert values[0] not in "\n".join(lines) and world.of(ADMIN) == []
     assert world.lines[-1] == f"FAIL RuntimeError: git broke near {values[0]}"
+
+
+def test_ctrl_c_ends_the_run_with_one_fail_line_and_no_text_of_an_error_that_was_on_its_way(world):
+    """Section 4.2. Ctrl-C ends the run with the line `FAIL interrupted` and exit code 1, and no traceback. Here git
+    raises an error with a role token in its text, and Ctrl-C comes in step 14, which runs in finally. A traceback
+    of Python would hold the text of the first error, which went through no mask. The token is in no line of the
+    screen and in no line of said, and nothing is on stderr."""
+    def broken(args, cwd):
+        raise RuntimeError(f"git broke near {world.of(SYNC)[0]}")
+
+    world.fake_git = broken
+    world.server.give("GET", f"/users/{ADMIN}/tokens.*", KeyboardInterrupt())
+    assert run(world) == 1
+    lines = world.screen()  # screen() fails on a text on stderr
+    assert lines[-1] == "FAIL interrupted" and world.of(SYNC)[0] not in "\n".join(lines + world.lines)
+    assert [line for line in lines if line.startswith("FAIL")] == ["FAIL interrupted"]
+    assert world.events[-2:] == [(ADMIN, "GET", f"{ITEM}/branches/main"),  # the last call before git, in step 12
+                                 (ADMIN, "GET", f"/users/{ADMIN}/tokens{PAGE}")]
 
 
 def test_no_secret_is_in_the_output_the_call_records_or_an_argument_list(world):
@@ -1030,47 +1314,83 @@ def test_the_first_push_is_by_crew_sync_from_the_origin_ref(world):
     assert f"main: pushed {commit('origin')[:12]}" in world.screen()
 
 
+ORIGINS = {"no origin ref": (1, "", ""), "an origin ref with an empty answer": (0, "\n", ""),
+           "a checkout that is no repository": (128, "", "fatal: not a git repository"),
+           "no git": (None, "", "git is not on PATH")}  # the answers of the rev-parse of step 12
+NO_COMMIT = "step 12: <checkout> has no commit at refs/remotes/origin/main: fetch it and run again"
+
+
 @pytest.mark.parametrize("fault, text", [
-    ("no origin ref", "has no commit at refs/remotes/origin/main: fetch it and run again"),
-    ("a refused push", f"step 12: the push of main by crew-sync gave 1: {REFUSAL}"),
-    ("a push that ran to the time limit", f"step 12: the push of main by crew-sync gave None: {REFUSAL}"),
+    ("no origin ref", NO_COMMIT), ("an origin ref with an empty answer", NO_COMMIT),
+    ("a checkout that is no repository",
+     "step 12: git rev-parse in <checkout> failed (exit 128): fatal: not a git repository"),
+    ("no git", "step 12: git rev-parse in <checkout> failed (exit None): git is not on PATH"),
+    ("a refused push", f"step 12: the push of main by crew-sync gave 1: {ONE_LINE}"),
+    ("a push that ran to the time limit", f"step 12: the push of main by crew-sync gave None: {ONE_LINE}"),
     ("a push that did not arrive", f"step 12: GET {ITEM}/branches/main after the push gave status 404, want 200")])
 def test_a_first_push_that_fails_or_does_not_arrive_stops_the_tool(world, fault, text):
     """Step 12. A checkout with no origin ref, a push that git ends with another code than 0, a push that runs to
-    the time limit and a push after which the server has no main each stop the tool with the reason."""
-    if fault == "no origin ref":
-        world.origin = (1, "", "")
+    the time limit and a push after which the server has no main each stop the tool with the reason. A rev-parse
+    that fails for another cause than a missing ref, in a folder that is no repository or with no git, stops the
+    tool with git's code and text, and that line does not say to fetch. The seven lines that git prints for a refused
+    push are one line on the screen: screen() fails on a line without the tool's prefix."""
+    if fault in ORIGINS:
+        world.origin = ORIGINS[fault]
     elif fault == "a push that did not arrive":
         world.lost = True
     else:
         world.push_table[(SYNC, "origin:refs/heads/main", ())] = 1 if fault == "a refused push" else None
     assert run(world) == 1
-    lines = world.screen()
-    assert lines[-2].startswith("FAIL ") and text in lines[-2] and lines[-1] == "admin tokens: 1 found, 1 deleted"
-    assert len(world.pushes) == (0 if fault == "no origin ref" else 1)
+    assert world.screen()[-2:] == ["FAIL " + text.replace("<checkout>", str(world.repo)),
+                                   "admin tokens: 1 found, 1 deleted"]
+    assert len(world.pushes) == (0 if fault in ORIGINS else 1)
 
 
-def test_a_refused_role_token_is_reported(world):
-    """Step 13. Each role reads the repository with its token, which is the one test that a kept token file still
-    fits the server. A token that the server no longer knows stops the tool with the file to delete."""
+@pytest.mark.parametrize("unknown", ["one kept token", "each of the four kept tokens"])
+def test_a_refused_role_token_is_reported_before_the_first_push(world, unknown):
+    """Step 13, which runs before step 12. Each role reads the repository with its token, which is the one test that
+    a kept token file still fits the server. A server that no longer knows a kept token gets no push: the tool reads
+    with each of the four tokens and stops once, with each refused role and the folder of the token files."""
     assert run(world) == 0
     world.screen()
-    world.tokens[world.of(AUTHOR)[0]]["live"] = False
+    refused = (AUTHOR,) if unknown == "one kept token" else ROLES
+    for role in refused:
+        world.tokens[world.of(role)[0]]["live"] = False
+    world.server.repos[REPO]["branch"] = None  # no main on the server: a run that went on would push it
+    pushes = len(world.pushes)
     assert run(world) == 1
-    path = config.GITEA_DIR / f"{AUTHOR}.token"
+    names = ", ".join(f"{role} (status 401)" for role in refused)
     assert world.screen()[-2:] == [
-        f"FAIL the server refused the token of {AUTHOR} (status 401): delete {path} and run again",
-        "admin tokens: 1 found, 1 deleted"]
-    assert path.exists()
-    assert [event for event in world.events if event[1:] == ("GET", ITEM)][-3:] == [
-        (BOARD, "GET", ITEM), (SYNC, "GET", ITEM), (AUTHOR, "GET", ITEM)]
+        f"FAIL the server refused the token of {names}: delete the token file of each in {config.GITEA_DIR} and run "
+        "again", "admin tokens: 1 found, 1 deleted"]
+    assert len(world.pushes) == pushes and all((config.GITEA_DIR / f"{role}.token").exists() for role in ROLES)
+    assert [event for event in world.events if event[1:] == ("GET", ITEM)][-4:] == [
+        (role, "GET", ITEM) for role in ROLES]
+
+
+def test_a_role_read_that_the_server_fails_is_not_reported_as_a_refused_token(world):
+    """Step 13. A status of 401, 403 or 404 shows a token that the server does not know or that does not read the
+    repository. Here the read of crew-board gets 500, which shows neither. The tool stops with the call and its
+    status, and it does not tell the person to delete a token file."""
+    assert run(world) == 0
+    world.screen()
+    play = world.server.play
+    world.server.play = lambda who, *rest: (500, {"message": "the server broke"}) if who == BOARD else play(who, *rest)
+    world.server.repos[REPO]["branch"] = None  # no main on the server: a run that went on would push it
+    pushes = len(world.pushes)
+    assert run(world) == 1
+    lines = world.screen()
+    assert lines[-2:] == [f"FAIL step 13: GET {ITEM} with the token of {BOARD} gave status 500, want 200",
+                          "admin tokens: 1 found, 1 deleted"]
+    assert len(world.pushes) == pushes and not any("delete the token file" in line for line in lines)
 
 
 @pytest.mark.parametrize("ending", ["a clean run", "a stop", "an error", "Ctrl-C"])
 def test_the_admin_token_is_deleted_at_the_end_also_after_a_failure(world, ending):
     """Section 4.4. A run ends with the delete of each token of the admin account, also the tokens that killed runs
     left, after a clean run, a stop, an error and Ctrl-C. The token of the run signs the deletes, so it goes last,
-    and the last call shows that the server refuses it."""
+    and the last call shows that the server refuses it. Ctrl-C ends the run with the line `FAIL interrupted` and
+    exit code 1, after those deletes."""
     assert run(world) == 0
     world.screen()
     old = [world.tokens[world.token(ADMIN, f"setup-killed-{number}", ["all"])]["id"] for number in (1, 2)]
@@ -1080,11 +1400,7 @@ def test_the_admin_token_is_deleted_at_the_end_also_after_a_failure(world, endin
         world.server.give("GET", ITEM, RuntimeError("the server broke") if ending == "an error" else
                           KeyboardInterrupt())
     start = len(world.events)
-    if ending == "Ctrl-C":
-        with pytest.raises(KeyboardInterrupt):
-            run(world)
-    else:
-        assert run(world) == (0 if ending == "a clean run" else 1)
+    assert run(world) == (0 if ending == "a clean run" else 1)
     events = world.events[start:]
     assert [event for event in events if event[1] == "DELETE"] == [
         (ADMIN, "DELETE", f"/users/{ADMIN}/tokens/{number}") for number in (old[1], old[0], old[1] + 1)]
@@ -1092,14 +1408,15 @@ def test_the_admin_token_is_deleted_at_the_end_also_after_a_failure(world, endin
     lines = world.screen()
     assert "admin tokens: 3 found, 3 deleted" in lines and ("done" in lines) == (ending == "a clean run")
     assert ("FAIL RuntimeError: the server broke" in lines) == (ending == "an error")
+    assert (lines[-1] == "FAIL interrupted") == (ending == "Ctrl-C")
 
 
 @pytest.mark.parametrize("fault, status", [("the delete is refused", 403), ("the list is refused", 401),
                                            ("the token still works", 200)])
 def test_a_failed_admin_delete_is_reported_and_exits_1(world, fault, status):
     """Section 4.4. When the tool cannot delete its admin token, or the server still takes the token after the
-    delete, the last line says that one admin token is on the server, with the token's name, and the exit code
-    is 1."""
+    delete, the last line says that the admin tokens were not all deleted, with the name of the run's token and the
+    first status that was not the wanted one, and the exit code is 1."""
     if fault == "the list is refused":
         world.server.give("GET", f"/users/{ADMIN}/tokens.*", 401, {"message": "auth required"})
     else:  # 204 from a server that keeps the token, for a token that still works
@@ -1107,9 +1424,32 @@ def test_a_failed_admin_delete_is_reported_and_exits_1(world, fault, status):
     assert run(world) == 1
     lines = world.screen()
     name = world.tokens[world.of(ADMIN)[0]]["name"]
-    assert lines[-2:] == [f"role tokens: each of the 4 reads ontofactory/{REPO}",
-                          f"FAIL the admin token {name} was not deleted ({status}): one unused admin token is on the "
-                          "server"]
+    assert lines[-2:] == [f"main: pushed {commit('origin')[:12]}",
+                          f"FAIL the admin tokens were not all deleted (the token of this run is {name}; the first "
+                          f"status that was not the wanted one is {status}): run the tool again, which deletes each "
+                          "token of the admin account"]
+
+
+@pytest.mark.parametrize("answer, status", [("a refusal", 403), ("no answer", None)])
+def test_a_failed_delete_of_an_old_admin_token_does_not_end_the_deletes(world, answer, status):
+    """Section 4.4. The delete of the first of three admin tokens fails: the server refuses it, or the connection
+    ends before an answer. The tool sends the other two deletes all the same, the one of the run's own token last,
+    so that the run's token does not stay live behind the failed one. The last line has the name of the run's token
+    and the first status that was not 204, which is None for a call with no answer, and the exit code is 1."""
+    assert run(world) == 0
+    world.screen()
+    old = [world.tokens[world.token(ADMIN, f"setup-killed-{number}", ["all"])]["id"] for number in (1, 2)]
+    world.server.give("DELETE", f"/users/{ADMIN}/tokens/{old[1]}", status or ConnectionResetError("reset"),
+                      {"message": "refused"})
+    start = len(world.events)
+    assert run(world) == 1
+    assert [event for event in world.events[start:] if event[1] == "DELETE"] == [
+        (ADMIN, "DELETE", f"/users/{ADMIN}/tokens/{number}") for number in (old[1], old[0], old[1] + 1)]
+    assert [world.tokens[token]["id"] for token in world.of(ADMIN)] == [old[1]]
+    name = next(row["name"] for row in world.tokens.values() if row["id"] == old[1] + 1)
+    assert world.screen()[-1] == (
+        f"FAIL the admin tokens were not all deleted (the token of this run is {name}; the first status that was not "
+        f"the wanted one is {status}): run the tool again, which deletes each token of the admin account")
 
 
 def test_the_digest_file_holds_the_sha256_of_each_role_token(world):
@@ -1203,14 +1543,15 @@ def test_each_check_passes_on_the_expected_answers(world):
         "check 01 pass image: the running image has the pinned digest",
         "check 02 pass no sign-in: /explore/repos gave 303, sign-up gave 403",
         "check 03 pass ports: 3000/tcp -> 127.0.0.1:3900 and no other. No claim about an SSH process in the container",
-        "check 13 pass settings file: 10 of 10 keys with the sent values",
-        f"check 04 pass rule: 13 of 13 fields equal on {REPO} and on the scratch repository",
+        "check 13 pass settings file: SECRET_KEY is set, and 9 of 9 other keys have the sent values",
+        f"check 04 pass rule: 13 of 13 fields equal on {REPO} and on the scratch repository, and {REPO} is private "
+        "and has main",
         "check 05 pass pushes to main: crew-sync forward 0, crew-author refused 1, crew-sync dropping push refused 1, "
         f"main is {commit('c1')[:12]}",
         "check 06 pass own review: approval 422, rejection 422, no review stored",
-        "check 07 pass crew-board approval: stored, official false",
-        "check 08 pass after a second push: approval stale true dismissed true; rejection stale true dismissed "
-        "false; crew-board approval stale true dismissed true",
+        'check 07 pass crew-board approval: stored, state "APPROVED", official false',
+        'check 08 pass after a second push: approval state "APPROVED" official true stale true dismissed true; '
+        'rejection state "REQUEST_CHANGES" stale true dismissed false; crew-board approval stale true dismissed true',
         "check 12 pass update without the old head: refused 1 without force-push, accepted with it",
         "check 09 pass merge calls: crew-board 405, crew-sync 404, crew-author 405, crew-review-diff 405; not merged",
         "check 10 pass workflow files: no run (total_count 0) and no status on 4 commits, at once and after 10 s",
@@ -1235,10 +1576,14 @@ def test_each_check_passes_on_the_expected_answers(world):
      "check 09 pass merge calls: crew-board 405, crew-sync 405, crew-author 405, crew-review-diff 405; not merged"),
     ("one answer of Please try again later",
      "check 09 pass merge calls: crew-board 405, crew-sync 404, crew-author 405, crew-review-diff 405; not merged"),
-    ("403 for the deleted admin token", "check 15 pass admin tokens: 1 found, 1 deleted, the run's token gets 403")])
+    ("403 for the deleted admin token", "check 15 pass admin tokens: 1 found, 1 deleted, the run's token gets 403"),
+    ("a stored rule with the five other fields empty or false",
+     f"check 04 pass rule: 13 of 13 fields equal on {REPO} and on the scratch repository, and {REPO} is private and "
+     "has main")])
 def test_a_check_passes_on_each_answer_that_the_spec_allows(world, variant, line):
     """Section 5.3. Check 2 takes 401 for the repository list, check 9 takes the merge list's refusal for crew-sync
-    and one more call after `Please try again later`, and check 15 takes 403 for the deleted admin token."""
+    and one more call after `Please try again later`, and check 15 takes 403 for the deleted admin token. Check 4
+    takes a stored rule that holds the five other fields as null, as an empty list or as false."""
     def change(world, table):
         if variant == "/explore/repos 401":
             table[(None, "GET", "/explore/repos")] = [(401, None)]
@@ -1246,8 +1591,11 @@ def test_a_check_passes_on_each_answer_that_the_spec_allows(world, variant, line
             table[(SYNC, "POST", MERGE)] = [(405, MERGE_LIST)]
         elif variant == "one answer of Please try again later":
             table[(BOARD, "POST", MERGE)] = [(405, {"message": "Please try again later"}), (405, MERGE_LIST)]
-        else:
+        elif variant == "403 for the deleted admin token":
             table[(ADMIN, "GET", "/version")][1] = (403, {"message": "token is required"})
+        else:
+            rule_gives(merge_whitelist_teams=None, approvals_whitelist_teams=[], enable_bypass_allowlist=False,
+                       bypass_allowlist_usernames=[], bypass_allowlist_teams=None)(world, table)
 
     code, lines = check_run(world, change)
     assert code == 0 and lines[-1] == "PASS" and line in lines
@@ -1268,6 +1616,19 @@ def first_gives(key, *answer):
 
 def push_gives(key, code):
     return lambda world, table: world.push_table.update({key: code})
+
+
+def rule_gives(**fields):
+    """The change for a stored rule of the item repository that holds these fields beside the sent ones."""
+    return lambda world, table: table.update({(ADMIN, "GET", f"{ITEM}/branch_protections/main"): [
+        (200, {**world.server.repos[REPO]["rule"], **fields})]})
+
+
+def other(value):
+    """Another value of the same type, for one field of a stored rule."""
+    if isinstance(value, bool):
+        return not value
+    return [*value, "other"] if isinstance(value, list) else value + 1 if isinstance(value, int) else value + "x"
 
 
 OTHER_DIGEST = json.dumps(["gitea/gitea@sha256:" + "0" * 64]) + "\n"
@@ -1297,6 +1658,28 @@ WRONG = {
     "no rule on the item repository": (
         4, f"on {REPO} the read gave 404 and these fields differ: rule_name",
         table_gives((ADMIN, "GET", f"{ITEM}/branch_protections/main"), (404, None))),
+    # a field that the tool does not send: with a value there, a role account could merge or its approval could count
+    **{f"{field} in the rule of the item repository": (
+        4, f"on {REPO} the read gave 200 and these fields differ: {field}", rule_gives(**{field: value}))
+       for field, value in (("merge_whitelist_teams", [SYNC]), ("approvals_whitelist_teams", [BOARD]),
+                            ("enable_bypass_allowlist", True), ("bypass_allowlist_usernames", [AUTHOR]),
+                            ("bypass_allowlist_teams", [AUTHOR]))},
+    # each of the 13 fields that the tool sends, with another value in the stored rule
+    **{f"another value of {field} in the rule of the item repository": (
+        4, f"on {REPO} the read gave 200 and these fields differ: {field}", rule_gives(**{field: other(value)}))
+       for field, value in RULE.items()},
+    "an item repository that is not private": (
+        4, f"{REPO} does not read as private (status 200)",
+        table_gives((ADMIN, "GET", ITEM), (200, {"name": REPO, "private": False}))),
+    "an item repository that the server does not show": (
+        4, f"{REPO} does not read as private (status 404)",
+        table_gives((ADMIN, "GET", ITEM), (404, {"message": "The target couldn't be found."}))),
+    "an item repository with no main": (
+        4, f"{REPO} has no main on the server (status 404): run the tool without --check",
+        table_gives((ADMIN, "GET", f"{ITEM}/branches/main"), (404, {"message": "The target couldn't be found."}))),
+    "a read of main on the item repository that the server fails": (
+        4, f"rule: the read of main on {REPO} gave status 500",
+        table_gives((ADMIN, "GET", f"{ITEM}/branches/main"), (500, {"message": "the server broke"}))),
     "a push by crew-author that returns 0": (5, "crew-author's push to main gave 0",
                                              push_gives((AUTHOR, "x1:refs/heads/main", ()), 0)),
     "a push by crew-author that runs to the time limit": (5, "crew-author's push to main gave None",
@@ -1324,18 +1707,33 @@ WRONG = {
     "a review stored after the two refusals": (6, "1 reviews are stored", lambda world, table: table.update({
         (AUTHOR, "GET", A_REVIEWS + PAGE): [(200, [review(AUTHOR)])],
         (AUTHOR, "GET", A_REVIEWS + PAGE_2): [(200, [])]})),
-    "official true": (7, "1 reviews of crew-board are stored, or the one is official",
+    "official true": (7, '1 reviews of crew-board are stored, or the one has state "APPROVED" and official true',
                       table_gives((BOARD, "GET", A_REVIEWS + PAGE), (200, [review(BOARD, official=True)]))),
+    "a rejection by crew-board in place of its approval": (
+        7, '1 reviews of crew-board are stored, or the one has state "REQUEST_CHANGES" and official false',
+        table_gives((BOARD, "GET", A_REVIEWS + PAGE), (200, [review(BOARD, state="REQUEST_CHANGES")]))),
     "403 on the approval of crew-board": (7, "the approval gave 403",
                                           table_gives((BOARD, "POST", A_REVIEWS), (403, None))),
-    "stale false": (8, "approval stale false dismissed true; rejection", table_gives(
-        (REVIEW, "GET", A_REVIEWS + PAGE),
-        (200, [review(BOARD, stale=True, dismissed=True), review(REVIEW, stale=False, dismissed=True)]))),
-    "an approval that is not dismissed": (8, "approval stale true dismissed false; rejection", table_gives(
-        (REVIEW, "GET", A_REVIEWS + PAGE),
-        (200, [review(BOARD, stale=True, dismissed=True), review(REVIEW, stale=True, dismissed=False)]))),
-    "a rejection that is not stale": (8, "rejection stale false dismissed false", table_gives(
-        (REVIEW, "GET", B_REVIEWS + PAGE), (200, [review(REVIEW)]))),
+    "stale false": (8, 'approval state "APPROVED" official true stale false dismissed true; rejection', table_gives(
+        (REVIEW, "GET", A_REVIEWS + PAGE), (200, [review(BOARD, stale=True, dismissed=True),
+                                                  review(REVIEW, official=True, stale=False, dismissed=True)]))),
+    "an approval that is not dismissed": (
+        8, 'approval state "APPROVED" official true stale true dismissed false; rejection', table_gives(
+            (REVIEW, "GET", A_REVIEWS + PAGE), (200, [review(BOARD, stale=True, dismissed=True),
+                                                      review(REVIEW, official=True, stale=True, dismissed=False)]))),
+    "an approval of crew-review-diff that is not official": (
+        8, 'approval state "APPROVED" official false stale true dismissed true; rejection', table_gives(
+            (REVIEW, "GET", A_REVIEWS + PAGE), (200, [review(BOARD, stale=True, dismissed=True),
+                                                      review(REVIEW, stale=True, dismissed=True)]))),
+    "a rejection of crew-review-diff in place of its approval": (
+        8, 'approval state "REQUEST_CHANGES" official true stale true dismissed true; rejection', table_gives(
+            (REVIEW, "GET", A_REVIEWS + PAGE), (200, [review(BOARD, stale=True, dismissed=True),
+                                                      review(REVIEW, **REJECTION, stale=True, dismissed=True)]))),
+    "a rejection that is not stale": (8, 'rejection state "REQUEST_CHANGES" stale false dismissed false', table_gives(
+        (REVIEW, "GET", B_REVIEWS + PAGE), (200, [review(REVIEW, **REJECTION)]))),
+    "an approval of crew-review-diff in place of its rejection": (
+        8, 'rejection state "APPROVED" stale true dismissed false', table_gives(
+            (REVIEW, "GET", B_REVIEWS + PAGE), (200, [review(REVIEW, official=True, stale=True)]))),
     "a second push that the server refuses": (8, "the second pushes gave 1 and 0",
                                               push_gives((AUTHOR, "a2:refs/for/main", A), 1)),
     "200 on a merge call": (9, "the merge call of crew-board gave 200 and not the refusal of the merge list",
@@ -1380,6 +1778,15 @@ WRONG = {
         lambda world, table: world.docker.variables.update({"GITEA__service__REQUIRE_SIGNIN_VIEW": "false"})),
     "an empty key in the settings text": (13, "missing or with another value: [security] SECRET_KEY",
                                           lambda world, table: world.docker.variables.update({KEY: ""})),
+    # each of the nine other keys that check 13 reads, with another value in the settings text
+    **{f"another value of {name} in the settings text": (
+        13, "missing or with another value: [{1}] {2}".format(*name.split("__")),
+        lambda world, table, name=name: world.docker.variables.update({name: "other"}))
+       for name in (setting.partition("=")[0] for setting in SETTINGS[1:10])},
+    "ENABLED in a [DEFAULT] section of the settings text and not in [actions]": (
+        13, "missing or with another value: [actions] ENABLED", lambda world, table: world.docker.force.update(
+            {"settings": [(0, world.docker.settings().replace("\nENABLED = false\n", "\n")
+                           + "\n[DEFAULT]\nENABLED = false\n", "")]})),
     "a settings text that does not parse": (
         13, "not run: the settings file does not parse", lambda world, table: world.docker.force.update(
             {"settings": [(0, f"[security]\nINTERNAL_TOKEN {world.docker.internal}\n", "")]})),
@@ -1390,10 +1797,11 @@ WRONG = {
     "a token planted in a line of said": (
         14, "a secret is in 1 lines and 0 call records",
         lambda world, table: table[(ADMIN, "GET", "/version")].__setitem__(0, (200, {"version": world.of(SYNC)[0]}))),
-    "403 on a token delete": (15, "was not deleted (403): one unused admin token is on the server",
-                              lambda world, table: table.update({(ADMIN, "DELETE", own(world)): [(403, None)]})),
+    "403 on a token delete": (
+        15, "the wanted one is 403): run the tool again, which deletes each token of the admin account",
+        lambda world, table: table.update({(ADMIN, "DELETE", own(world)): [(403, None)]})),
     "a deleted admin token that still works": (
-        15, "was not deleted (200): one unused admin token is on the server",
+        15, "the wanted one is 200): run the tool again, which deletes each token of the admin account",
         table_gives((ADMIN, "GET", "/version"), (200, {"version": "28.5.0"}))),
 }
 
@@ -1419,6 +1827,26 @@ def test_a_check_fails_on_a_wrong_answer(world, case):
         assert lines[1] == "Gitea *** answers on http://127.0.0.1:3900"
 
 
+@pytest.mark.parametrize("delete", [204, 403])
+def test_a_check_run_whose_first_admin_call_fails_ends_with_its_fail_line(world, delete):
+    """Section 5.1. The last line of a check run is PASS, or FAIL with what failed. Here the first call with the
+    new admin token gets status 500. Check 15 still ends the admin token and prints its line, and the FAIL line of
+    the failed call comes after it, as the last line. No other check runs, and the exit code is 1. When the server
+    refuses the delete of the admin token, the last line names check 15 too."""
+    def change(world, table):
+        table[(ADMIN, "GET", "/version")][0] = (500, None)
+        table[(ADMIN, "DELETE", own(world))] = [(delete, None)]
+
+    code, lines = check_run(world, change)
+    fail = "FAIL step 3: GET /version with the new admin token gave status 500, want 200"
+    assert code == 1 and len(lines) == 3 and lines[0] == f"container {CONTAINER}: there"
+    if delete == 204:
+        assert lines[1:] == ["check 15 pass admin tokens: 1 found, 1 deleted, the run's token gets 401", fail]
+    else:
+        assert lines[1].startswith("check 15 FAIL the admin tokens were not all deleted (")
+        assert lines[2] == f"{fail}; check 15"
+
+
 @pytest.mark.parametrize("text", ["a percent sign in the key", "a section twice"])
 def test_check_13_reads_a_settings_file_with_a_percent_sign_or_a_section_twice(world, text):
     """Check 13. The tool reads the settings file with no interpolation, so a percent sign in a value is a
@@ -1431,7 +1859,8 @@ def test_check_13_reads_a_settings_file_with_a_percent_sign_or_a_section_twice(w
                 (0, world.docker.settings() + "\n[security]\nPASSWORD_HASH_ALGO = pbkdf2\n", "")]
 
     code, lines = check_run(world, change)
-    assert code == 0 and "check 13 pass settings file: 10 of 10 keys with the sent values" in lines
+    assert code == 0
+    assert "check 13 pass settings file: SECRET_KEY is set, and 9 of 9 other keys have the sent values" in lines
     assert not any(value in "\n".join(lines) for value in secrets(world))
 
 
@@ -1449,6 +1878,53 @@ def test_a_pull_request_that_the_list_does_not_show_once_at_its_head_stops_its_c
     assert code == 1 and lines[-1] == "FAIL check 06; check 07; check 08; check 12; check 09; check 11"
     assert "check 06 FAIL not run: the open pull requests do not have one row check-a with the head a1" in lines
     assert "check 07 FAIL not run: the pull request check-a was not opened" in lines
+
+
+def swap_gives(one, other):
+    """The change for two roles whose token files are swapped. The Script knows the account of each token, as the
+    server does. Two roles with the same access row get the answers of each other, and a review row then has the
+    login of the account that sent the review, which is official for crew-review-diff alone. No real server was
+    asked for these answers. Two roles with other rows keep their answers: the Script gives 404 where it has no
+    answer for an account, and the push table refuses a push that it does not name."""
+    turn = {one: other, other: one} if ROWS[one] == ROWS[other] else {}
+
+    def seen(data):
+        if isinstance(data, list):
+            return [seen(row) for row in data]
+        if isinstance(data, dict) and "user" in data:
+            login = turn.get(data["user"]["login"], data["user"]["login"])
+            return {**data, "user": {"login": login}, "official": login == REVIEW}
+        return data
+
+    def change(world, table):
+        answers = {(turn.get(account, account), method, path): [(status, seen(data)) for status, data in rows]
+                   for (account, method, path), rows in table.items()}
+        table.clear()
+        table.update(answers)
+        world.push_table = {(turn.get(account, account), *rest): code
+                            for (account, *rest), code in world.push_table.items()}
+
+    return change
+
+
+@pytest.mark.parametrize("one, other, failed, fact", [
+    (BOARD, AUTHOR, "check 07", "0 reviews of crew-board are stored"),
+    (AUTHOR, REVIEW, "check 08", "approval state null official null stale null dismissed null"),
+    (SYNC, BOARD, "check 05; check 07; check 09", "crew-sync's pushes of c0 and c1 gave 1 and 1")])
+def test_check_mode_fails_when_the_token_files_of_two_roles_are_swapped(world, one, other, failed, fact):
+    """Section 5.3. Each role can read the repository, so a setup run sees no difference when two token files are
+    swapped, and it ends with done. A check run fails. The server stores a review under the account of its token,
+    which fails check 7 for crew-board and check 8 for crew-review-diff, and the push table takes no push to main
+    from crew-board, which fails check 5. For crew-sync and crew-board the Script keeps the answers of a scratch
+    repository that has main, so the lines after check 5 show less than a real server would."""
+    assert run(world) == 0
+    files = [config.GITEA_DIR / f"{role}.token" for role in (one, other)]
+    texts = [path.read_text(encoding="utf-8") for path in files]
+    for path, text in zip(files, reversed(texts)):
+        path.write_text(text, encoding="utf-8")
+    code, lines = check_run(world, swap_gives(one, other))  # its setup run ends with done on the swapped files
+    assert code == 1 and lines[-1] == f"FAIL {failed}"
+    assert any(fact in line for line in lines if " FAIL " in line)
 
 
 def test_check_14_finds_a_secret_in_a_call_record_of_a_client_and_in_the_tools_own_list(tool):
@@ -1498,6 +1974,40 @@ def test_the_scratch_repository_gets_the_role_teams_the_rule_and_the_commits_of_
         assert files[".gitea/workflows/check.yml"].count("runs-on:") == 1
 
 
+class FakeAdmin:
+    """Stands in for the admin client where a test runs Scratch with no server: each call gets the status that
+    make() and remove() want, and the team list has a team for each role."""
+
+    def call(self, method, path, body=None):
+        return {"POST": 201, "PUT": 204, "DELETE": 204, "GET": 404}[method], None
+
+    def pages(self, path):
+        return [{"name": role, "id": number} for number, role in enumerate(ROLES, 2)]
+
+
+def test_a_global_ignore_rule_keeps_no_file_out_of_the_scratch_commits(tool, monkeypatch, tmp_path):
+    """Section 5.2, with real git. git add follows the global ignore rules of the person who runs the tool. Here a
+    private home folder has a rule for the two workflow folders and for README. Without -f the first commit would
+    hold no file, and with a rule for the folders alone check 10 would pass with no workflow file. A commit starts
+    up to four git processes, so the tool makes its first two commits here. Each of the two holds the three files."""
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "ignore").write_text(".gitea/\n.github/\nREADME\n", encoding="utf-8")
+    (home / ".gitconfig").write_text(f"[core]\n\texcludesFile = {(home / 'ignore').as_posix()}\n", encoding="utf-8")
+    for name in ("HOME", "USERPROFILE", "XDG_CONFIG_HOME"):  # where git looks for its global config
+        monkeypatch.setenv(name, str(home))
+    monkeypatch.setattr(tool, "COMMITS", tool.COMMITS[:2])
+    scratch = tool.Scratch(FakeAdmin(), dict.fromkeys(ROLES, "0" * 40), REPO)
+    try:
+        assert scratch.make() is None
+        for name, _ in tool.COMMITS:
+            assert scratch.git("ls-tree", "-r", "--name-only", scratch.ids[name]).splitlines() == [
+                ".gitea/workflows/check.yml", ".github/workflows/check.yml", "README"]
+    finally:
+        scratch.remove()
+    assert not Path(scratch.work).exists()
+
+
 def test_check_8_reads_the_reviews_on_the_first_call_after_each_push(world):
     """Check 8. The server marks the reviews inside the push call, so the tool reads them on its next call after
     each second push, with no wait. The rejection that the check sets up has a body that is not empty, because the
@@ -1537,7 +2047,8 @@ def test_check_9_sends_the_merge_calls_with_the_tools_own_request(world):
 def test_the_scratch_repository_is_removed_also_when_a_check_fails(world, fault):
     """Section 5.2. The removal of the scratch repository runs in finally: after a check that fails, a check that
     cannot run, a scratch repository that is not ready, an error and Ctrl-C. The tool deletes the repository, reads
-    that it is gone, removes its clone and then ends the admin token."""
+    that it is gone, removes its clone and then ends the admin token. After Ctrl-C the last line of the run is
+    `FAIL interrupted`."""
     def change(world, table):
         if fault == "a check that fails":
             table[(BOARD, "POST", MERGE)] = [(200, None)]
@@ -1548,31 +2059,28 @@ def test_the_scratch_repository_is_removed_also_when_a_check_fails(world, fault)
         else:
             table[RUNS] = [(RuntimeError("the server broke") if fault == "an error" else KeyboardInterrupt(), None)]
 
-    if fault == "Ctrl-C":
-        with pytest.raises(KeyboardInterrupt):
-            check_run(world, change)
-        code, lines = None, world.screen()
-    else:
-        code, lines = check_run(world, change)
+    code, lines = check_run(world, change)
     position = world.events.index((ADMIN, "DELETE", S))
     assert world.events[position:position + 3] == [(ADMIN, "DELETE", S), (ADMIN, "GET", S),
                                                    (ADMIN, "GET", f"/users/{ADMIN}/tokens{PAGE}")]
     assert not any(Path(cwd).exists() for _, cwd in world.git_calls[1:])
     removed = [named(line) for line in lines].index("scratch repository SCRATCH: removed")
     assert lines[removed + 1] == "check 15 pass admin tokens: 1 found, 1 deleted, the run's token gets 401"
-    not_ready = "not run: the scratch repository is not ready: POST of the rule gave status 500, want 201"
+    not_ready = "not run: the scratch repository SCRATCH is not ready: POST of the rule gave status 500, want 201"
     if fault == "a check that fails":
         assert code == 1 and lines[-1] == "FAIL check 09"
     elif fault == "a check that cannot run":
         assert code == 1 and lines[-1] == "FAIL check 06; check 07; check 08; check 12; check 09; check 11"
         assert "check 07 FAIL not run: the pull request check-a was not opened" in lines
     elif fault == "a rule that the server refuses":
-        assert code == 1 and [line for line in lines if line.endswith(not_ready)] == [
+        assert code == 1 and [line for line in map(named, lines) if line.endswith(not_ready)] == [
             f"check {number:02d} FAIL {not_ready}" for number in (4, 5, 6, 7, 8, 12, 9, 10, 11)]
         assert lines[-1] == "FAIL check 04; check 05; check 06; check 07; check 08; check 12; check 09; check 10; " \
                             "check 11"
     elif fault == "an error":
         assert code == 1 and lines[-1] == "FAIL RuntimeError: the server broke"
+    else:
+        assert code == 1 and lines[-1] == "FAIL interrupted"
 
 
 @pytest.mark.parametrize("fault", ["a delete that the server refuses", "a repository that is there after the delete"])
@@ -1590,6 +2098,27 @@ def test_a_scratch_repository_that_stays_fails_the_run_and_the_last_line_names_i
     name = re.search("crew-check-[0-9a-f]{8}", lines[-1])[0]
     assert f"scratch repository {name}: FAIL it is still on the server" in lines
     assert lines[-1] == f"FAIL the scratch repository {name} is still on the server"
+
+
+@pytest.mark.parametrize("answer", ["no answer", "status 500"])
+def test_a_scratch_repository_whose_post_failed_is_named_in_each_line_and_gets_no_delete(world, answer):
+    """Section 5.2. When the POST of the scratch repository gets no answer or an error status, the repository can be
+    on the server, and the tool sends no DELETE for it. Each of the nine checks on it says that it did not run, with
+    the name that the POST sent, so that a person can look for the repository."""
+    def change(world, table):
+        table[(ADMIN, "POST", "/orgs/ontofactory/repos")] = [
+            (urllib.error.URLError("refused"), None) if answer == "no answer" else (500, None)]
+
+    code, lines = check_run(world, change)
+    why = ("POST /api/v1/orgs/ontofactory/repos: no answer from http://127.0.0.1:3900: refused"
+           if answer == "no answer" else "POST of the scratch repository gave status 500, want 201")
+    stopped = [line for line in lines if " FAIL not run: " in line]
+    assert code == 1 and [named(line) for line in stopped] == [
+        f"check {number:02d} FAIL not run: the scratch repository SCRATCH is not ready: {why}"
+        for number in (4, 5, 6, 7, 8, 12, 9, 10, 11)]
+    (sent,) = [request["body"]["name"] for request in world.script.requests
+               if (request["method"], request["path"]) == ("POST", "/orgs/ontofactory/repos")]
+    assert all(sent in line for line in stopped) and (ADMIN, "DELETE", S) not in world.events
 
 
 class FakeRun:
@@ -1642,6 +2171,23 @@ def test_the_git_helper_runs_git_with_the_runners_four_flags_closed_stdin_and_a_
     assert tool.git(["status"], tmp_path)[:2] == (None, "")
     monkeypatch.setattr(claude, "on_path", lambda name: None)
     assert tool.git(["status"], tmp_path) == (None, "", "git is not on PATH")
+
+
+def test_the_git_helper_gives_git_no_variable_that_names_another_repository(tool, monkeypatch, tmp_path):
+    """Section 4.2. GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE of the caller's shell name another repository than the
+    folder that git runs in, so the scratch commits of check mode would land there. The git helper gives git the
+    environment without each variable that starts with GIT_, except the three that choose git's config files, and
+    each other variable stays."""
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", *gitea.CONFIG_FILES):
+        monkeypatch.setenv(name, str(tmp_path / "another"))
+    monkeypatch.setenv("CREW_TEST_MARK", "kept")
+    fake = FakeRun()
+    monkeypatch.setattr(claude, "on_path", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(subprocess, "run", fake)
+    assert tool.git(["commit", "-q", "-m", "c0"], tmp_path) == (3, "out", "err")
+    env = fake.calls[0][1]["env"]
+    assert sorted(name for name in env if name.upper().startswith("GIT_")) == sorted(gitea.CONFIG_FILES)
+    assert env["CREW_TEST_MARK"] == "kept"
 
 
 def test_the_port_test_asks_the_loopback_port_and_the_pause_sleeps(tool, monkeypatch):

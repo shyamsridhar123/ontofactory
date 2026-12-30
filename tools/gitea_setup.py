@@ -16,12 +16,15 @@ folder. Without --check the tool makes what is missing, in this order, and a sec
 5. the first push of main with the token of crew-sync, from the checkout's origin ref of [project] default_branch.
 
 With --check the tool makes nothing of that setup. It runs 15 checks on the running server, with a scratch repository
-for the checks that write, and prints one line for each check and then PASS or FAIL.
+for the checks that write, and prints one line for each check that ran and then PASS or FAIL.
 
 Each run makes one admin token, holds it in memory only, and deletes each token of the admin account at its end, also
-after a failure. The tool prints through say() only, which masks each secret that the run made or read. It prints no
-token, no password, no key and no line of the server's settings file. Exit 0 after `done` or `PASS`, 1 after a FAIL
-line. Needs Docker and git (docs/configuration.md, "The local Gitea server").
+after a failure. A token stays after a delete that fails, which a FAIL line says, after Ctrl-C during those deletes,
+after a run that the system kills, and after an admin token command that makes a token and prints none that the tool
+can read. The next run deletes such a token. The tool prints through say() only, except for the usage text and the
+option errors of argparse, and say() masks each secret that the run made or read. It prints no token, no password, no
+key and no line of the server's settings file. Exit 0 after `done` or `PASS`, 1 after a FAIL line, 2 after an
+option that argparse refuses. Needs Docker and git (docs/configuration.md, "The local Gitea server").
 """
 
 from __future__ import annotations
@@ -72,13 +75,18 @@ TEAMS = {"crew-board": {"repo.code": "read", "repo.issues": "write", "repo.pulls
          "crew-author": {"repo.code": "read", "repo.issues": "write", "repo.pulls": "read"},
          "crew-review-diff": {"repo.code": "read", "repo.issues": "write", "repo.pulls": "read"},
          OWNER: {"repo.code": "read", "repo.issues": "read", "repo.pulls": "read"}}
-# the rule on main: no role account merges, and only an approval of crew-review-diff counts. The API names the
-# approvals list with no final s
+# the rule on main: no role account merges with the merge call, and only an approval of crew-review-diff counts.
+# The API names the approvals list with no final s
 RULE = {"rule_name": gitea.BRANCH, "enable_push": True, "enable_force_push": False, "enable_merge_whitelist": True,
         "merge_whitelist_usernames": [ADMIN], "enable_approvals_whitelist": True,
         "approvals_whitelist_username": ["crew-review-diff"], "required_approvals": 1,
         "dismiss_stale_approvals": True, "block_on_rejected_reviews": True, "block_admin_merge_override": True,
         "enable_status_check": True, "status_check_contexts": ["factory-ci"]}
+# five more fields of a stored rule, which the tool does not send. By the server's source, a team on the merge
+# list lets its members merge, a team on the approvals list makes their approvals count, and an account on the
+# bypass list passes the rule's status and approval checks
+OTHERS = ("merge_whitelist_teams", "approvals_whitelist_teams", "enable_bypass_allowlist",
+          "bypass_allowlist_usernames", "bypass_allowlist_teams")
 IDENT = ["-c", "user.name=crew-check", "-c", "user.email=crew-check@example.invalid", "-c", "commit.gpgsign=false"]
 WORKFLOW = ("on: [push, pull_request]\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n"
             "      - run: echo check\n")
@@ -86,7 +94,8 @@ WORKFLOW = ("on: [push, pull_request]\njobs:\n  check:\n    runs-on: ubuntu-late
 # a1 and a2 are the heads of the pull request check-a, b1 and b2 of check-b, and b3 is a head that does not hold b2
 COMMITS = (("c0", None), ("c1", "c0"), ("x1", "c1"), ("a1", "c1"), ("a2", "a1"), ("b1", "c1"), ("b2", "b1"),
            ("b3", "c1"))
-LEFT = "the admin token {} was not deleted ({}): one unused admin token is on the server"
+LEFT = ("the admin tokens were not all deleted (the token of this run is {}; the first status that was not the wanted "
+        "one is {}): run the tool again, which deletes each token of the admin account")
 
 said: list[str] = []  # each line before its mask, which check 14 reads
 secret_values: set[str] = set()  # each secret that the run made or read: say() prints *** in its place
@@ -118,8 +127,9 @@ def git(args: list[str], cwd: str | Path) -> tuple[int | None, str, str]:
     if not exe:
         return None, "", "git is not on PATH"
     try:
-        proc = subprocess.run([exe, *gitea.HARDENED, *args], cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True,
-                              encoding="utf-8", errors="replace", timeout=120)
+        # git_env: a GIT_DIR of the caller's shell would put the scratch commits of check mode in another repository
+        proc = subprocess.run([exe, *gitea.HARDENED, *args], cwd=cwd, env=gitea.git_env(), stdin=subprocess.DEVNULL,
+                              capture_output=True, encoding="utf-8", errors="replace", timeout=120)
     except (OSError, subprocess.SubprocessError) as exc:
         return None, "", f"git did not run to its end ({type(exc).__name__})"
     return proc.returncode, proc.stdout, proc.stderr
@@ -139,11 +149,12 @@ def pause(seconds: float) -> None:
 
 
 def say(text: str) -> None:
-    """Print one line, with *** in place of each secret of the run. The tool prints nowhere else."""
+    """Print one line, with *** in place of each secret of the run and a space in place of each line break. The
+    tool prints nowhere else, except for the usage text and the option errors of argparse."""
     said.append(text)
     for value in secret_values:
         text = text.replace(value, "***")
-    print(f"gitea_setup: {text}", flush=True)
+    print(f"gitea_setup: {' '.join(text.splitlines())}", flush=True)  # git's text of a refused push has seven lines
 
 
 def stop(text: str) -> None:
@@ -153,9 +164,16 @@ def stop(text: str) -> None:
 
 
 def failure(what: str, code: int | None, err: str) -> str:
-    """The text for a docker or git command that did not give code 0: the exit code and at most 300 characters of
-    stderr. Never stdout, which holds the password line of an account command and the token of a token command."""
-    return f"{what} failed (exit {code}): {err.strip()[:300]}"
+    """The text for a docker or git command that did not give code 0: the exit code and the first 300 characters of
+    stderr, as one line. Where a secret of the run lies across that cut, the text goes on to the end of the secret,
+    so that say() masks the whole value. Never stdout, which holds the password line of an account command and the
+    token of a token command."""
+    err, cut = " ".join(err.split()), 300
+    for value in secret_values:
+        start = err.find(value, max(0, cut - len(value) + 1), cut + len(value) - 1)  # a value with the cut inside it
+        if start >= 0:  # no mask here: said must hold the value, which check 14 looks for
+            cut = start + len(value)
+    return f"{what} failed (exit {code}): {err[:cut]}"
 
 
 def must(what: str, result: tuple[int | None, str, str]) -> str:
@@ -276,14 +294,18 @@ def new_token(step: str, account: str, result: tuple[int | None, str, str]) -> s
 def admin_token(make_account: bool) -> tuple[Gitea, str]:
     """Step 3: a client with a new token of the admin account, and the token's name. The token lives in that client
     only: the tool writes it to no file and gives it to no other process. When the token command fails and
-    make_account is true, the account can be missing, so the tool makes it and runs the token command once more."""
+    make_account is true, the account can be missing, so the tool makes it and runs the token command once more.
+    When the account command fails too, the tool stops with both failures in one line."""
     name = token_name("setup")
     result = token_command(ADMIN, "all", name)
     if result[0] != 0 and make_account:
         # stdout=False: the command prints the password, and nobody keeps it, so admin work needs docker exec
-        must(f"step 3: the account command for {ADMIN}", docker(
+        made = docker(
             [*IN, "gitea", "admin", "user", "create", "--username", ADMIN, "--email", f"{ADMIN}@example.invalid",
-             "--admin", "--random-password", "--must-change-password=false"], stdout=False))
+             "--admin", "--random-password", "--must-change-password=false"], stdout=False)
+        if made[0] != 0:  # the account can be there, and then the failure of the token command is the one to read
+            stop(failure(f"step 3: the token command for {ADMIN}", result[0], result[2]) + "; then "
+                 + failure(f"the account command for {ADMIN}", made[0], made[2]))
         say(f"account {ADMIN}: made")
         result = token_command(ADMIN, "all", name)
     return Gitea(new_token("step 3", ADMIN, result)), name
@@ -315,27 +337,41 @@ def role_accounts(admin: Gitea) -> list[str]:
 
 
 def owner_account(admin: Gitea) -> None:
-    """Step 5: the account for a person. Its first password goes to a file, and the tool prints the file's path."""
+    """Step 5: the account for a person. Its first password goes to a file, and the tool prints the file's path.
+    A run that makes the account and does not save the password runs the delete command for the account: the next
+    run would take an account that stays as `there`, with a password that nobody has. It runs no delete command
+    after the account command's own error, which shows that the command made no account."""
     if there(admin, f"/users/{OWNER}"):
         say(f"account {OWNER}: there")
         return
-    # must() tests the exit code first: a failed command can print a password line for an account that it did not make
-    out = must(f"step 5: the account command for {OWNER}", docker(
-        [*IN, "gitea", "admin", "user", "create", "--username", OWNER, "--email", f"{OWNER}@example.invalid",
-         "--random-password", "--must-change-password=true"]))
-    found = re.search(r"generated random password is '(.+)'\s*$", out, re.MULTILINE)  # to the line's last quote
-    if not found:
-        stop(f"step 5: the account {OWNER} exists and its password is unknown: the command printed no password line")
-    secret_values.add(found.group(1))
-    path = save(config.GITEA_DIR / f"{OWNER}.password", found.group(1) + "\n")
+    mine = True
+    try:
+        result = docker([*IN, "gitea", "admin", "user", "create", "--username", OWNER, "--email",
+                         f"{OWNER}@example.invalid", "--random-password", "--must-change-password=true"])
+        # exit code 1 with `Command error:` is the command's own error, which comes before it makes the account. An
+        # account with the name is then one that another process made after the read above
+        mine = not (result[0] == 1 and "Command error:" in result[2])
+        # must() tests the exit code first: a failed command can print a password line and make no account
+        out = must(f"step 5: the account command for {OWNER}", result)
+        found = re.search(r"generated random password is '(.+)'\s*$", out, re.MULTILINE)  # to the line's last quote
+        if not found:
+            stop(f"step 5: the account command for {OWNER} printed no password line")
+        secret_values.add(found.group(1))
+        path = save(config.GITEA_DIR / f"{OWNER}.password", found.group(1) + "\n")
+    except BaseException:  # a stop and Ctrl-C too. The read above gave 404, so the account is one that this run made
+        if mine:
+            code = docker([*IN, "gitea", "admin", "user", "delete", "--username", OWNER], stdout=False)[0]
+            say(f"step 5: the password of {OWNER} was not saved, and the delete command for the account gave exit "
+                f"code {code}")
+        raise
     say(f"account {OWNER}: made")
     say(f"the first password of {OWNER} is in {path}. Delete the file after the first sign-in")
 
 
-def kept_tokens() -> dict[str, str]:
-    """The token of each role whose token file exists. say() masks each from here on."""
+def kept_tokens(roles: tuple[str, ...] | list[str] = gitea.ROLES) -> dict[str, str]:
+    """The token of each of the roles whose token file exists. say() masks each from here on."""
     tokens = {}
-    for role in gitea.ROLES:
+    for role in roles:
         path = config.GITEA_DIR / f"{role}.token"
         if path.exists():
             token = path.read_text(encoding="utf-8", errors="replace").strip()
@@ -353,16 +389,22 @@ def write_digests(tokens: dict[str, str]) -> Path:
 
 
 def role_tokens(admin: Gitea, old: list[str]) -> dict[str, str]:
-    """Step 6 and step 7: one token file for each role, and the digest file. Returns the token of each role."""
-    tokens = kept_tokens()
+    """Step 6 and step 7: one token file for each role, and the digest file. Returns the token of each role. The
+    old tokens of each role with no file go before the first new token is made: a run that fails between two
+    roles then leaves no live token that the digest file does not list, except a token that its command made and
+    did not print in a form that the tool can read. That one has no file, and the next run deletes it. A kept file
+    counts only for an account that was there before the run: an account that this run made has no token on the
+    server, so it gets a new one, and the tool does not read its kept file."""
+    tokens = kept_tokens(old)
+    for role in gitea.ROLES:
+        if role in old and role not in tokens:  # the file is the only copy of a token, so the old ones are of no use
+            for row in admin.pages(f"/users/{role}/tokens", basic=True):
+                want(admin.call("DELETE", f"/users/{role}/tokens/{at(row, 'id')}", basic=True), 204,
+                     f"step 6: the delete of an old token of {role}")
     for role in gitea.ROLES:
         if role in tokens:
             say(f"token of {role}: there")
             continue
-        if role in old:  # the file is the only copy of a token, so the account's old tokens are of no use: they go
-            for row in admin.pages(f"/users/{role}/tokens", basic=True):
-                want(admin.call("DELETE", f"/users/{role}/tokens/{at(row, 'id')}", basic=True), 204,
-                     f"step 6: the delete of an old token of {role}")
         tokens[role] = new_token("step 6", role, token_command(role, "write:repository,write:issue",
                                                                token_name("crew")))
         write_digests(tokens)  # before the token file, so that no token is on disk without its digest
@@ -384,6 +426,17 @@ def new_repository(name: str) -> dict:
     return {"name": name, "private": True, "auto_init": False, "default_branch": gitea.BRANCH}
 
 
+def repository(admin: Gitea, repo: str) -> None:
+    """Step 9: the repository, found or made, and then read back. One that is not private stops the tool before
+    the teams, the rule and the first push: the tool makes no repository private that it finds."""
+    path = f"/repos/{gitea.ORG}/{repo}"
+    state = find_or_make(admin, path, f"/orgs/{gitea.ORG}/repos", new_repository(repo))
+    if at(want(admin.call("GET", path), 200, f"step 9: GET {path}"), "private") is not True:
+        stop(f"step 9: the repository {gitea.ORG}/{repo} is not private, and the tool makes no repository private "
+             "that it finds")
+    say(f"repository {gitea.ORG}/{repo}: {state}")
+
+
 def teams(admin: Gitea, repo: str) -> None:
     """Step 10: one team for each row of TEAMS, with the access of its row, the repository and its one member."""
     ids = {at(row, "name"): at(row, "id") for row in admin.pages(f"/orgs/{gitea.ORG}/teams")}
@@ -394,22 +447,25 @@ def teams(admin: Gitea, repo: str) -> None:
                                            {"name": name, "permission": "read", "units_map": units}),
                                 201, f"step 10: POST of the team {name}"), "id")
             state = "made"
+        # before the two PUT calls: a team with another access gets no repository and no member from the tool
+        stored = want(admin.call("GET", f"/teams/{ids[name]}"), 200, f"step 10: GET of the team {name}")
+        if at(stored, "units_map") != units:
+            stop(f"step 10: the team {name} does not have the access of its row")
         # sent for a team that is there too: this repairs a team that a failed run left with no member
         want(admin.call("PUT", f"/teams/{ids[name]}/repos/{gitea.ORG}/{repo}"), 204,
              f"step 10: PUT of the repository in the team {name}")
         want(admin.call("PUT", f"/teams/{ids[name]}/members/{name}"), 204,
              f"step 10: PUT of the member of the team {name}")
-        stored = want(admin.call("GET", f"/teams/{ids[name]}"), 200, f"step 10: GET of the team {name}")
-        if at(stored, "units_map") != units:
-            stop(f"step 10: the team {name} does not have the access of its row")
         say(f"team {name}: {state}")
 
 
 def stored_rule(admin: Gitea, repo: str) -> tuple[int, list[str]]:
-    """The status of a read of the rule on main of a repository, and the names of the fields of RULE that the
-    stored rule does not hold with the sent value."""
+    """The status of a read of the rule on main of a repository, and the names of the fields that differ: each field
+    of RULE that the stored rule does not hold with the sent value, and each field of OTHERS that it holds with a
+    value that is not empty and not false."""
     status, data = admin.call("GET", f"/repos/{gitea.ORG}/{repo}/branch_protections/{gitea.BRANCH}")
-    return status, [name for name, value in RULE.items() if at(data, name) != value]
+    return status, ([name for name, value in RULE.items() if at(data, name) != value]
+                    + [name for name in OTHERS if at(data, name)])
 
 
 def rule(admin: Gitea, repo: str) -> None:
@@ -430,8 +486,10 @@ def first_push(admin: Gitea, sync: str, path: Path, repo: str, branch: str) -> N
     if there(admin, route):
         say(f"{gitea.BRANCH}: there")
         return
-    code, out, _ = git(["rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{branch}^{{commit}}"], path)
+    code, out, err = git(["rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{branch}^{{commit}}"], path)
     commit = out.strip()
+    if code not in (0, 1):  # --verify --quiet gives 1 for a ref that is missing, so another code has another cause
+        stop(failure(f"step 12: git rev-parse in {path}", code, err))
     if code != 0 or not commit:
         stop(f"step 12: {path} has no commit at refs/remotes/origin/{branch}: fetch it and run again")
     code, tail = Gitea(sync).push(path, repo, f"{commit}:refs/heads/{gitea.BRANCH}")
@@ -444,19 +502,26 @@ def first_push(admin: Gitea, sync: str, path: Path, repo: str, branch: str) -> N
 
 def end_admin(admin: Gitea, name: str) -> tuple[bool, int, int | None]:
     """Step 14: delete each token of the admin account, then see that the server refuses the run's token. Returns
-    (whether the token is gone, the count of tokens found, the last status). The row with the run's own name goes
-    last, because its token signs the other deletes."""
-    rows, status = [], None
+    (whether each token is gone, the count of tokens found, the first status that was not the wanted one, else the
+    last status). The row with the run's own name goes last, because its token signs the other deletes. A delete
+    that does not give 204, or gets no answer, does not end the deletes: the run's own token would stay live behind
+    it. A status of None is a call with no answer."""
+    rows, wrong, status = [], [], None
     try:
         rows = admin.pages(f"/users/{ADMIN}/tokens", basic=True)
         for row in sorted(rows, key=lambda row: at(row, "name") == name):
-            status, _ = admin.call("DELETE", f"/users/{ADMIN}/tokens/{at(row, 'id')}", basic=True)
+            try:
+                status, _ = admin.call("DELETE", f"/users/{ADMIN}/tokens/{at(row, 'id')}", basic=True)
+            except GiteaError as exc:
+                status = exc.status
             if status != 204:
-                return False, len(rows), status
+                wrong.append(status)
         status, _ = admin.call("GET", "/version")
+        if status not in (401, 403):
+            wrong.append(status)
     except GiteaError as exc:
-        return False, len(rows), exc.status
-    return status in (401, 403), len(rows), status
+        wrong.append(exc.status)
+    return not wrong, len(rows), wrong[0] if wrong else status
 
 
 def setup(path: Path) -> int:
@@ -474,17 +539,22 @@ def setup(path: Path) -> int:
         tokens = role_tokens(admin, old)
         say(f"organization {gitea.ORG}: " + find_or_make(admin, f"/orgs/{gitea.ORG}", "/orgs",
                                                          {"username": gitea.ORG, "visibility": "private"}))
-        say(f"repository {gitea.ORG}/{repo}: " + find_or_make(admin, f"/repos/{gitea.ORG}/{repo}",
-                                                              f"/orgs/{gitea.ORG}/repos", new_repository(repo)))
+        repository(admin, repo)
         teams(admin, repo)
         rule(admin, repo)  # after the teams: before them the server drops crew-review-diff from the approvals list
-        first_push(admin, tokens["crew-sync"], path, repo, branch)
-        for role in gitea.ROLES:  # step 13: the one test that a kept token file still fits the server
-            status, _ = Gitea(tokens[role]).call("GET", f"/repos/{gitea.ORG}/{repo}")
-            if status != 200:
-                kept = config.GITEA_DIR / f"{role}.token"
-                stop(f"the server refused the token of {role} (status {status}): delete {kept} and run again")
+        # step 13 runs before step 12: at the push, a kept token that the server no longer knows fails with no remedy
+        refused = []
+        for role in gitea.ROLES:  # the one test that a kept token file still fits the server
+            status, data = Gitea(tokens[role]).call("GET", f"/repos/{gitea.ORG}/{repo}")
+            if status in (401, 403, 404):  # the server does not know the token, or the token does not read
+                refused.append(f"{role} (status {status})")
+            else:
+                want((status, data), 200, f"step 13: GET /repos/{gitea.ORG}/{repo} with the token of {role}")
+        if refused:
+            stop(f"the server refused the token of {', '.join(refused)}: delete the token file of each in "
+                 f"{config.GITEA_DIR} and run again")
         say(f"role tokens: each of the {len(gitea.ROLES)} reads {gitea.ORG}/{repo}")
+        first_push(admin, tokens["crew-sync"], path, repo, branch)
     except GiteaError as exc:
         stop(str(exc))
     finally:
@@ -553,7 +623,8 @@ def settings_gaps() -> list[str] | str:
     code, text, err = docker([*IN, "sh", "-c", 'cat "$GITEA_CUSTOM/conf/app.ini"'])
     if code != 0:
         return failure("the read of the settings file", code, err)
-    parser = configparser.ConfigParser(interpolation=None, strict=False)
+    # a name that no file can hold: a [DEFAULT] section of the file gives no value to another one, as in Gitea's reader
+    parser = configparser.ConfigParser(interpolation=None, strict=False, default_section="\n")
     try:
         parser.read_string("[top]\n" + text)  # the file has keys before its first section
     except configparser.Error:  # the error's text can hold lines of the file
@@ -564,11 +635,12 @@ def settings_gaps() -> list[str] | str:
 
 
 def check_settings() -> tuple[bool, str]:
-    """Check 13: the settings file holds the generated key and the nine other keys with the values of step 2."""
+    """Check 13: the settings file holds a SECRET_KEY that is not empty, and the nine other keys with the values of
+    step 2. The check cannot compare the key with the generated one: the tool keeps no copy of it."""
     gaps = settings_gaps()
     if isinstance(gaps, str):
         return False, f"not run: {gaps}"
-    return verdict("settings file", "10 of 10 keys with the sent values",
+    return verdict("settings file", "SECRET_KEY is set, and 9 of 9 other keys have the sent values",
                    [f"missing or with another value: {', '.join(gaps)}"] if gaps else [])
 
 
@@ -598,7 +670,8 @@ class Scratch:
 
     def make(self) -> str | None:
         """Make the repository with the four role teams and the rule, and the clone with the commits. Returns None,
-        or the reason why no check on the scratch repository can run."""
+        or the reason why no check on the scratch repository can run. The reason names the repository: after a POST
+        with no answer or with an error status it can be on the server, and the tool sends no DELETE for it."""
         try:
             want(self.admin.call("POST", f"/orgs/{gitea.ORG}/repos", new_repository(self.name)), 201,
                  "POST of the scratch repository")
@@ -619,11 +692,11 @@ class Scratch:
                         Path(self.work, folder, "workflows", "check.yml").write_text(WORKFLOW, encoding="utf-8",
                                                                                      newline="\n")
                 Path(self.work, "README").write_text(name + "\n", encoding="utf-8", newline="\n")
-                self.git("add", "-A")
+                self.git("add", "-A", "-f")  # -f: a global ignore rule of the person must keep no file out
                 self.git("commit", "-q", "-m", name)
                 self.ids[name] = self.git("rev-parse", "HEAD")
         except GiteaError as exc:
-            return f"the scratch repository is not ready: {exc}"
+            return f"the scratch repository {self.name} is not ready: {exc}"
         return None
 
     def remove(self) -> bool:
@@ -673,14 +746,25 @@ class Scratch:
         return f"{self.path}/pulls/{self.numbers[title]}"
 
     def rule(self) -> tuple[bool, str]:
-        """Check 4: the stored rule, on the item repository and on the scratch repository."""
+        """Check 4: the stored rule, on the item repository and on the scratch repository, and the item repository
+        is private and has main. A setup run that stopped before its first push leaves a repository with no main."""
         wrong = []
         for where, repo in ((self.repo, self.repo), ("the scratch repository", self.name)):
             status, differ = stored_rule(self.admin, repo)
             if status != 200 or differ:
                 wrong.append(f"on {where} the read gave {status} and these fields differ: {', '.join(differ)}")
+        item = f"/repos/{gitea.ORG}/{self.repo}"
+        status, data = self.admin.call("GET", item)
+        if status != 200 or at(data, "private") is not True:
+            wrong.append(f"{self.repo} does not read as private (status {status})")
+        status, _ = self.admin.call("GET", f"{item}/branches/{gitea.BRANCH}")
+        if status == 404:
+            wrong.append(f"{self.repo} has no {gitea.BRANCH} on the server (status {status}): run the tool without "
+                         "--check")
+        elif status != 200:
+            wrong.append(f"the read of {gitea.BRANCH} on {self.repo} gave status {status}")
         return verdict("rule", f"{len(RULE)} of {len(RULE)} fields equal on {self.repo} and on the scratch "
-                       "repository", wrong)
+                       f"repository, and {self.repo} is private and has {gitea.BRANCH}", wrong)
 
     def pushes(self) -> tuple[bool, str]:
         """Check 5: crew-sync moves main forward. The server refuses a push to main by crew-author and a push by
@@ -722,19 +806,22 @@ class Scratch:
             (not stored, f"{stored} reviews are stored")) if not good])
 
     def outside_approval(self) -> tuple[bool, str]:
-        """Check 7: an approval by crew-board, which the approvals list does not name, is stored as not official."""
+        """Check 7: an approval by crew-board, which the approvals list does not name, is stored as an approval that
+        is not official."""
         reviews = self.pull("check-a") + "/reviews"
         status, _ = self.board.call("POST", reviews, {"event": "APPROVED", "body": "check 7",
                                                       "commit_id": self.ids["a1"]})
         rows = [row for row in self.board.pages(reviews) if at(row, "user", "login") == "crew-board"]
-        return verdict("crew-board approval", "stored, official false", [text for good, text in (
+        state, official = (json.dumps(at(rows[0] if rows else None, name)) for name in ("state", "official"))
+        return verdict("crew-board approval", f"stored, state {state}, official {official}", [text for good, text in (
             (status == 200, f"the approval gave {status}"),
-            (len(rows) == 1 and at(rows[0], "official") is False,
-             f"{len(rows)} reviews of crew-board are stored, or the one is official")) if not good])
+            (len(rows) == 1 and (state, official) == ('"APPROVED"', "false"),
+             f"{len(rows)} reviews of crew-board are stored, or the one has state {state} and official {official}"))
+            if not good])
 
     def second_push(self) -> tuple[bool, str]:
-        """Check 8: after a second push to a pull request, the first read of its reviews has the approval of
-        crew-review-diff as stale and dismissed, and its rejection on the other pull request as stale."""
+        """Check 8: after a second push to a pull request, the first read of its reviews has the official approval
+        of crew-review-diff as stale and dismissed, and its rejection on the other pull request as stale."""
         check_a = self.pull("check-a")
         want(self.review.call("POST", check_a + "/reviews", {"event": "APPROVED", "body": "check 8",
                                                              "commit_id": self.ids["a1"]}),
@@ -753,18 +840,19 @@ class Scratch:
                                     f"title={title}"))
             rows[title] = self.review.pages(self.pull(title) + "/reviews")  # the next call after the push
 
-        def flags(title: str, login: str) -> list[str]:
+        def shown(title: str, login: str, *names: str) -> list[str]:
             row = next((row for row in rows[title] if at(row, "user", "login") == login), None)
-            return [json.dumps(at(row, name)) for name in ("stale", "dismissed")]
+            return [json.dumps(at(row, name)) for name in names]
 
-        approval, rejection, other = (flags("check-a", "crew-review-diff"), flags("check-b", "crew-review-diff"),
-                                      flags("check-a", "crew-board"))
-        facts = (f"approval stale {approval[0]} dismissed {approval[1]}; rejection stale {rejection[0]} dismissed "
-                 f"{rejection[1]}; crew-board approval stale {other[0]} dismissed {other[1]}")
+        approval = shown("check-a", "crew-review-diff", "state", "official", "stale", "dismissed")
+        rejection = shown("check-b", "crew-review-diff", "state", "stale", "dismissed")
+        facts = ("approval state {} official {} stale {} dismissed {}; rejection state {} stale {} dismissed {}; "
+                 "crew-board approval stale {} dismissed {}").format(
+                     *approval, *rejection, *shown("check-a", "crew-board", "stale", "dismissed"))
         if pushed != [0, 0]:
             facts += f"; the second pushes gave {pushed[0]} and {pushed[1]}"
-        return pushed == [0, 0] and approval == ["true", "true"] and rejection[0] == "true", (
-            f"after a second push: {facts}")
+        return (pushed == [0, 0] and approval == ['"APPROVED"', "true", "true", "true"]
+                and rejection[:2] == ['"REQUEST_CHANGES"', "true"]), f"after a second push: {facts}"
 
     def new_head(self) -> tuple[bool, str]:
         """Check 12: the server refuses an update of a pull request that drops its old head, and takes it with the
@@ -838,7 +926,9 @@ class Scratch:
 
 def check(path: Path) -> int:
     """--check: the 15 checks, in the order 1, 2, 3, 13, 4, 5, 6, 7, 8, 12, 9, 10, 11, then the removal of the
-    scratch repository, then 15, then 14, which reads each line before it. The mode makes nothing of the setup."""
+    scratch repository, then 15, then 14, which reads each line before it. The mode makes nothing of the setup.
+    When the first call with the admin token fails, the run prints the line of check 15 and then the FAIL line of
+    that call, and runs no other check."""
     repo, _ = target(path)
     container(make=False)
     tokens = kept_tokens()
@@ -856,7 +946,7 @@ def check(path: Path) -> int:
         if not passed:
             failed.append(f"check {number:02d}")
 
-    admin = name = scratch = None
+    admin = name = scratch = early = None
     try:
         admin, name = admin_token(make_account=False)
         first_use(admin)
@@ -873,12 +963,14 @@ def check(path: Path) -> int:
             if not scratch.remove():
                 failed.append(f"the scratch repository {scratch.name} is still on the server")
     except GiteaError as exc:
-        stop(str(exc))
+        early = str(exc)  # no stop() here: the line of check 15 comes first, so that the FAIL line is the last line
     finally:  # check 15 is step 14: it runs also after a failure and after Ctrl-C
         if admin is not None:
             gone, count, status = end_admin(admin, name)
             line(15, lambda: (gone, f"admin tokens: {count} found, {count} deleted, the run's token gets {status}"
                               if gone else LEFT.format(name, status)))
+    if early:  # before check 14, which reads the clients of a scratch repository that this run can lack
+        stop("; ".join([early, *failed]))
     line(14, lambda: check_secrets([admin, scratch.board, scratch.sync, scratch.author, scratch.review]))
     if failed:
         stop("; ".join(failed))
@@ -896,6 +988,8 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
     try:
         return check(args.repo) if args.check else setup(args.repo)
+    except KeyboardInterrupt:  # Python's traceback would hold the text of an error that was on its way, with no mask
+        stop("interrupted")
     except Exception as exc:  # an error that the tool did not expect goes through the mask too, with no traceback
         stop(f"{type(exc).__name__}: {exc}")
 

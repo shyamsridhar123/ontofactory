@@ -5,12 +5,15 @@ git: FakeOpen stands in for the opener and FakePopen for the git process."""
 
 import ast
 import base64
+import http.client
 import inspect
 import io
 import json
 import os
 import subprocess
 import sys
+import tempfile
+import textwrap
 import traceback
 import urllib.error
 import urllib.request
@@ -152,12 +155,21 @@ def test_request_goes_to_the_fixed_host(fake_open):
         assert timeout == gitea.HTTP_TIMEOUT_S == 60
 
 
-def test_the_opener_follows_no_redirect_and_uses_no_proxy():
-    """The real opener, which no fake has replaced here. Its one redirect handler follows nothing, so a 3xx comes
-    back as its status and the token header goes to no second URL, and it holds no proxy handler."""
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+def test_the_opener_follows_no_redirect_and_uses_no_proxy(monkeypatch, status):
+    """The real opener, which no fake has replaced here. Its one redirect handler reads no Location and follows
+    nothing, so each 3xx comes back as its status and the token header goes to no second URL, also when the Location
+    is no URL that urllib can parse. The handler also gives no request for a redirect, which holds for a status that
+    a later urllib gives to the base class. The opener holds no proxy handler."""
+    opener = gitea._OPEN.__self__
+    monkeypatch.setattr(opener, "open", lambda *args, **kwargs: pytest.fail("the opener followed a redirect"))
     req = urllib.request.Request(gitea.URL + "/user/login")
-    assert gitea._NoRedirect().redirect_request(req, None, 302, "Found", {}, "http://127.0.0.1:9/stolen") is None
-    handlers = gitea._OPEN.__self__.handlers
+    for location in ("http://example.invalid/stolen", "http://[bad"):
+        with pytest.raises(urllib.error.HTTPError) as raised:  # what request() turns into (status, data)
+            opener.error("http", req, io.BytesIO(b""), status, "Moved", {"location": location})
+        assert raised.value.code == status
+    handlers = opener.handlers
+    assert gitea._NoRedirect().redirect_request(req, None, status, "Moved", {}, "http://example.invalid/") is None
     assert [type(h) for h in handlers if isinstance(h, urllib.request.HTTPRedirectHandler)] == [gitea._NoRedirect]
     assert not any(isinstance(h, urllib.request.ProxyHandler) for h in handlers)
 
@@ -191,6 +203,7 @@ def test_a_proxy_in_the_environment_stays_out_of_the_opener(monkeypatch):
     "/api/v1/version\nHost: example.invalid",  # a line break
     "/api/v1/version\x00",  # a control character that is no white space
     "/api/v1/version\x7f",
+    "/api/v1/users/crew-admin/tokens#top",  # urllib would send no query after the #
     "",
 ])
 def test_request_refuses_a_path_that_is_not_a_path(fake_open, path):
@@ -216,23 +229,33 @@ def test_request_returns_an_error_status_as_a_value(fake_open):
 
 def test_request_raises_when_the_server_does_not_answer(fake_open):
     """No answer is a GiteaError with status None that names the method, the path and the reason: a refused
-    connection, a time limit before the answer, and a time limit in the body of an answer or of an error status.
-    The text never holds the header, also when the reason echoes it, and a printed traceback shows no earlier error
-    that holds it."""
-    header = f"token {TOKEN}"
-    for problem, reason in (
-            (urllib.error.URLError(ConnectionRefusedError(10061, "actively refused")), "actively refused"),
-            (TimeoutError("timed out"), "timed out"),
-            ((200, TimeoutError("the read timed out")), "the read timed out"),
-            (urllib.error.HTTPError(gitea.URL, 502, "Bad Gateway", {}, Stalled()), "the read timed out"),
-            (urllib.error.URLError(f"echo of Authorization: {header}"), "echo of Authorization: ***")):
+    connection, a time limit before the answer, a time limit in the body of an answer or of an error status, a
+    connection that the server resets before the answer or in its body, another OSError, and an answer that ends
+    before its length, which is no OSError.
+    The text never holds the header, in the token form and in the Basic form, also when the reason echoes it, and a
+    printed traceback shows no earlier error that holds it."""
+    token, basic = f"token {TOKEN}", f"Basic {BASIC}"
+    for header, problem, reason in (
+            (token, urllib.error.URLError(ConnectionRefusedError(10061, "actively refused")), "actively refused"),
+            (token, TimeoutError("timed out"), "timed out"),
+            (token, (200, TimeoutError("the read timed out")), "the read timed out"),
+            (token, urllib.error.HTTPError(gitea.URL, 502, "Bad Gateway", {}, Stalled()), "the read timed out"),
+            (token, ConnectionResetError(10054, "reset by the server"), "reset by the server"),
+            (token, (200, ConnectionResetError(10054, "reset in the body")), "reset in the body"),
+            (token, OSError("a plain OSError"), "a plain OSError"),
+            (token, (200, http.client.IncompleteRead(b"half", 96)), "IncompleteRead(4 bytes read, 96 more expected)"),
+            (token, http.client.RemoteDisconnected("closed with no answer"), "closed with no answer"),
+            (token, urllib.error.URLError(f"echo of Authorization: {token}"), "echo of Authorization: ***"),
+            (basic, urllib.error.URLError(f"echo of Authorization: {basic}"), "echo of Authorization: ***")):
         fake_open(problem)
         with pytest.raises(GiteaError) as raised:
             gitea.request("POST", "/api/v1/orgs", header, {"username": "ontofactory"})
         text = str(raised.value)
         assert raised.value.status is None and "POST /api/v1/orgs" in text and reason in text
-        assert header not in text and TOKEN not in text and isinstance(raised.value, RuntimeError)
-        assert TOKEN not in "".join(traceback.format_exception(raised.value))
+        assert header not in text and TOKEN not in text and BASIC not in text
+        assert isinstance(raised.value, RuntimeError)
+        printed = "".join(traceback.format_exception(raised.value))
+        assert TOKEN not in printed and BASIC not in printed
 
 
 def test_gitea_refuses_a_token_that_is_not_40_hex():
@@ -271,7 +294,6 @@ def test_call_with_basic_sends_the_basic_pair(fake_open):
     assert client.call("DELETE", "/users/crew-admin/tokens/3", basic=True) == (204, None)
     assert [req.get_header("Authorization") for req, _ in fake.calls] == [f"Basic {BASIC}"] * 3
     assert [req.get_method() for req, _ in fake.calls] == ["GET", "GET", "DELETE"]
-    assert base64.b64decode(BASIC).decode() == f"x-access-token:{TOKEN}"
 
 
 @pytest.mark.parametrize("path, refused", [
@@ -297,12 +319,14 @@ def test_call_with_basic_sends_the_basic_pair(fake_open):
 ])
 def test_call_refuses_a_merge_path_and_a_status_path_before_any_request(fake_open, path, refused):
     """The client has no merge call and no status call: a segment `merge` right after pulls/<index>, a segment
-    `statuses`, or a last segment `status` is refused before any request. The query string is not part of the test."""
+    `statuses`, or a last segment `status` is refused before any request, with each method: the server routes GET
+    and DELETE on the merge path too. The query string is not part of the test."""
     fake = fake_open(answer({}))
     client = Gitea(TOKEN)
     if refused:
-        with pytest.raises(ValueError, match="no merge call and no status call"):
-            client.call("POST", path, {"do": "merge"})
+        for method in ("GET", "POST", "PUT", "PATCH", "DELETE"):
+            with pytest.raises(ValueError, match="no merge call and no status call"):
+                client.call(method, path, {"do": "merge"})
         assert client.calls == [] and fake.calls == []
     else:
         assert client.call("POST", path, {"do": "merge"}) == (200, {})
@@ -341,26 +365,36 @@ def test_pages_reads_until_an_empty_page(fake_open):
 
 def test_pages_raises_on_a_bad_page_and_on_a_repeated_page(fake_open):
     """A page with another status than 200, or with no list, ends the read with that status. So does a page equal to
-    the page before it: a route that does not read `page` would never send an empty page. The error holds no row,
-    since a row of a token list holds the last 8 characters of a token."""
-    rows = [{"id": 1, "token_last_eight": TOKEN[-8:]}]
-    for answers, status in (((answer(rows), refusal(403, json.dumps({"message": TOKEN[-8:]}).encode())), 403),
-                            ((answer(rows), refusal(500, b"[]")), 500),
-                            ((answer({"rows": rows}),), 200),
-                            ((answer(rows), answer(rows)), 200)):
+    the page before it, also when that is not page 1: a route that does not read `page` would never send an empty
+    page. The error holds no row, since a row of a token list holds the last 8 characters of a token."""
+    rows, more = [{"id": 1, "token_last_eight": TOKEN[-8:]}], [{"id": 2, "token_last_eight": TOKEN[-8:]}]
+    for answers, status, words in (
+            ((answer(rows), refusal(403, json.dumps({"message": TOKEN[-8:]}).encode())), 403, "page 2: not status 200"),
+            ((answer(rows), refusal(500, b"[]")), 500, "page 2: not status 200"),
+            ((answer({"rows": rows}),), 200, "page 1: not status 200"),
+            ((answer(rows), answer(rows)), 200, "page 2: the same rows as page 1"),
+            ((answer(rows), answer(more), answer(more)), 200, "page 3: the same rows as page 2")):
         fake = fake_open(*answers)
         client = Gitea(TOKEN)
         with pytest.raises(GiteaError) as raised:
             client.pages("/users/crew-board/tokens", basic=True)
-        assert raised.value.status == status and TOKEN[-8:] not in str(raised.value)
+        assert raised.value.status == status and words in str(raised.value) and TOKEN[-8:] not in str(raised.value)
         assert fake.answers == [] and len(client.calls) == len(answers)
 
 
 def test_push_runs_git_as_the_runner_does(fake_git, monkeypatch, tmp_path):
     """One git process in the clone, with the runner's four flags, closed stdin and no window, and the repository by
     its URL, so the clone gets no remote. The header is in git's environment through GIT_CONFIG_*, never in the
-    command, with no credential helper, no prompt and an empty proxy for this URL."""
+    command, with no credential helper, no prompt, no askpass program and an empty proxy for this URL. A variable of
+    the environment that starts with GIT_ does not reach git: GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE would name
+    another repository than the clone. The three variables that choose git's config files do reach it: without
+    them git would read a config file that the caller's shell switched off."""
+    for name in gitea.CONFIG_FILES:
+        monkeypatch.setenv(name, f"the caller's {name}")
     monkeypatch.setenv("GIT_CONFIG_COUNT", "7")
+    monkeypatch.setenv("GIT_CONFIG_KEY_5", "url.http://example.invalid/.insteadOf")
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_ASKPASS"):
+        monkeypatch.setenv(name, str(tmp_path / "another"))
     monkeypatch.setenv("CREW_TEST_MARK", "kept")
     proc = fake_git("To http://127.0.0.1:3900/ontofactory/demo.git\n")
     client = Gitea(TOKEN)
@@ -380,17 +414,27 @@ def test_push_runs_git_as_the_runner_does(fake_git, monkeypatch, tmp_path):
     assert pairs == {"http.http://127.0.0.1:3900/.extraheader": f"AUTHORIZATION: basic {BASIC}",
                      "credential.helper": "", "http.http://127.0.0.1:3900/.proxy": ""}
     assert env["GIT_TERMINAL_PROMPT"] == "0" and env["CREW_TEST_MARK"] == "kept"
+    assert env["GIT_ASKPASS"] == ""  # set and empty: git then asks no program of SSH_ASKPASS or core.askPass either
+    assert gitea.CONFIG_FILES == ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM")
+    assert all(env[name] == f"the caller's {name}" for name in gitea.CONFIG_FILES)
+    assert sorted(name for name in env if name.upper().startswith("GIT_")) == sorted(
+        ["GIT_CONFIG_COUNT", "GIT_TERMINAL_PROMPT", "GIT_ASKPASS", *gitea.CONFIG_FILES,
+         *(f"GIT_CONFIG_{kind}_{i}" for kind in ("KEY", "VALUE") for i in range(3))])
+    assert [name for name, value in env.items() if TOKEN in value or BASIC in value] == ["GIT_CONFIG_VALUE_0"]
     assert proc.events == [("wait", gitea.PUSH_TIMEOUT_S)]
     assert client.calls == [{"method": "PUSH", "path": "demo c0ffee:refs/heads/main", "status": 0}]
 
 
 def test_hardened_flags_are_the_runners_flags():
-    """HARDENED is a copy of the list in Runner._git_proc, which is local there, so this test keeps the two in step.
-    The first value is core.hooksPath=nul on Windows and core.hooksPath=/dev/null on Linux, and the runner's source
-    holds neither text."""
-    source = inspect.getsource(Runner._git_proc)
-    for text in ("core.hooksPath={os.devnull}", "core.fsmonitor=false", "maintenance.auto=false", "gc.auto=0"):
-        assert text in source
+    """HARDENED is a copy of the list in Runner._git_proc, which is local there, so this test keeps the two in step:
+    the two sources assign the same expression, so a flag that only one of them gets fails here. The first value is
+    core.hooksPath=nul on Windows and core.hooksPath=/dev/null on Linux."""
+    def assigned(source, name):
+        return [ast.unparse(node.value) for node in ast.walk(ast.parse(textwrap.dedent(source)))
+                if isinstance(node, ast.Assign) and [getattr(target, "id", None) for target in node.targets] == [name]]
+
+    in_runner = assigned(inspect.getsource(Runner._git_proc), "hardened")
+    assert len(in_runner) == 1 and in_runner == assigned(inspect.getsource(gitea), "HARDENED")
     assert gitea.HARDENED == ["-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false",
                               "-c", "maintenance.auto=false", "-c", "gc.auto=0"]
 
@@ -425,18 +469,30 @@ def test_push_refuses_a_bad_repository_refspec_or_option(fake_git, tmp_path, rep
 
 
 def test_push_masks_the_token_in_the_tail(fake_git, tmp_path):
-    """git can print the header, for example with a trace variable in the operator's environment. The whole output
-    is masked before the cut to 2,000 characters: a token that starts before the cut and ends after it would
-    otherwise keep its last part."""
-    fake_git(f"remote: {TOKEN} and AUTHORIZATION: basic {BASIC}\n", code=1)
+    """git can print the header, for example with trace2 keys in a config file that git reads. Each copy of the
+    token and of the Basic pair in the whole output is masked before the cut to 2,000 characters: a value that
+    starts before the cut and ends after it would otherwise keep its last part. The pair is the value that git
+    holds, so the cut is tested with it too."""
+    fake_git(f"remote: {TOKEN} and AUTHORIZATION: basic {BASIC}\n" * 2, code=1)
     assert Gitea(TOKEN).push(tmp_path, "demo", "c0ffee:refs/heads/main") == (
-        1, "remote: *** and AUTHORIZATION: basic ***\n")
-    fake_git("x" * 100 + TOKEN + "y" * 1980)  # the cut is 20 characters into the token
-    code, tail = Gitea(TOKEN).push(tmp_path, "demo", "c0ffee:refs/heads/main")
-    assert (code, tail) == (0, "x" * 17 + "***" + "y" * 1980) and len(tail) == 2000
-    assert not any(TOKEN[i:i + 8] in tail for i in range(len(TOKEN) - 7))
+        1, "remote: *** and AUTHORIZATION: basic ***\n" * 2)
+    for secret in (TOKEN, BASIC):
+        fake_git("x" * 100 + secret + "y" * 1980)  # the cut to 2,000 characters falls inside the value
+        code, tail = Gitea(TOKEN).push(tmp_path, "demo", "c0ffee:refs/heads/main")
+        assert (code, tail) == (0, "x" * 17 + "***" + "y" * 1980) and len(tail) == 2000
+        assert not any(secret[i:i + 8] in tail for i in range(len(secret) - 7))
     fake_git(b"caf\xe9 is no UTF-8\n")  # a text of git in another encoding must not end the push with an error
     assert Gitea(TOKEN).push(tmp_path, "demo", "c0ffee:refs/heads/main") == (0, "caf\ufffd is no UTF-8\n")
+
+
+def test_push_leaves_no_file_with_the_output_of_git(fake_git, monkeypatch, tmp_path):
+    """The file that takes git's output holds it before the mask, so it is gone when the push returns."""
+    folder = tmp_path / "temp"
+    folder.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(folder))
+    fake_git(f"AUTHORIZATION: basic {BASIC}\n")
+    assert Gitea(TOKEN).push(tmp_path, "demo", "c0ffee:refs/heads/main") == (0, "AUTHORIZATION: basic ***\n")
+    assert list(folder.iterdir()) == [] and list(tmp_path.iterdir()) == [folder]  # and no file in the clone
 
 
 def test_push_ends_at_the_deadline(fake_git, tmp_path):
@@ -479,6 +535,23 @@ def test_the_package_does_not_load_the_client():
     proc = fresh_python(LOADS_CHILD, gitea.__name__)
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.split() == ["True", "False"]
+
+
+def test_no_source_file_of_the_package_imports_the_client():
+    """The same rule, read from the source: the process above loads about half of the package's modules, and it does
+    not see an import inside a function. This test does not see an import by a string, as importlib makes one."""
+    found = []
+    for path in sorted((SRC / "ontofactory").rglob("*.py")):
+        if path.relative_to(SRC).as_posix() == "ontofactory/engine/gitea.py":
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            names = []
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                names = [f"{node.module or ''}.{alias.name}" for alias in node.names]
+            found += [(path.name, name) for name in names if "gitea" in name.split(".")]
+    assert found == []
 
 
 def test_the_client_imports_the_standard_library_and_on_path_only():

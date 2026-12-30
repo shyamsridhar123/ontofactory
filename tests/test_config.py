@@ -294,7 +294,8 @@ def test_crew_repository_must_be_a_repository_name(tmp_path):
     it starts with no '.' and no '-', and it has at most 100 characters."""
     # the last name ends in a line break, in the form that TOML writes it
     for name in ("a/b", "..", "-x", "larkspur erp", "a" * 101, "larksp\u00fcr", "larkspur-erp\\n"):
-        with pytest.raises(ConfigError, match=r"\[crew\] repository must be a repository name"):
+        with pytest.raises(ConfigError, match=r"\[crew\] repository must be a repository name of at most 100 letters, "
+                                              r"digits, '\.', '_' and '-' that starts with no '\.' and no '-'"):
             load_config(write(tmp_path, f'[engine]\ncell = true\n\n[crew]\nrepository = "{name}"\n'))
     for name in ("_Larkspur.erp-2", "a" * 100):
         config = load_config(write(tmp_path, f'[engine]\ncell = true\n\n[crew]\nrepository = "{name}"\n'))

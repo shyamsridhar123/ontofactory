@@ -477,12 +477,19 @@ class Runner:
                     self._bend_lease = None
                     self._bend_transport_policy = None
 
-    def _run_item(self, item_id, issue, restart_from, stop_after, approver_kind, active_minutes):
-        self._ready(item_id)
+    def _gitea_ready(self) -> None:
+        """Refuse while [crew] repository is set and the digest file gives no digest, since no agent call could be
+        scanned for a Gitea role token. A run asks this before its first stage. An incident and a lane assignment ask
+        it too, before the issue, the comment and the label that a refused run would leave on GitHub. end() makes no
+        agent call and does not ask."""
         if self.config.crew.repository and not gitea_digest_set():
             raise ValueError(f"refused: [crew] repository is set and {gitea_digests().name} in the operator's "
                              ".ontofactory/gitea folder is missing or gives no digest, so no agent call can be scanned "
                              "for a Gitea role token: run tools/gitea_setup.py")
+
+    def _run_item(self, item_id, issue, restart_from, stop_after, approver_kind, active_minutes):
+        self._ready(item_id)
+        self._gitea_ready()
         self._stop = self._stopped = None  # a rerun after a systemic stop is the protocol's to decide
         self._paused = False
         self._git_common = None  # asked again for this run
@@ -575,6 +582,7 @@ class Runner:
 
     def _observe_incident(self, title, body, suspects_pr_url):
         self._ready()
+        self._gitea_ready()
         started = self._now()
         text = body + (f"\n\nSuspected change: {suspects_pr_url}" if suspects_pr_url else "")
         url = self.github.issue_create(title, text, ["incident"])
@@ -606,6 +614,7 @@ class Runner:
         if item is None or not item.done("route") or (item.route or {}).get("lane") != "human":
             raise ValueError(f"{item_id} is not an item the router sent to the human lane")
         self._ready()
+        self._gitea_ready()
         person = self._person(approver_kind, active_minutes)
         if not self._route_lines(item.id):  # its lane label would name an issue no route line names
             raise ValueError(_UNLOGGED_ROUTE.format(item=item.id))

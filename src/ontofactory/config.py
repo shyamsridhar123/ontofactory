@@ -502,8 +502,8 @@ def _check(config: Config, where: str) -> None:
                         "host, where the Gitea token files are")
     if (name := config.crew.repository) and (
             len(name) > 100 or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]*", name)):
-        problems.append("[crew] repository must be a repository name of letters, digits, '.', '_' and '-': it goes "
-                        "into a URL path")
+        problems.append("[crew] repository must be a repository name of at most 100 letters, digits, '.', '_' and "
+                        "'-' that starts with no '.' and no '-': it goes into a URL path")
     if bad := [p for p in config.tests.heldout_paths if not p.isascii() or any(c in p for c in ":\\*?[\0")
                or any(not part or part.endswith((".", " ")) for part in p.removesuffix("/").split("/"))]:
         problems.append("[tests] heldout_paths must be ASCII paths from the repository root, with / between parts and "

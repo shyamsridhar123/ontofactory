@@ -1,6 +1,6 @@
 # Attribution and third-party sources
 
-ontofactory's own code is under the [MIT License](LICENSE). The upstream projects below retain their own licenses and notices. This page records the sources used by the ontology integration and Bend pilot; it is not a complete inventory of transitive container packages.
+ontofactory's own code is under the [MIT License](LICENSE). The upstream projects below retain their own licenses and notices. This page records the sources used by the ontology integration, the Bend pilot and the local Gitea server; it is not a complete inventory of transitive container packages.
 
 ## Bend
 
