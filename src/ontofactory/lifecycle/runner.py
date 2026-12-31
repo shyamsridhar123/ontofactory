@@ -2744,17 +2744,18 @@ class Runner:
         add_engine_result(item.metrics, result)
         git_after, why = self._git_state(), []
         digests = self._gitea_now()  # with [crew] repository empty too: the digest of a new token counts
-        if gitea_token_seen(getattr(result, "events", None), self._gitea_known):  # the first reason: the command
-            # line cuts a stage's evidence that has more than 300 characters, and this one says what to delete. A
-            # later reason of the same call can lose its end to that cut
-            why.append("its raw events, kept because the gate recounts the call from them, hold a Gitea role token: "
-                       "delete the role token files and run tools/gitea_setup.py before anything else runs")
+        # the two reasons that say what to do with a secret come first and are short: the command line cuts a stage's
+        # evidence that has more than 300 characters, and it must print both behind the start of a stop. A later reason
+        # can lose its end there, and so can these two where _verify puts its note on held-out files before the stop
+        if gitea_token_seen(getattr(result, "events", None), self._gitea_known):
+            why.append("its raw events hold a Gitea role token: delete the role token files and run "
+                       "tools/gitea_setup.py before anything else runs")
+        if kinds := credential_shapes(getattr(result, "events", None)):
+            why.append(f"its raw events hold a {', '.join(kinds)} credential shape: rotate the secret before anything "
+                       "else runs")
         if not counted(result):
             why.append(f"the call was not counted ({getattr(result, 'error', None) or NOT_COUNTED}), so no later "
                        "call starts: a lost sign-in or network would fail it the same way")
-        if kinds := credential_shapes(getattr(result, "events", None)):
-            why.append(f"its raw events, kept because the gate recounts the call from them, hold a {', '.join(kinds)} "
-                       "credential shape: rotate the secret before anything else runs")
         if self.config.crew.repository and not digests:
             why.append(f"[crew] repository is set and {gitea_digests().name} in the operator's .ontofactory/gitea "
                        "folder is missing or gives no digest at the end of this call, so its scan for a Gitea role "

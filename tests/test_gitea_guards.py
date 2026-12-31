@@ -16,8 +16,10 @@ import time
 import pytest
 from test_drill_schedule import load
 from test_lifecycle_runner import (  # noqa: F401  (fixtures)
-    APPROVER, STREAM, agent_calls, committed, f, factory_checkout, git, sandbox, sha, statuses, streamed, tool_result,
+    APPROVER, JWT, KEY_ID, STREAM, agent_calls, committed, f, factory_checkout, git, sandbox, sha, statuses, streamed,
+    tool_result,
 )
+from test_lifecycle_runner import TOKEN as GITHUB
 
 from ontofactory import cli, config
 from ontofactory.engine import claude, gitea
@@ -266,14 +268,23 @@ def test_a_token_in_the_call_that_replaces_or_deletes_the_digest_file_stops_the_
 
 
 SAYS = "hold a Gitea role token: delete the role token files and run tools/gitea_setup.py before anything else runs"
+ROTATE = "credential shape: rotate the secret before anything else runs"
+ANTHROPIC = "sk-" + "ant-" + "api03-" + "Z7Q2" * 6  # the shape of a key, assembled so that this file holds none
 
 
-def not_counted(prompt, cwd, allowed_tools, max_turns, timeout, model=None):
-    """A result made for this test: what the engine gives for events that hold TOKEN, with its cost taken away, so
-    that the call is not counted."""
-    result = streamed(HOLDS_TOKEN, "")
-    result.cost_usd = None
-    return result
+def holds(*texts):
+    """The raw events of a call whose reply holds these texts."""
+    return STREAM.replace(b'"result":"OK"', b'"result":"OK ' + " ".join(texts).encode() + b'"')
+
+
+def uncounted(data):
+    """An engine run made for these tests: what the engine gives for these raw events, with an empty reply, and with
+    its cost taken away so that the call is not counted."""
+    def run(prompt, cwd, allowed_tools, max_turns, timeout, model=None):
+        result = streamed(data, "")
+        result.cost_usd = None
+        return result
+    return run
 
 
 def git_config(root, spec):
@@ -301,7 +312,7 @@ def test_the_role_token_reason_is_the_first_reason_of_a_call(f, digests, capsys,
     if other == "a bearer credential shape":
         f.engine.stream = STREAM.replace(b'"result":"OK"', b'"result":"OK Bearer ' + TOKEN.encode() + b'"')
     elif other == "a call that is not counted":
-        f.engine.run = not_counted
+        f.engine.run = uncounted(HOLDS_TOKEN)
     elif other == "a git file that changed during the call":
         f.engine.actions["plan"] = git_config
     else:
@@ -311,9 +322,45 @@ def test_the_role_token_reason_is_the_first_reason_of_a_call(f, digests, capsys,
     evidence = item.stage("plan").evidence
     assert statuses(item)[-1] == ("plan", "failed") and evidence.startswith("systemic: line ")
     reason = evidence.split("): ", 1)[1]
-    assert reason.startswith(f"its raw events, kept because the gate recounts the call from them, {SAYS}; ")
+    assert reason.startswith(f"its raw events {SAYS}; ")
     assert OTHERS[other] in reason and TOKEN not in evidence
     assert SAYS in printed(capsys, evidence) and SAYS in printed(capsys, longest_start() + reason)
+
+
+@pytest.mark.parametrize("texts, kinds, digits", [
+    ((GITHUB, TOKEN), "github", 4),
+    ((ANTHROPIC, GITHUB, KEY_ID, JWT, "Bearer " + TOKEN), "anthropic, github, aws_key_id, jwt, bearer", 9),
+], ids=["a GitHub token shape", "each of the five shapes, behind a line number of nine digits"])
+def test_the_command_line_prints_what_to_do_with_a_role_token_and_with_a_credential_shape(f, digests, capsys, texts,
+                                                                                         kinds, digits):
+    """A call's events can hold a role token and the credential shape of another service. Each of the two reasons
+    says what to do with its secret, so the two come first and are short. The call here is also not counted, so its
+    evidence has three reasons and more than EVIDENCE_CLIP characters. The command line prints both pieces of advice
+    and cuts the third reason, also behind the start that longest_start() gives with a line number of that many
+    digits. With each of the five shapes and nine digits, the second piece of advice ends at the cut."""
+    digests.write_bytes(lines(*map(sha, TOKENS)))
+    f.engine.run = uncounted(holds(*texts))
+    item = f.runner().run("LFS-1", issue=1)
+    evidence = item.stage("plan").evidence
+    assert statuses(item)[-1] == ("plan", "failed") and evidence.startswith("systemic: line ")
+    reason = evidence.split("): ", 1)[1]
+    assert reason.startswith(f"its raw events {SAYS}; its raw events hold a {kinds} {ROTATE}; "
+                             "the call was not counted (")
+    assert not any(text in evidence for text in (*texts, TOKEN))
+    for line in (printed(capsys, evidence), printed(capsys, longest_start().replace("9999", "9" * digits) + reason)):
+        assert SAYS in line and ROTATE in line and line.endswith("...")
+
+
+def test_a_credential_shape_comes_before_a_call_that_is_not_counted(f, digests, capsys):
+    """A call whose events hold a credential shape can also be one that is not counted. The reason of the shape comes
+    first, so the command line prints its advice behind the start that longest_start() gives, and it cuts the end of
+    the other reason."""
+    f.engine.run = uncounted(holds(GITHUB))
+    item = f.runner().run("LFS-1", issue=1)
+    reason = item.stage("plan").evidence.split("): ", 1)[1]
+    assert reason.startswith(f"its raw events hold a github {ROTATE}; the call was not counted (")
+    line = printed(capsys, longest_start() + reason)
+    assert ROTATE in line and line.endswith("...") and GITHUB not in line
 
 
 def test_one_runner_keeps_its_digests_over_two_runs(f, digests):
