@@ -58,8 +58,8 @@ a person answers a card. The runner's own git calls never run repository hooks o
 
 A call that stops the run. A call that is not counted (metrics.counted: it left no accounting record with all four
 token counts, a cost and raw events, and a lost sign-in or network would fail every later call the same way), a call
-whose raw events hold a credential shape or a role token of the local Gitea server, a call that could not be scanned
-for that token while [crew] repository is set, and a call during which a file the git guard watches changed stop the
+whose raw events hold a credential shape or a role token of the local Gitea server, a call after which the digest file
+gives no digest while [crew] repository is set, and a call during which a file the git guard watches changed stop the
 run as systemic: no other agent call starts, nothing the call changed is committed, and the stage fails with evidence
 that starts `systemic:` and names the call's line once it is written. The git guard watches the files that tell a
 person's git which config and hooks to use. In git's common folder, which run() asks git for once, these are config,
@@ -139,7 +139,7 @@ from functools import cache, partial
 from pathlib import Path, PurePosixPath
 
 from ..adapters import words as adapter_words
-from ..config import REVIEW_DIFF, Config, gitea_digests, load_config
+from ..config import REVIEW_DIFF, Config, gitea_digest_set, gitea_digests, load_config
 from ..pdd.verify import PYTEST_FLAGS
 from ..router.policy import DOWNGRADE
 
@@ -385,6 +385,7 @@ class Runner:
         self._asked: dict[tuple[str, str], str | None] = {}  # (item, role) -> the model its last call asked for
         self._git_common: Path | None = None  # git's common folder, which _git_state asks git for once per run
         self._git_seen: dict | None = None  # the git files _git_state reads, as run() found them (_call, _run_stage)
+        self._gitea_known: set[str] = set()  # each digest of a Gitea role token that this runner read (_gitea_now)
         self._day: tuple[str, float, float] = ("", 0.0, 0.0)  # (UTC day, its day_spent(), item spend) at run()
         self._paused = False  # a refused call (Paused) left a stage waiting: the run ends stopped
         self._bend_lease = None  # set only while a trusted host holds this enrolled item's lock
@@ -478,14 +479,22 @@ class Runner:
                     self._bend_transport_policy = None
 
     def _gitea_ready(self) -> None:
-        """Refuse while [crew] repository is set and the digest file gives no digest, since no agent call could be
-        scanned for a Gitea role token. A run asks this before its first stage. An incident and a lane assignment ask
-        it too, before the issue, the comment and the label that a refused run would leave on GitHub. end() makes no
-        agent call and does not ask."""
-        if self.config.crew.repository and not gitea_digest_set():
+        """Refuse while [crew] repository is set and the digest file gives no digest, since the scan of an agent call
+        for a Gitea role token would have none from the file. A run asks this before its first stage. An incident and
+        a lane assignment ask it too, before the issue, the comment and the label that a refused run would leave on
+        GitHub. end() makes no agent call and does not ask."""
+        if self.config.crew.repository and not self._gitea_now():
             raise ValueError(f"refused: [crew] repository is set and {gitea_digests().name} in the operator's "
                              ".ontofactory/gitea folder is missing or gives no digest, so no agent call can be scanned "
-                             "for a Gitea role token: run tools/gitea_setup.py")
+                             "for a Gitea role token with its digests: run tools/gitea_setup.py")
+
+    def _gitea_now(self) -> set[str]:
+        """The digests of the Gitea role tokens that the digest file gives now (gitea_digest_set). The runner keeps
+        each digest that it read (_gitea_known), and _call scans with all of them: a file that is changed or removed
+        after a read then hides no token whose digest that read gave."""
+        now = gitea_digest_set()
+        self._gitea_known |= now
+        return now
 
     def _run_item(self, item_id, issue, restart_from, stop_after, approver_kind, active_minutes):
         self._ready(item_id)
@@ -2703,9 +2712,10 @@ class Runner:
         Refused, starting nothing, once a call stopped the run (whatever the caller does next), once the item's calls
         cost the spend ceiling by Claude Code's estimates, and as systemic when the git files _git_state reads differ
         from what run() found. A call that is not counted, whose raw events hold a credential shape or a Gitea role
-        token, that could not be scanned for that token while [crew] repository is set, or during which one of those
-        files changed stops the run (_stop): no later agent call starts, and the stage fails as systemic once the
-        call's line is written."""
+        token, at whose end the digest file gives no digest while [crew] repository is set, or during which one of
+        those files changed stops the run (_stop): no later agent call starts, and the stage fails as systemic once
+        the call's line is written. The scan for a role token uses each digest that this runner read from the digest
+        file (_gitea_now): before each call and after it, and in _gitea_ready while [crew] repository is set."""
         if self._stop is not None:
             raise StageError(self._stopped or self._stop[1])
         if STOP_FILE.exists():
@@ -2727,25 +2737,28 @@ class Runner:
             self._stop = (None, f"systemic: {_git_moved(moved, 'outside any agent call since the run started')}")
             raise StageError(self._stop[1])
         tree_before = self._git_tree() if self.config.engine.cell else None
+        self._gitea_now()  # before the call: one that changes the digest file hides no token of the file as it was
         model = self._asked[item.id, role] = self._deployment(item, role)
         result = self.engine.run(prompt, cwd=str(self.repo), allowed_tools=tools,
                                  max_turns=self.config.engine.max_turns, timeout=self.timeout_s, model=model)
         add_engine_result(item.metrics, result)
         git_after, why = self._git_state(), []
+        digests = self._gitea_now()  # with [crew] repository empty too: the digest of a new token counts
+        if gitea_token_seen(getattr(result, "events", None), self._gitea_known):  # the first reason: the command
+            # line cuts a stage's evidence that has more than 300 characters, and this one says what to delete. A
+            # later reason of the same call can lose its end to that cut
+            why.append("its raw events, kept because the gate recounts the call from them, hold a Gitea role token: "
+                       "delete the role token files and run tools/gitea_setup.py before anything else runs")
         if not counted(result):
             why.append(f"the call was not counted ({getattr(result, 'error', None) or NOT_COUNTED}), so no later "
                        "call starts: a lost sign-in or network would fail it the same way")
         if kinds := credential_shapes(getattr(result, "events", None)):
             why.append(f"its raw events, kept because the gate recounts the call from them, hold a {', '.join(kinds)} "
                        "credential shape: rotate the secret before anything else runs")
-        digests = gitea_digest_set()
         if self.config.crew.repository and not digests:
             why.append(f"[crew] repository is set and {gitea_digests().name} in the operator's .ontofactory/gitea "
-                       "folder is missing or gives no digest, so this call's raw events were not scanned for a Gitea "
-                       "role token: run tools/gitea_setup.py before anything else runs")
-        elif gitea_token_seen(getattr(result, "events", None), digests):
-            why.append("its raw events, kept because the gate recounts the call from them, hold a Gitea role token: "
-                       "delete the role token files and run tools/gitea_setup.py before anything else runs")
+                       "folder is missing or gives no digest at the end of this call, so its scan for a Gitea role "
+                       "token had only earlier digests: run tools/gitea_setup.py before anything else runs")
         if changed := _changed(git_before, git_after):
             why.append(_git_moved(changed, "during the call"))
         if tree_before is not None and (tampered := [p for p in _changed(tree_before, self._git_tree())
@@ -3145,16 +3158,6 @@ def credential_shapes(data: object) -> list[str]:
     or tab read as a space (_ESCAPES): kinds only, never a match."""
     text = _ESCAPES.sub(b" ", data) if isinstance(data, bytes) else b""
     return [kind for kind, shape in CREDENTIAL_SHAPES.items() if shape.search(text)]
-
-
-def gitea_digest_set() -> set[str]:
-    """The sha256 of each Gitea role token: the lines of config.gitea_digests(), which tools/gitea_setup.py writes,
-    that are 64 lower-case hex characters. Empty when the file is missing, cannot be read or has no such line."""
-    try:
-        lines = gitea_digests().read_bytes().splitlines()
-    except OSError:
-        return set()
-    return {line.decode() for line in lines if re.fullmatch(rb"[0-9a-f]{64}", line)}
 
 
 def gitea_token_seen(data: object, digests: set[str]) -> bool:

@@ -339,6 +339,16 @@ def gitea_digests() -> Path:
     return GITEA_DIR / "token-digests"
 
 
+def gitea_digest_set() -> set[str]:
+    """The sha256 of each Gitea role token: the lines of gitea_digests(), which tools/gitea_setup.py writes,
+    that are 64 lower-case hex characters. Empty when the file is missing, cannot be read or has no such line."""
+    try:
+        lines = gitea_digests().read_bytes().splitlines()
+    except OSError:
+        return set()
+    return {line.decode() for line in lines if re.fullmatch(rb"[0-9a-f]{64}", line)}
+
+
 def load_operator_env(path: Path | None = None) -> list[str]:
     """Set each NAME=value line of path (OPERATOR_ENV when None) whose name the environment does not set already;
     returns the names it set. Variables such as the Foundry resource and the engine's tenant then reach a process that
