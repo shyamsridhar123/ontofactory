@@ -92,3 +92,11 @@ def test_problems_wants_cost_usd_and_claude_cli():
         assert found and "null tokens, cost_usd, model and claude_cli" in found[0]
     assert attempts.problems({**line, "cost_usd": None}) == [
         "a counted call needs integer input, cache_read, cache_write, output tokens and a numeric cost_usd"]
+
+
+def test_read_reports_a_deeply_nested_line_as_a_broken_hash_chain(tmp_path):
+    """#108: a line nested deeper than json.loads can decode is a broken hash chain, not a RecursionError."""
+    log = tmp_path / "attempts.jsonl"
+    log.write_text("[" * 100_000 + "]" * 100_000 + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"line 1: the hash chain is broken"):
+        attempts.read(log)
