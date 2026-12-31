@@ -14,6 +14,7 @@ for a refused push (REFUSAL, with the repository and the commit of that day). On
 `The target couldn't be found.` of a 404 for a thing that is no account.
 """
 
+import ast
 import base64
 import hashlib
 import importlib.util
@@ -282,7 +283,8 @@ class FakeServer:
         if method == "GET" and (found := re.fullmatch("/users/([^/]+)", path)):
             if found[1] not in self.accounts:
                 return 404, {"message": f"user redirect does not exist [name: {found[1]}]"}
-            return 200, {"login": found[1], "type": self.accounts[found[1]]["type"]}
+            return 200, {"login": found[1], "type": self.accounts[found[1]]["type"],
+                         "is_admin": self.accounts[found[1]]["admin"]}
         if found := re.fullmatch("/users/([^/]+)/tokens(?:/([0-9]+))?", path):
             if form != "Basic":
                 return 401, {"message": "auth required"}
@@ -319,7 +321,11 @@ class FakeServer:
         if found := re.fullmatch("/repos/ontofactory/([^/]+)(/.*)?", path):
             repo, rest = self.repos.get(found[1]), found[2] or ""
             if repo and (method, rest) == ("GET", ""):
-                return 200, {"name": found[1], "empty": repo["branch"] is None, "private": repo["body"]["private"]}
+                # the real answer leaves default_target_branch out when it is not set
+                target = {key: value for key, value in repo["body"].items()
+                          if key == "default_target_branch" and value}
+                return 200, {"name": found[1], "empty": repo["branch"] is None, "private": repo["body"]["private"],
+                             "default_branch": repo["body"].get("default_branch"), **target}
             if repo and (method, rest) == ("GET", "/branches/main") and repo["branch"]:
                 return 200, {"name": "main", "commit": {"id": repo["branch"]}}
             if repo and (method, rest) == ("GET", "/branch_protections/main") and repo["rule"]:
@@ -552,7 +558,7 @@ def expected(world):
         (ADMIN, "POST", f"{S}/branch_protections"): [(201, rule)],
         (ADMIN, "GET", f"{ITEM}/branch_protections/main"): [(200, rule)],
         (ADMIN, "GET", f"{S}/branch_protections/main"): [(200, rule)],
-        (ADMIN, "GET", ITEM): [(200, {"name": REPO, "empty": False, "private": True})],
+        (ADMIN, "GET", ITEM): [(200, {"name": REPO, "empty": False, "private": True, "default_branch": "main"})],
         (ADMIN, "GET", f"{ITEM}/branches/main"): [main_at("origin")],
         (ADMIN, "GET", f"{S}/branches/main"): [main_at("c1")],
         (AUTHOR, "GET", f"{S}/pulls?state=open&limit=50&page=1"): [
@@ -774,6 +780,33 @@ def test_a_role_account_that_is_not_of_type_bot_stops_the_tool(world):
     assert {key for key in world.keys() if key.startswith("token ")} == {f"token {ADMIN}"}
 
 
+@pytest.mark.parametrize("answer", ["is_admin true", "no is_admin field", "is_admin true and the type User"])
+def test_a_role_account_whose_answer_does_not_have_is_admin_false_stops_the_tool(world, answer):
+    """Step 4. A role account that is an administrator of the server has more than the access of its team row. The
+    tool stops at a role account whose answer does not have is_admin false: one with is_admin true, and one with no
+    is_admin field, which shows nothing. The FAIL line says that the tool deletes no role token, so each live one
+    stays live. Here the setup is complete before the run, and the token file of the first role is gone, so a run
+    that got past step 4 would delete that role's token. After the run each role account has the live token that it
+    had before. The run made no token for a role and sent no delete for a token of a role account. The line after
+    the FAIL line says that the admin token of this run is deleted. The tool reads is_admin before the type, so an
+    administrator that is no Bot gets this line too, and not the line of the type."""
+    assert run(world) == 0
+    world.screen()
+    (config.GITEA_DIR / f"{BOARD}.token").unlink()
+    world.server.accounts[AUTHOR] = {"type": "User" if answer.endswith("User") else "Bot",
+                                     "admin": answer != "no is_admin field"}
+    if answer == "no is_admin field":
+        world.server.give("GET", f"/users/{AUTHOR}", 200, {"login": AUTHOR, "type": "Bot"})
+    live, docker, sent = {role: world.of(role) for role in ROLES}, len(world.docker.calls), len(world.server.requests)
+    assert run(world) == 1 and all(live.values()) and {role: world.of(role) for role in ROLES} == live
+    assert world.screen()[-2:] == [
+        f"FAIL step 4: is_admin of the account {AUTHOR} is not false. The tool does not change that and deletes no "
+        "role token, so each role token that is live stays live", "admin tokens: 1 found, 1 deleted"]
+    assert {key for key in world.keys(docker) if key.startswith("token ")} == {f"token {ADMIN}"}
+    assert [request["path"] for request in world.server.requests[sent:] if request["method"] == "DELETE"
+            and not request["path"].startswith(f"/users/{ADMIN}/tokens/")] == []
+
+
 def test_a_role_account_that_its_command_did_not_make_stops_the_tool(world):
     """Step 4. After the account command the tool reads the account again. A command that ends with code 0 and
     makes no account stops the tool."""
@@ -806,6 +839,59 @@ def test_a_repository_that_is_not_private_stops_the_tool(world, repository):
     assert not any("/teams" in request["path"] or "branch_protections" in request["path"]
                    for request in world.server.requests[requests:])
     assert len(world.pushes) == pushes and world.of(ADMIN) == []
+
+
+@pytest.mark.parametrize("repository, field", [
+    ("a repository that was there before the first run", "default_branch"),
+    ("a repository of the setup", "default_branch"), ("a repository of the setup", "default_target_branch")])
+def test_a_repository_whose_default_or_default_target_branch_is_not_main_stops_the_tool(world, repository, field):
+    """Step 9. The setup is for main: the rule of step 11 is on main, and no other branch gets a rule. So the tool
+    stops at a private repository whose default branch is another one, and at one whose pull requests have another
+    default target branch. It stops before a team call, a rule call and a push, because it changes no branch
+    setting of a repository that it finds. No line says that the repository is there, and the admin token is still
+    deleted."""
+    if repository == "a repository that was there before the first run":
+        world.server.repos[REPO] = {"body": {"name": REPO, "private": True, field: "master"}, "sent": None,
+                                    "rule": None, "branch": None}
+    else:
+        assert run(world) == 0
+        world.server.repos[REPO]["body"][field] = "master"
+    world.screen()
+    requests, pushes = len(world.server.requests), len(world.pushes)
+    assert run(world) == 1
+    lines = world.screen()
+    fault = {"default_branch": "default branch", "default_target_branch": "default target branch of pull requests"}
+    assert lines[-2:] == [
+        f"FAIL step 9: on the repository ontofactory/{REPO} the {fault[field]} is not main, and the tool changes no "
+        "branch setting of a repository that it finds", "admin tokens: 1 found, 1 deleted"]
+    assert not any(line.startswith("repository ") for line in lines)
+    assert not any("/teams" in request["path"] or "branch_protections" in request["path"]
+                   for request in world.server.requests[requests:])
+    assert len(world.pushes) == pushes and world.of(ADMIN) == []
+
+
+def test_a_repository_whose_default_target_branch_is_main_does_not_stop_the_tool(world):
+    """Step 9. The tool sends no default target branch for the pull requests of a repository. A repository that
+    has main in that setting is as good for the setup as one that has none: the run goes on to the first push and
+    ends with done."""
+    world.server.repos[REPO] = {"body": {"name": REPO, "private": True, "default_branch": "main",
+                                         "default_target_branch": "main"}, "sent": None, "rule": None, "branch": None}
+    assert run(world) == 0
+    assert world.screen()[-1] == "done" and world.server.repos[REPO]["branch"] == commit("origin")
+
+
+@pytest.mark.parametrize("answer, fault", [
+    ({"default_branch": "main"}, ""), ({"default_branch": "main", "default_target_branch": None}, ""),
+    ({"default_branch": "main", "default_target_branch": "main"}, ""),
+    ({"default_branch": "main", "default_target_branch": ""}, "default target branch of pull requests"),
+    ({"default_branch": "main", "default_target_branch": "master"}, "default target branch of pull requests"),
+    ({"default_branch": "master"}, "default branch"), ({"default_target_branch": "main"}, "default branch"),
+    ({"default_branch": None, "default_target_branch": "main"}, "default branch"), (None, "default branch")])
+def test_branch_fault_takes_a_null_target_branch_as_not_set_and_an_empty_text_as_another_branch(tool, answer, fault):
+    """Step 9 and check 4. The server of the pinned image leaves default_target_branch out of an answer when it is
+    not set. A null in that field reads as not set too. An empty text does not: it is a text that is not main. A
+    default branch that is null or missing is not main, and neither is an answer that is no JSON object."""
+    assert tool.branch_fault(answer) == (f"the {fault} is not main" if fault else "")
 
 
 def test_teams_have_the_plans_access_rows(world):
@@ -907,6 +993,170 @@ def test_role_tokens_go_to_one_file_each_with_the_tested_scopes(world):
     if os.name != "nt":  # on Windows the file mode has no effect, and each file takes the access list of its folder
         assert stat.S_IMODE(config.GITEA_DIR.stat().st_mode) == 0o700
         assert {stat.S_IMODE(path.stat().st_mode) for path in config.GITEA_DIR.iterdir()} == {0o600}
+
+
+def test_a_save_does_not_write_through_a_part_file_that_was_in_the_folder(tool, tmp_path):
+    """Section 4.2. An entry <name>.part can be in the operator's Gitea folder before a save, with a mode that lets
+    other accounts read it. A token that the tool wrote through that entry would be in place with that mode. So
+    save() makes a part file of its own, new and with mode 0600: the entry keeps its bytes, the saved file holds
+    the new text with mode 0600, and no part file of the save stays."""
+    path, planted = tmp_path / f"{SYNC}.token", tmp_path / f"{SYNC}.token.part"
+    planted.write_bytes(b"what was there before the save\n")
+    planted.chmod(0o644)
+    assert tool.save(path, "the new text\n") == path
+    assert sorted(entry.name for entry in tmp_path.iterdir()) == [path.name, planted.name]
+    assert (path.read_bytes(), planted.read_bytes()) == (b"the new text\n", b"what was there before the save\n")
+    if os.name != "nt":  # on Windows the file mode has no effect
+        assert [stat.S_IMODE(entry.stat().st_mode) for entry in (path, planted)] == [0o600, 0o644]
+
+
+@pytest.mark.parametrize("target", ["a file outside the folder", "a missing file outside the folder"])
+def test_a_save_does_not_follow_a_part_entry_that_is_a_link(tool, tmp_path, target):
+    """Section 4.2. A write to an entry <name>.part that is a symbolic link goes to the link's target. save() opens
+    no entry that was in the folder, so a file outside the folder keeps its bytes and a missing one stays missing:
+    neither gets the new text, which can be a token or a password. The saved file is a plain file, because the tool
+    moves its own part file into place and leaves the link where it was."""
+    folder, outside = tmp_path / "gitea", tmp_path / "outside"
+    folder.mkdir()
+    kept = b"what was there before the save\n" if target == "a file outside the folder" else None
+    if kept:
+        outside.write_bytes(kept)
+    path, planted = folder / f"{SYNC}.token", folder / f"{SYNC}.token.part"
+    try:
+        planted.symlink_to(outside)
+    except OSError:
+        pytest.skip("this machine cannot make links")
+    assert tool.save(path, "the new text\n") == path
+    assert (outside.read_bytes() if outside.exists() else None) == kept
+    assert planted.is_symlink() and not path.is_symlink() and path.read_bytes() == b"the new text\n"
+
+
+def test_a_save_makes_a_new_part_file_beside_the_file_and_leaves_none(tool, monkeypatch, tmp_path):
+    """Section 4.2. The part file of a save is in the folder of the saved file, so the move into place stays in one
+    folder. Its name starts with the name of the file and ends in .part, so a person who finds one after a killed
+    run knows which file it was for. Each save has a part file with another name, also a second save of one file.
+    After a save that works the folder holds the saved file and no part file."""
+    parts, replace = [], os.replace
+
+    def watched(part, path):
+        parts.append(Path(part))
+        replace(part, path)
+
+    monkeypatch.setattr(os, "replace", watched)
+    path = tmp_path / f"{SYNC}.token"
+    for text in ("the first text\n", "the new text\n"):
+        assert tool.save(path, text) == path and path.read_bytes() == text.encode()
+    assert len(set(parts)) == 2 and {part.parent for part in parts} == {tmp_path}
+    assert all(re.fullmatch(rf"{SYNC}\.token\..+\.part", part.name) for part in parts)
+    assert [entry.name for entry in tmp_path.iterdir()] == [path.name]
+
+
+def test_a_save_writes_the_text_in_utf_8(tool, monkeypatch, tmp_path):
+    """Section 4.2. The saved file holds the text in UTF-8, whatever the encoding of the machine's locale is. The
+    token files and the digest file hold ASCII text, so this test has a text with three characters outside ASCII.
+    Where the locale is UTF-8, the bytes do not show a save that names no encoding, so the test also reads the
+    encoding that save() asks for."""
+    asked, real = [], os.fdopen
+
+    def recorded(*args, **kwargs):
+        asked.append(kwargs.get("encoding"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(os, "fdopen", recorded)
+    text = "caf\u00e9 \u4e2d \U00010348\n"
+    assert tool.save(tmp_path / f"{SYNC}.token", text).read_bytes() == text.encode("utf-8") and asked == ["utf-8"]
+
+
+def test_a_save_whose_write_fails_leaves_no_part_file(tool, tmp_path):
+    """Section 4.2. A write that fails ends the save before the move. Here the text has a character that UTF-8
+    cannot hold, which stands in for a write that the system fails. save() removes its part file, which can hold a
+    part of a token, and raises the error of the write. The folder stays empty."""
+    with pytest.raises(UnicodeEncodeError):
+        tool.save(tmp_path / f"{SYNC}.token", "a text with \ud800 in it\n")
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_save_whose_move_and_removal_both_fail_raises_the_error_of_the_move(tool, monkeypatch, tmp_path):
+    """Section 4.2. After a move that fails, save() removes its part file. When the system refuses that removal too,
+    the caller gets the error of the move, which came first, and the part file stays in the folder. save() asks for
+    the removal of that file once."""
+    removals = []
+
+    def refused(part, path):
+        raise PermissionError("the move was refused")
+
+    def in_use(part):
+        removals.append(Path(part))
+        raise PermissionError("the file is in use")
+
+    monkeypatch.setattr(os, "replace", refused)
+    monkeypatch.setattr(os, "unlink", in_use)
+    with pytest.raises(PermissionError, match="the move was refused"):
+        tool.save(tmp_path / f"{SYNC}.token", "the new text\n")
+    left = list(tmp_path.iterdir())
+    assert len(left) == 1 and re.fullmatch(rf"{SYNC}\.token\..+\.part", left[0].name) and removals == left
+
+
+def test_a_save_in_a_folder_that_refuses_a_new_file_raises_after_one_open(tool, monkeypatch, tmp_path):
+    """Section 4.2. A folder can refuse a new file, as one does whose access list denies it. save() opens its part
+    file once and raises the error of that open, the same object. After such an error tempfile.mkstemp of Python
+    3.11 and 3.12 tries a next name on Windows, up to 2,147,483,647 times. Here each open of a part file is refused,
+    and a second open ends the test with another error. The one open asks for a new file for writing (O_WRONLY,
+    O_CREAT and O_EXCL) with mode 0600."""
+    opened, real, error = [], os.open, PermissionError(13, "Permission denied", "the part file")
+
+    def refused(path, *args, **kwargs):
+        if not str(path).endswith(".part"):
+            return real(path, *args, **kwargs)
+        opened.append((args, kwargs))
+        if len(opened) > 1:
+            raise AssertionError("save() opened a second part file")
+        raise error
+
+    monkeypatch.setattr(os, "open", refused)
+    with pytest.raises(PermissionError) as caught:
+        tool.save(tmp_path / f"{SYNC}.token", "the new text\n")
+    assert caught.value is error
+    assert opened == [((os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), {})] and list(tmp_path.iterdir()) == []
+
+
+def test_a_save_whose_part_name_is_taken_raises_and_leaves_that_file(tool, monkeypatch, tmp_path):
+    """Section 4.2. The name of the part file is random, and the open asks for a new file. Here a file of the folder
+    has the name that save() draws. save() raises, and that file keeps its bytes and stays in the folder: the tool
+    writes through no file that was there before, also when it draws that file's name."""
+    monkeypatch.setattr(tool.secrets, "token_hex", lambda size: "0" * (2 * size))
+    planted = tmp_path / f"{SYNC}.token.{'0' * 16}.part"
+    planted.write_bytes(b"what was there before the save\n")
+    with pytest.raises(FileExistsError):
+        tool.save(tmp_path / f"{SYNC}.token", "the new text\n")
+    assert [entry.name for entry in tmp_path.iterdir()] == [planted.name]
+    assert planted.read_bytes() == b"what was there before the save\n"
+
+
+@pytest.mark.parametrize("entry", ["a plain file", "a link to a file outside the folder"])
+def test_a_setup_run_puts_no_secret_into_a_part_entry_that_was_in_the_folder(world, tmp_path, entry):
+    """Steps 5 to 7. A setup run saves the password of crew-owner, the four role tokens and the digest file. Here
+    the folder holds an entry <name>.part for each of the six names before the run: a plain file, or a link to a
+    file outside the folder. The run ends with exit code 0. Each entry is still there, and each plain file and each
+    link target holds what it held before the run, so none holds a token or the password. Each saved file is a
+    plain file."""
+    folder, outside = config.GITEA_DIR, tmp_path / "outside"
+    names = [f"{OWNER}.password", *(f"{role}.token" for role in ROLES), "token-digests"]
+    folder.mkdir()
+    outside.mkdir()
+    for name in names:
+        holder = folder / f"{name}.part" if entry == "a plain file" else outside / name
+        holder.write_bytes(b"what was there before the run\n")
+        if entry != "a plain file":
+            try:
+                (folder / f"{name}.part").symlink_to(holder)
+            except OSError:
+                pytest.skip("this machine cannot make links")
+    assert run(world) == 0
+    assert sorted(path.name for path in folder.iterdir()) == sorted(names + [f"{name}.part" for name in names])
+    held = {path.read_bytes() for path in [*folder.glob("*.part"), *outside.iterdir()]}
+    assert held == {b"what was there before the run\n"}
+    assert not any((folder / name).is_symlink() for name in names)
 
 
 def test_a_second_run_makes_nothing(world):
@@ -1088,10 +1338,11 @@ def test_an_owner_account_with_no_password_line_stops_the_tool(world):
 @pytest.mark.parametrize("fault", ["a move that the system refuses", "Ctrl-C at the move"])
 def test_an_owner_account_whose_password_was_not_saved_is_deleted_and_made_again(world, fault):
     """Step 5. The account command makes the account before the tool saves its password. Here the first run cannot
-    move crew-owner.password into place, or Ctrl-C comes there. It runs the delete command for the account that it
-    made, with stdout dropped, says the exit code of that command and ends with exit code 1. An account that stays
-    would read as `there` in the next run, with a password that nobody has. The second run makes the account again:
-    the file holds the password that the server has now, and no part file stays."""
+    move crew-owner.password into place, or Ctrl-C comes there. It removes the part file of that save: the name of a
+    part file is new in each run, so no later run would remove one that stays. It runs the delete command for the
+    account that it made, with stdout dropped, says the exit code of that command and ends with exit code 1. An
+    account that stays would read as `there` in the next run, with a password that nobody has. The second run makes
+    the account again: the file holds the password that the server has now, and no part file stays."""
     replace = os.replace
 
     def refused(source, target):
@@ -1108,6 +1359,7 @@ def test_an_owner_account_whose_password_was_not_saved_is_deleted_and_made_again
         "FAIL interrupted" if fault == "Ctrl-C at the move" else "FAIL PermissionError: the move was refused"]
     assert (last["args"], last["stdout"]) == ([*IN, "gitea", "admin", "user", "delete", "--username", OWNER], False)
     assert OWNER not in world.server.accounts
+    assert list(config.GITEA_DIR.iterdir()) == []  # the save that failed left no part file
     world.patch.setattr(os, "replace", replace)
     assert run(world) == 0
     password, lines = world.docker.passwords[OWNER], world.screen()
@@ -1454,14 +1706,20 @@ def test_a_failed_delete_of_an_old_admin_token_does_not_end_the_deletes(world, a
 
 def test_the_digest_file_holds_the_sha256_of_each_role_token(world):
     """Step 7. The digest file has one line for each role, in the order of the roles: the sha256 of the role's 40
-    token characters. The runner reads it in place of a token. The tool writes it on each run, also on a run that
-    made no token."""
+    token characters. The runner reads it in place of a token. A setup run that gets as far as this step writes it,
+    also when the run made no role token: when the file is missing, and over a file that is there with other
+    content, which is what the FAIL line of a check run's digest stop tells a person to do. Here that content is an
+    empty file, the digest of no role token, the line of the first role alone, and four digests of other tokens."""
     assert run(world) == 0
     path = config.gitea_digests()
     wanted = "".join(digest(world.of(role)[0]) + "\n" for role in ROLES).encode()
     assert path == config.GITEA_DIR / "token-digests" and path.read_bytes() == wanted
     path.unlink()
     assert run(world) == 0 and path.read_bytes() == wanted
+    for other in (b"", digest("no role token").encode() + b"\n", wanted.splitlines(keepends=True)[0],
+                  "".join(digest(f"{number:040x}") + "\n" for number in range(4)).encode()):
+        path.write_bytes(other)
+        assert run(world) == 0 and path.read_bytes() == wanted
 
 
 def test_the_digest_of_a_new_token_is_on_disk_before_its_token_file(world, monkeypatch):
@@ -1532,6 +1790,89 @@ def test_check_mode_makes_nothing_of_the_kept_setup(world, state):
         assert len(world.pushes) == pushes
 
 
+@pytest.mark.parametrize("file", ["no file", "an empty file", "the digests of other tokens",
+                                  "the four digests in one line", "no digest of the token of crew-author"])
+def test_check_mode_stops_before_the_admin_token_when_the_digest_file_lacks_a_role_token(world, file):
+    """Section 5.1. The runner knows a role token by its digest alone. So a check run stops
+    when the runner's read of the digest file does not give the sha256 of each of the four kept tokens: with no
+    file, with an empty file, with the digests of other tokens, with the four digests in one line, which that read
+    does not take, and with a file that lacks the line of one role. The line names each role whose digest is
+    missing, in the order of the roles, and it holds no token and no digest. The stop comes before the admin token
+    command: the run sends the health request only, pushes nothing and writes no file of the operator's Gitea
+    folder."""
+    assert run(world) == 0
+    world.screen()
+    ours = {role: digest(world.of(role)[0]) for role in ROLES}
+    if file == "no file":
+        config.gitea_digests().unlink()
+    else:
+        config.gitea_digests().write_text("".join(f"{line}\n" for line in {
+            "an empty file": [], "the digests of other tokens": [digest(f"{number:040x}") for number in range(4)],
+            "the four digests in one line": [" ".join(ours.values())],
+            "no digest of the token of crew-author": [ours[role] for role in ROLES if role != AUTHOR]}[file]),
+            encoding="utf-8", newline="\n")
+    files = {path.name: (path.read_bytes(), path.stat().st_mtime_ns) for path in config.GITEA_DIR.iterdir()}
+    docker, pushes, said = len(world.docker.calls), len(world.pushes), len(world.lines)
+    world.script = Script(world, expected(world))
+    world.patch.setattr(gitea, "_OPEN", world.script)
+    assert run(world, "--check") == 1
+    lines = world.screen()
+    absent = AUTHOR if file == "no digest of the token of crew-author" else ", ".join(ROLES)
+    assert lines == [
+        f"container {CONTAINER}: there",
+        f"FAIL token-digests does not give the digest of the token of {absent}, so the file does not let the runner "
+        "find that token in an agent's output: run the tool without --check, which writes the file again. Delete the "
+        "role token files first when you do not know what changed the file"]
+    # the mask changed no line, and the FAIL line has no run of hex characters as long as a token
+    assert world.lines[said:] == lines and not re.search("[0-9a-f]{40}", lines[-1])
+    assert world.keys(docker) == ["ps", "running"] and len(world.pushes) == pushes
+    assert [(request["account"], request["path"]) for request in world.script.requests] == [(None, "/api/healthz")]
+    assert {path.name: (path.read_bytes(), path.stat().st_mtime_ns) for path in config.GITEA_DIR.iterdir()} == files
+
+
+@pytest.mark.parametrize("form", ["another order", "CRLF line ends", "other lines between the digests"])
+def test_check_mode_takes_each_form_of_the_digest_file_that_the_runner_reads(world, form):
+    """Section 5.1. The test of the digest file is the runner's own read, which takes each line of 64 lower-case hex
+    characters. A file that gives the four digests in another order, with CRLF line ends or with other lines between
+    them serves the runner as well as the file of the setup run, so the check run goes on and ends with PASS."""
+    def change(world, table):
+        ours = config.gitea_digests().read_text(encoding="utf-8").split()
+        config.gitea_digests().write_bytes("".join({
+            "another order": [f"{line}\n" for line in reversed(ours)],
+            "CRLF line ends": [f"{line}\r\n" for line in ours],
+            "other lines between the digests": [f"{line}\n# a note\n\n{digest(line)}\n" for line in ours]}[form]
+        ).encode())
+
+    code, lines = check_run(world, change)
+    assert code == 0 and lines[-1] == "PASS"
+
+
+def test_a_load_of_the_tool_starts_no_process_and_imports_no_runner():
+    """Section 5.1. The tool reads the digest file with config.gitea_digest_set, the read that the runner uses. It
+    does not import the runner module for that read: the import of that module asks git for the commit of the
+    factory checkout. Here a new Python process loads the tool by its path, with a subprocess.Popen that records
+    each call and refuses it. The other tests of this file cannot show such an import, because the test setup
+    imports the runner module before them. The load does not run the code of a function, so the test also reads
+    the tool's source: no import in it, at any depth, names the lifecycle package."""
+    code = ("import importlib.util, json, subprocess, sys\n"
+            "started = []\n"
+            "def refuse(*args, **kwargs):\n"
+            "    started.append(str(args[0] if args else kwargs.get('args')))\n"
+            "    raise OSError('this test starts no process')\n"
+            "subprocess.Popen = refuse\n"
+            "spec = importlib.util.spec_from_file_location('gitea_setup', sys.argv[1])\n"
+            "spec.loader.exec_module(importlib.util.module_from_spec(spec))\n"
+            "print(json.dumps([started, 'ontofactory.lifecycle.runner' in sys.modules]))\n")
+    done = subprocess.run([sys.executable, "-I", "-B", "-c", code, str(ROOT / "tools" / "gitea_setup.py")],
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120,
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == [[], False]
+    source = ast.parse((ROOT / "tools" / "gitea_setup.py").read_text(encoding="utf-8"))
+    imports = [node for node in ast.walk(source) if isinstance(node, (ast.Import, ast.ImportFrom))]
+    assert len(imports) > 10 and not [node.lineno for node in imports if "lifecycle" in ast.dump(node)]
+
+
 def test_each_check_passes_on_the_expected_answers(world):
     """Section 5.3. On the answers of the real server each of the 15 checks prints its pass line with its facts, in
     the run order 1, 2, 3, 13, 4, 5, 6, 7, 8, 12, 9, 10, 11, then the removal of the scratch repository, then 15 and
@@ -1545,7 +1886,7 @@ def test_each_check_passes_on_the_expected_answers(world):
         "check 03 pass ports: 3000/tcp -> 127.0.0.1:3900 and no other. No claim about an SSH process in the container",
         "check 13 pass settings file: SECRET_KEY is set, and 9 of 9 other keys have the sent values",
         f"check 04 pass rule: 13 of 13 fields equal on {REPO} and on the scratch repository, and {REPO} is private "
-        "and has main",
+        "and has main, its default branch",
         "check 05 pass pushes to main: crew-sync forward 0, crew-author refused 1, crew-sync dropping push refused 1, "
         f"main is {commit('c1')[:12]}",
         "check 06 pass own review: approval 422, rejection 422, no review stored",
@@ -1579,11 +1920,15 @@ def test_each_check_passes_on_the_expected_answers(world):
     ("403 for the deleted admin token", "check 15 pass admin tokens: 1 found, 1 deleted, the run's token gets 403"),
     ("a stored rule with the five other fields empty or false",
      f"check 04 pass rule: 13 of 13 fields equal on {REPO} and on the scratch repository, and {REPO} is private and "
-     "has main")])
+     "has main, its default branch"),
+    ("main as the default target branch of the item repository",
+     f"check 04 pass rule: 13 of 13 fields equal on {REPO} and on the scratch repository, and {REPO} is private and "
+     "has main, its default branch")])
 def test_a_check_passes_on_each_answer_that_the_spec_allows(world, variant, line):
     """Section 5.3. Check 2 takes 401 for the repository list, check 9 takes the merge list's refusal for crew-sync
     and one more call after `Please try again later`, and check 15 takes 403 for the deleted admin token. Check 4
-    takes a stored rule that holds the five other fields as null, as an empty list or as false."""
+    takes a stored rule that holds the five other fields as null, as an empty list or as false, and an item
+    repository that has main as the default target branch of its pull requests."""
     def change(world, table):
         if variant == "/explore/repos 401":
             table[(None, "GET", "/explore/repos")] = [(401, None)]
@@ -1593,6 +1938,8 @@ def test_a_check_passes_on_each_answer_that_the_spec_allows(world, variant, line
             table[(BOARD, "POST", MERGE)] = [(405, {"message": "Please try again later"}), (405, MERGE_LIST)]
         elif variant == "403 for the deleted admin token":
             table[(ADMIN, "GET", "/version")][1] = (403, {"message": "token is required"})
+        elif variant == "main as the default target branch of the item repository":
+            table[(ADMIN, "GET", ITEM)][0][1]["default_target_branch"] = "main"
         else:
             rule_gives(merge_whitelist_teams=None, approvals_whitelist_teams=[], enable_bypass_allowlist=False,
                        bypass_allowlist_usernames=[], bypass_allowlist_teams=None)(world, table)
@@ -1670,10 +2017,23 @@ WRONG = {
        for field, value in RULE.items()},
     "an item repository that is not private": (
         4, f"{REPO} does not read as private (status 200)",
-        table_gives((ADMIN, "GET", ITEM), (200, {"name": REPO, "private": False}))),
+        table_gives((ADMIN, "GET", ITEM), (200, {"name": REPO, "private": False, "default_branch": "main"}))),
     "an item repository that the server does not show": (
         4, f"{REPO} does not read as private (status 404)",
         table_gives((ADMIN, "GET", ITEM), (404, {"message": "The target couldn't be found."}))),
+    "an item repository whose read gives no JSON object": (
+        4, f"{REPO} does not read as private (status 200)", table_gives((ADMIN, "GET", ITEM), (200, None))),
+    "an item repository whose default branch is not main": (
+        4, f"on {REPO} the default branch is not main",
+        table_gives((ADMIN, "GET", ITEM), (200, {"name": REPO, "empty": False, "private": True,
+                                                 "default_branch": "master"}))),
+    "an item repository whose read gives no default branch": (
+        4, f"on {REPO} the default branch is not main",
+        table_gives((ADMIN, "GET", ITEM), (200, {"name": REPO, "empty": False, "private": True}))),
+    "an item repository whose pull requests have another default target branch": (
+        4, f"on {REPO} the default target branch of pull requests is not main",
+        table_gives((ADMIN, "GET", ITEM), (200, {"name": REPO, "empty": False, "private": True,
+                                                 "default_branch": "main", "default_target_branch": "master"}))),
     "an item repository with no main": (
         4, f"{REPO} has no main on the server (status 404): run the tool without --check",
         table_gives((ADMIN, "GET", f"{ITEM}/branches/main"), (404, {"message": "The target couldn't be found."}))),
@@ -1825,6 +2185,35 @@ def test_a_check_fails_on_a_wrong_answer(world, case):
     assert "INTERNAL_TOKEN" not in text and not any(value in text for value in secrets(world))
     if case == "a token planted in a line of said":
         assert lines[1] == "Gitea *** answers on http://127.0.0.1:3900"
+
+
+@pytest.mark.parametrize("case", [
+    "an item repository that is not private", "an item repository that the server does not show",
+    "an item repository whose read gives no JSON object", "an item repository whose default branch is not main",
+    "an item repository whose pull requests have another default target branch"])
+def test_check_4_names_one_fault_of_the_item_repository_and_no_other(world, case):
+    """Check 4. The test of the wrong answers finds its fact as a part of the FAIL line. Here the fact of the table
+    is the whole line after the name of the check, so check 4 names that one fault and no other. An answer with
+    another status than 200, or one that is no JSON object, holds no setting of the repository: check 4 then says
+    that the repository does not read as private and names no branch fault, because nobody read its default branch.
+    A repository that is not private and has main as its default branch gets no branch fault either."""
+    _, fact, change = WRONG[case]
+    code, lines = check_run(world, change)
+    assert code == 1 and f"check 04 FAIL rule: {fact}" in lines
+
+
+def test_check_4_does_not_say_to_run_the_tool_beside_a_branch_fault(world):
+    """Check 4. For an item repository with no main, the line says to run the tool without --check, which pushes
+    main. A setup run stops at a branch fault before that push. So beside a branch fault the line names the missing
+    main and does not say to run the tool."""
+    def change(world, table):
+        table[(ADMIN, "GET", ITEM)] = [(200, {"name": REPO, "empty": False, "private": True,
+                                              "default_branch": "master"})]
+        table[(ADMIN, "GET", f"{ITEM}/branches/main")] = [(404, {"message": "The target couldn't be found."})]
+
+    code, lines = check_run(world, change)
+    assert code == 1 and (f"check 04 FAIL rule: on {REPO} the default branch is not main; {REPO} has no main on the "
+                          "server (status 404)") in lines
 
 
 @pytest.mark.parametrize("delete", [204, 403])

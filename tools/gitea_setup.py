@@ -19,12 +19,15 @@ With --check the tool makes nothing of that setup. It runs 15 checks on the runn
 for the checks that write, and prints one line for each check that ran and then PASS or FAIL.
 
 Each run makes one admin token, holds it in memory only, and deletes each token of the admin account at its end, also
-after a failure. A token stays after a delete that fails, which a FAIL line says, after Ctrl-C during those deletes,
-after a run that the system kills, and after an admin token command that makes a token and prints none that the tool
-can read. The next run deletes such a token. The tool prints through say() only, except for the usage text and the
-option errors of argparse, and say() masks each secret that the run made or read. It prints no token, no password, no
-key and no line of the server's settings file. Exit 0 after `done` or `PASS`, 1 after a FAIL line, 2 after an
-option that argparse refuses. Needs Docker and git (docs/configuration.md, "The local Gitea server").
+after a failure. A run that stops before it makes that token deletes none, as a --check run does when the container
+does not run, a token file is missing or the digest file does not give the digest of each token. A token stays after
+a delete that fails, which a FAIL line says, after Ctrl-C during those deletes, after a run that the system kills,
+and after an admin token command that makes a token and prints none that the tool can read. Such a token stays until
+a later run gets as far as those deletes and deletes it. The tool prints through say() only,
+except for the usage text and the option errors of argparse, and say() masks each secret that the run made or read.
+It prints no token, no password, no key and no line of the server's settings file. Exit 0 after `done` or `PASS`,
+1 after a FAIL line, 2 after an option that argparse refuses. Needs Docker and git (docs/configuration.md, "The
+local Gitea server").
 """
 
 from __future__ import annotations
@@ -214,12 +217,25 @@ def keep(token: str) -> str:
 
 
 def save(path: Path, text: str) -> Path:
-    """Write a file of the operator's Gitea folder: to <name>.part with mode 0600, then into place, so that a killed
-    run leaves no short file. The mode has no effect on Windows. Returns path."""
-    part = path.with_name(path.name + ".part")
-    part.touch(mode=0o600)
-    part.write_text(text, encoding="utf-8", newline="\n")
-    os.replace(part, path)
+    """Write a file of the operator's Gitea folder: to a part file beside it, then into place, so that a killed run
+    leaves no short file in place. The part file has a random name and mode 0600, and the open fails when a file has
+    that name (O_EXCL), so the tool writes through no file that was there before. After a write or a move that
+    fails, the tool removes the part file where the system lets it. A part file can stay after a run that the system
+    kills, and after Ctrl-C between its making and the write. The mode has no effect on Windows. Returns path."""
+    part = path.with_name(f"{path.name}.{secrets.token_hex(8)}.part")
+    # one open and no tempfile.mkstemp: where a folder refuses a new file, mkstemp of Python 3.11 and 3.12 tries
+    # up to 2,147,483,647 names on Windows before it raises
+    handle = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as out:
+            out.write(text)
+        os.replace(part, path)
+    except BaseException:  # Ctrl-C too
+        try:
+            os.unlink(part)
+        except OSError:
+            pass  # the first error is the one to report
+        raise
     return path
 
 
@@ -330,6 +346,9 @@ def role_accounts(admin: Gitea) -> list[str]:
         else:
             old.append(role)
         want((status, data), 200, f"step 4: GET /users/{role}")
+        if at(data, "is_admin") is not False:  # before the type: an administrator of any type gets this text
+            stop(f"step 4: is_admin of the account {role} is not false. The tool does not change that and deletes "
+                 "no role token, so each role token that is live stays live")
         if at(data, "type") != "Bot":
             stop(f"step 4: the account {role} is not of type Bot")
         say(f"account {role}: {'there' if role in old else 'made'}")
@@ -426,14 +445,30 @@ def new_repository(name: str) -> dict:
     return {"name": name, "private": True, "auto_init": False, "default_branch": gitea.BRANCH}
 
 
+def branch_fault(data: object) -> str:
+    """What the answer of a repository read has against the branch of the setup, or an empty text. The default
+    branch must be main. The default target branch of its pull requests must be main or not set, and the server
+    leaves that field out of the answer when it is not set. A null in that field reads as not set too."""
+    if at(data, "default_branch") != gitea.BRANCH:
+        return f"the default branch is not {gitea.BRANCH}"
+    if at(data, "default_target_branch") not in (None, gitea.BRANCH):
+        return f"the default target branch of pull requests is not {gitea.BRANCH}"
+    return ""
+
+
 def repository(admin: Gitea, repo: str) -> None:
-    """Step 9: the repository, found or made, and then read back. One that is not private stops the tool before
-    the teams, the rule and the first push: the tool makes no repository private that it finds."""
+    """Step 9: the repository, found or made, and then read back. One that is not private, or whose default branch
+    or default target branch is another one than main (branch_fault), stops the tool before the teams, the rule and
+    the first push: the tool changes none of these settings of a repository that it finds."""
     path = f"/repos/{gitea.ORG}/{repo}"
     state = find_or_make(admin, path, f"/orgs/{gitea.ORG}/repos", new_repository(repo))
-    if at(want(admin.call("GET", path), 200, f"step 9: GET {path}"), "private") is not True:
+    data = want(admin.call("GET", path), 200, f"step 9: GET {path}")
+    if at(data, "private") is not True:
         stop(f"step 9: the repository {gitea.ORG}/{repo} is not private, and the tool makes no repository private "
              "that it finds")
+    if fault := branch_fault(data):
+        stop(f"step 9: on the repository {gitea.ORG}/{repo} {fault}, and the tool changes no branch setting of a "
+             "repository that it finds")
     say(f"repository {gitea.ORG}/{repo}: {state}")
 
 
@@ -747,7 +782,8 @@ class Scratch:
 
     def rule(self) -> tuple[bool, str]:
         """Check 4: the stored rule, on the item repository and on the scratch repository, and the item repository
-        is private and has main. A setup run that stopped before its first push leaves a repository with no main."""
+        is private, has main on the server, and has main as its default branch and no other default target branch
+        (branch_fault). A setup run that stopped before its first push leaves a repository with no main."""
         wrong = []
         for where, repo in ((self.repo, self.repo), ("the scratch repository", self.name)):
             status, differ = stored_rule(self.admin, repo)
@@ -757,14 +793,17 @@ class Scratch:
         status, data = self.admin.call("GET", item)
         if status != 200 or at(data, "private") is not True:
             wrong.append(f"{self.repo} does not read as private (status {status})")
+        # a read that failed, or whose answer is no JSON object, shows no branch setting
+        if fault := branch_fault(data) if status == 200 and isinstance(data, dict) else "":
+            wrong.append(f"on {self.repo} {fault}")
         status, _ = self.admin.call("GET", f"{item}/branches/{gitea.BRANCH}")
-        if status == 404:
-            wrong.append(f"{self.repo} has no {gitea.BRANCH} on the server (status {status}): run the tool without "
-                         "--check")
+        if status == 404:  # a setup run stops at a branch fault before its push, so no advice beside one
+            wrong.append(f"{self.repo} has no {gitea.BRANCH} on the server (status {status})"
+                         + ("" if fault else ": run the tool without --check"))
         elif status != 200:
             wrong.append(f"the read of {gitea.BRANCH} on {self.repo} gave status {status}")
         return verdict("rule", f"{len(RULE)} of {len(RULE)} fields equal on {self.repo} and on the scratch "
-                       f"repository, and {self.repo} is private and has {gitea.BRANCH}", wrong)
+                       f"repository, and {self.repo} is private and has {gitea.BRANCH}, its default branch", wrong)
 
     def pushes(self) -> tuple[bool, str]:
         """Check 5: crew-sync moves main forward. The server refuses a push to main by crew-author and a push by
@@ -934,6 +973,12 @@ def check(path: Path) -> int:
     tokens = kept_tokens()
     if len(tokens) < len(gitea.ROLES):
         stop("a role token file is missing: run the tool without --check first")
+    # the read that the runner uses, so that the test is of what a new run's scan of an agent's output would have
+    digests = config.gitea_digest_set()
+    if absent := [role for role in gitea.ROLES if hashlib.sha256(tokens[role].encode()).hexdigest() not in digests]:
+        stop(f"{config.gitea_digests().name} does not give the digest of the token of {', '.join(absent)}, so the "
+             "file does not let the runner find that token in an agent's output: run the tool without --check, which "
+             "writes the file again. Delete the role token files first when you do not know what changed the file")
     failed: list[str] = []
 
     def line(number: int, run) -> None:

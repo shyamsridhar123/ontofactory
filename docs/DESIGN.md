@@ -390,8 +390,8 @@ A call that stops the run:
 
 - a call that is not counted (`metrics.counted`: no accounting record with all four token counts, a cost and raw events), because a lost sign-in or network would fail every later call the same way;
 - a call whose raw events hold a credential shape (each JSON escape of a line break or tab is read as a space, so a token at the start of a line is seen);
-- a call whose raw events hold a role token of the [local Gitea server](configuration.md#the-local-gitea-server) (the runner hashes each window of 40 lower-case hex characters and compares it with the digests in the operator's `gitea/token-digests`, so it holds no token);
-- with `[crew] repository` set, a call that could not be scanned for a role token because that file is missing or gives no digest;
+- a call whose raw events hold a role token of the [local Gitea server](configuration.md#the-local-gitea-server) (the runner hashes each window of 40 lower-case hex characters and compares it with the digests in the operator's `gitea/token-digests`, so it holds no token). The runner reads that file before each call and after it, and with `[crew] repository` set also when a run starts. It compares with each digest that it read in the same command (`ontofactory plan` or `ontofactory run`) or shift pass, so a call that changes or deletes the file hides no token whose digest an earlier read gave. A later command or shift pass has only the digests that the file gives then;
+- with `[crew] repository` set, a call at whose end that file is missing or gives no digest;
 - a call during which a file that the git guard watches changed (see below);
 - with `[engine] cell` on, a call during which any other file under `.git` changed, except the reflogs under `.git/logs/` and an index rewrite that keeps the staged entries. The cell works on a copy that has no `.git`, so a change there did not come through the cell.
 
