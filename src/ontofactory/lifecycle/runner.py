@@ -245,6 +245,7 @@ Answer:
 Approved by:
 """
 _CLEAN = object()  # a path git does not report as changed
+_JUNCTION = 0xA0000003  # the reparse tag of a junction, a mount point
 _UNLOGGED_ROUTE = ("{item} was routed before the factory log had a line for it, so no route line names its issue: "
                    "restart it from intake (--restart-from intake), which logs a route line before any lane label, "
                    "or run the work under a new item id")
@@ -1813,7 +1814,7 @@ class Runner:
             unread: list[str] = []
             keep = self._record_paths()
             self._put_back_own(before, [p for p in before if not _under(p, keep)])  # _undo may not have run
-            now = self._snapshot(unread)
+            now = self._snapshot(unread, links=False)
             left = sorted(p for p in {*before, *now, *unread} if not _under(p, keep)
                           and (p in unread or before.get(p, _CLEAN) != now.get(p, _CLEAN)))
             also = f". Still changed, or not readable: {_names(left)}" if left else ""
@@ -1826,7 +1827,7 @@ class Runner:
         so does one in the run record's folder."""
         gone = [f"{p}/" for p, way in links.items() if way != _way(self.repo / p)]
         keep = [*(p for p in links if not _under(f"{p}/", gone)), *self._record_paths()]
-        for link in self._git_links({*before, *self._snapshot()}):
+        for link in self._git_links({*before, *self._snapshot(links=False)}):
             if not _under(link, keep):
                 _remove(self.repo / link)
 
@@ -1866,13 +1867,14 @@ class Runner:
                 + ". Code that verify ran on the host can change them, and a person decides")
 
     # ------------------------------------------------------------ guards around agent runs
-    def _snapshot(self, unread: list[str] | None = None) -> _Snapshot:
+    def _snapshot(self, unread: list[str] | None = None, links: bool = True) -> _Snapshot:
         """Content of every path git reports as changed or untracked (ignored files and bytecode left out), of every
         ignored file under [project] protected_paths and [tests] heldout_paths: a script there may read one, as a
         sandbox script reads an ignored .env file (2026-12-05 review), so a stage that plants or changes one fails like
         any other; and of every file under [tests] heldout_paths as the file system finds it (_held_out_files), since
         git lists a repository of its own there as one folder (PR #112 review). A file or folder that cannot be read is
-        an error, or, given unread, its path goes into that list instead."""
+        an error, or, given unread, its path goes into that list instead. links=False leaves out _links_by_place() and
+        git's list of files, which only a snapshot from before a stage needs."""
         # --no-renames: a rename's old name is a second, bare field, and git marks the rename in either status column.
         proc = self._git_proc("status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames")
         if proc.returncode != 0:
@@ -1886,21 +1888,179 @@ class Runner:
         # ponytail: holds the bytes of every held-out file; keep digests instead if held-out folders grow large
         found = _Snapshot({**self._read_each(paths, unread), **self._held_out_files(unread)})
         found.ends = {p: _end(self.repo / p, fold=False) for p in (".", *_links_to(self.repo, filter(_encodes, found)))}
-        found.inodes = {end: _inode(end) for end in found.ends.values()}
+        found.inodes = {path: _inode(path) for end in found.ends.values() for path in (end, os.path.dirname(end))}
+        found.links, found.walked = self._links_by_place() if links else ({}, [])
+        # listed now, so that a put-back asks git nothing new: one call that fails would stop it
+        found.tracked = self._git("ls-files", "-z").split("\0") if links else []
         return found
+
+    def _links_by_place(self) -> tuple[dict[str, tuple[str, tuple[str, str] | None, str]], list[str]]:
+        """Each link and junction in the checkout's folders by its _place(), with its path from the checkout as git
+        spells it, its _way() and its _end(). git lists no junction, so only a look through the folders finds one that
+        leads to an empty folder or that .gitignore covers. A symbolic link is not followed, as git follows none. git
+        goes into a junction, so what one leads to outside the checkout is looked at too, unless git ignores it, and
+        those folders come with the links. A folder that cannot be read is in too, with None for its way, since it can
+        hold a link."""
+        # ponytail: lists every folder, ignored ones too, at each snapshot; keep the list between stages if it shows
+        found: dict[str, tuple[str, tuple[str, str] | None, str]] = {}
+        walked: list[str] = []
+        top = os.path.realpath(self.repo)
+        todo = [(top, "")]  # a folder, and its path from the checkout as git spells it
+        while todo:
+            folder, named = todo.pop()
+            try:
+                with os.scandir(folder) as listed:
+                    entries = list(listed)
+            except OSError:
+                found[_place(folder, top)] = named.rstrip("/"), None, ""
+                continue
+            for entry in entries:
+                if entry.name == ".git":
+                    continue
+                name = f"{named}{entry.name}"
+                # stat() reads the tag from the listing itself on Windows, so this costs no call for each file
+                if entry.is_symlink() or (os.name == "nt"
+                                          and entry.stat(follow_symlinks=False).st_reparse_tag == _JUNCTION):
+                    way, end = _way(Path(entry.path)), _end(entry.path)
+                    found[_place(entry.path, top)] = name, way, end
+                    # each folder once, and not one that holds the checkout, as a junction to its parent does
+                    if (way and way[1] == "junction" and os.path.isdir(end) and os.path.isabs(at := _place(end, top))
+                            and not _inside(at, walked) and not _inside(os.path.normcase(top), [end])
+                            and not self._ignored(name)):
+                        walked.append(at)
+                        todo.append((end, f"{name}/"))
+                elif entry.is_dir(follow_symlinks=False):
+                    todo.append((entry.path, f"{name}/"))
+        return found, walked
+
+    def _link_state(self, before: _Snapshot, q: str, through: str | None = None) -> str | None:
+        """What the link at q is now, next to what was there before the stage. None: the same link. "new": the stage
+        made it, or moved it over a file or a folder. "redirected": one was there, with another text or kind. "chain":
+        the same text, but it ends somewhere else. "moved": it was elsewhere, and nothing was in this place. "unknown":
+        nothing tells. through is a path of before that is q or behind it."""
+        path, top = self.repo / q, os.path.realpath(self.repo)
+        at, way = _place(path, top), _way(path)
+        if at in before.links:
+            _, had, end = before.links[at]
+            if had is None:
+                return "unknown"
+            if way and way[1] == had[1] and (_end(path) == end if end else way == had):
+                return None
+            return "chain" if way == had else "redirected"
+        unread = (str(f) in before.links and before.links[str(f)][1] is None for f in Path(at).parents)
+        if os.path.isabs(at) and not _inside(at, before.walked) or any(unread):
+            # before.ends has each link that was on the way to a path of before
+            had_one = os.path.normcase(q) in map(os.path.normcase, before.ends)
+            return "new" if through in before and not had_one else "unknown"
+        # git has no junction, and it lists a person's own symbolic link, so that one is in before. Its old path can
+        # still reach it, through a link that the stage made to where it is now. git or _restore() make such a link
+        # again only when git has it as it was, or it is held out
+        if any(had and had == way and (had[1] == "junction" or spelt in before)
+               and (_way(self.repo / spelt) != had
+                    or _place(self.repo / spelt, top) != key
+                    and not (spelt in before.tracked and spelt not in before or isinstance(before.get(spelt), _Link)))
+               for key, (spelt, had, _) in before.links.items()):
+            # over a file or a folder that was there, it goes all the same, so that this can come back
+            files = [*before.tracked, *(p for p, was in before.items() if was is not None or p.endswith("/"))]
+            return "new" if any(_under(p, [q]) for p in files) else "moved"
+        return "new"
+
+    def _changed_links(self, before: _Snapshot, paths: Iterable[str],
+                       through: Sequence[str] = ()) -> Iterator[tuple[str, str]]:
+        """Each link or junction above or in the place of one of paths that is not as before, with its _link_state(),
+        the outermost ones only: what is behind such a link is not in this place, so nothing there is judged. through
+        is as in _link_state(), among which each link finds its own."""
+        changed: list[str] = []
+        for q in _links_to(self.repo, filter(_encodes, paths)):  # sorted, so a link comes before those behind it
+            if not _under(q, changed):
+                state = self._link_state(before, q, next((p for p in through if p in before and _under(p, [q])), None))
+                if state:
+                    changed.append(f"{q}/")
+                    yield q, state
+
+    def _held(self, before: Mapping[str, object]) -> list[str]:
+        """The held-out paths and links of before: _restore() has the rules for them and for what is behind them."""
+        return [*self.config.tests.heldout_paths, *(p for p, was in before.items() if isinstance(was, _Link))]
+
+    def _new_junctions(self, before: _Snapshot, paths: Iterable[str]) -> dict[str, str]:
+        """Each junction that the stage made above or in the place of one of paths, with where it leads. The files
+        behind it can read as before, so no comparison of their content finds it."""
+        keep = [*self._record_paths(), *self._held(before)]
+        return {q: os.readlink(self.repo / q) for q, state in self._changed_links(before, paths)
+                if state == "new" and _way(self.repo / q)[1] == "junction" and not _under(q, keep)}
+
+    def _unlink_junctions(self, before: _Snapshot, paths: list[str],
+                          also: Iterable[str]) -> tuple[list[str], list[str], set[str]]:
+        """Before _restore() gets paths: git takes a junction for a folder, so a put-back would write and remove through
+        one above or in the place of one of paths or also (#117, items 9 and 10). A junction that the stage made goes,
+        never what it leads to. Returns paths, with each file that was behind such a junction and is not there now, then
+        the other links that are not as before, behind which nothing may be done, and those of them that must stay as
+        they are: one that was moved there, and one that another link leads somewhere else now."""
+        went, kept, stay = [], [], set()
+        for q, state in self._changed_links(before, (*paths, *also), paths):
+            # _restore() has the rules for a held-out link, and removes a symbolic link that a stage renamed there
+            renamed = (self.repo / q).is_symlink() and _under(q, self.config.tests.heldout_paths)
+            if isinstance(before.get(q), _Link) or renamed:
+                continue
+            if state == "new":
+                way = _way(self.repo / q)
+                if way is None:  # a junction that went just now, under another name
+                    went.append(q)
+                elif way[1] == "junction":  # git lists a new symbolic link, and _restore() removes it
+                    _remove(self.repo / q)
+                    went.append(q)
+            else:
+                kept.append(q)
+                if state in ("moved", "chain"):
+                    stay.add(q)
+        if went:
+            record = self._record_paths()  # what the runner wrote there since before stays
+            paths = sorted({*paths, *(p for p in {*before, *before.tracked} if p and _under(p, went)
+                                      and not _under(p, record) and not os.path.lexists(self.repo / p))})
+        return paths, kept, stay
+
+    def _unlink_stage_links(self, before: dict, p: str) -> None:
+        """Before a file is written or removed at p, remove each link that the stage put above p or in its place (#117,
+        item 10). That is also one in p's own place that the stage led elsewhere, so a person's link can come back as
+        a plain file. Any other link that was there and is not the same now, or that nothing tells about, stays, and so
+        does p. What is held out has rules of its own, and so does _put_back_held_out(), whose before is no
+        _Snapshot."""
+        if not isinstance(before, _Snapshot) or _under(p, self._held(before)):
+            return
+        for q in _links_to(self.repo, [p]):
+            path = self.repo / q
+            if not _is_link(path):  # it went with a link above it
+                continue
+            state = self._link_state(before, q, p)
+            if state == "new" or state == "redirected" and q == p:  # in p's own place, what goes is the stage's link
+                _remove(path)
+            elif state:
+                raise StageError(f"{q} is not the link that was there, so {p} stays as it is")
+
+    def _links_left(self, before: _Snapshot, kept: Iterable[str]) -> list[str]:
+        """Each link of kept that the stage itself redirected or moved and that still stands, and for a moved one the
+        place where it was."""
+        here = [q for q in kept if _is_link(self.repo / q) and self._link_state(before, q) in ("redirected", "moved")]
+        ways = [_way(self.repo / q) for q in here]
+        was = [spelt for spelt, had, _ in before.links.values() if had in ways and not _is_link(self.repo / spelt)]
+        return sorted({*here, *was})
 
     def _guard_paths(self, who: str, before: _Snapshot, allowed: Sequence[str] | None = None,
                      forbidden: Sequence[str] = (), exempt: Iterable[str] = ()) -> None:
         """Fail the stage, after restoring them, when the agents changed paths outside `allowed`
         (when given) or inside `forbidden` (other than `exempt`)."""
-        after = self._snapshot()
+        after = self._snapshot(links=False)
         changed = sorted(p for p in before.keys() | after.keys() if before.get(p, _CLEAN) != after.get(p, _CLEAN))
         bad = [p for p in changed if (not _under(p, allowed) if allowed is not None
                                       else _under(p, forbidden) and not _under(p, exempt))]
-        if bad:
+        # a new junction above a tracked file or a person's one can leave each file reading as before
+        made = self._new_junctions(before, [*before.tracked, *before]) if os.name == "nt" else {}
+        if bad := sorted({*bad, *made}):
             self._put_back_paths(before, after, bad)
             shown = ", ".join(bad[:8]) + (f" and {len(bad) - 8} more" if len(bad) > 8 else "")
-            raise StageError(f"the {who} changed paths this stage may not change: {shown}; they were restored")
+            led = "".join(f"; {q} was a junction to {to}, where what git ignores may still be"
+                          for q, to in made.items())
+            raise StageError(f"the {who} changed paths this stage may not change: {shown}; they were restored{led}")
 
     def _settle(self, item: Item, who: str, before: dict, upstream: str | None, cards: bytes | None,
                 calls: Sequence = (), **rules) -> tuple[list[int], list[int]]:
@@ -1916,7 +2076,7 @@ class Runner:
             try:
                 self._guard_paths(who, before, **rules)
             finally:
-                found = self._guard_cards(item, who, cards)
+                found = self._guard_cards(item, who, cards, before)
             if upstream_digest(self.repo) != upstream:
                 raise StageError(f"the {who} changed .ontofactory/upstream/, the snapshot route lines replay against "
                                  "and git does not track: restore it before any item routes again")
@@ -1948,12 +2108,14 @@ class Runner:
     def _undo(self, before: _Snapshot) -> None:
         """Put back every path an agent changed since the snapshot `before`, leaving the run record and the factory
         log, which the runner wrote since, as they are."""
-        after, keep = self._snapshot(), self._record_paths()
+        after, keep = self._snapshot(links=False), self._record_paths()
+        # a folder that a junction took the place of can read as before, so ask about each tracked file and a person's
         self._put_back_paths(before, after, sorted(
             p for p in before.keys() | after.keys()
-            if before.get(p, _CLEAN) != after.get(p, _CLEAN) and not _under(p, keep)))
+            if before.get(p, _CLEAN) != after.get(p, _CLEAN) and not _under(p, keep)),
+            also=[*before.tracked, *before])
 
-    def _put_back_paths(self, before: _Snapshot, after: _Snapshot, paths: list[str]) -> None:
+    def _put_back_paths(self, before: _Snapshot, after: _Snapshot, paths: list[str], also: Iterable[str] = ()) -> None:
         """_restore() paths, each changed between the snapshots before and after, and lose no file that the stage
         renamed. The old name of such a file can still read as before, through a link to the new name or, on Windows, by
         its old spelling. Then only the new name is in paths, and the content goes with it. So each of a person's files
@@ -1961,7 +2123,14 @@ class Runner:
         path, a person's own link too, that reads as before once _restore() is done. One that is gone comes back as a
         file (place), and new links on the way go. So does one that a link leads elsewhere now, one that is still as the
         stage left it, and one with a text that before has or that _restore() can have from HEAD. Any other text can be
-        what a person saved while this ran, and stays."""
+        what a person saved while this ran, and stays. A junction that the stage made goes before _restore()
+        (_unlink_junctions, which looks above the paths in also too). _restore() gets nothing behind a link that was
+        there before the stage and is not the same now, and the error names each one that the stage moved or
+        redirected, or behind which a change stays. It also gets nothing from a repository of its own that a junction
+        leads to. A person's link that has to stay as it is (stay) is not written, and a file behind it only where the
+        link still leads to it (_write_where_it_leads). Each of them, and each person's file behind a link that
+        _restore() got nothing behind, counts as lost when it does not read as before, and git keeps its text for the
+        error (_kept)."""
         def reads(p: str) -> bool:
             return _state_bytes(self.repo / p) == before[p]
 
@@ -1998,9 +2167,20 @@ class Runner:
         had = {p for p, was in before.items() if isinstance(was, bytes) and not _under(p, behind)}
         mine = {p for p in had - before.ends.keys() if after.get(p) == before[p] or p in paths or reads(p)}
         back, left, own = set(), {written(self.repo / p) for p in paths}, set()
+        kept, stay, unknown = [], set(), []
+        stopped = None
         try:
-            self._restore(before, paths)
+            # in here, so that a person's own files still come back when a junction cannot go
+            paths, kept, stay = self._unlink_junctions(before, paths, also)
+            # before has a repository of its own as one folder, so behind a junction nothing tells which files are new
+            unseen = [p for p in before if p.endswith("/") and _encodes(p) and _links_to(self.repo, [p])]
+            unknown = [p for p in paths if p not in unseen and _under(p, unseen)]
+            self._restore(before, [p for p in paths if p not in stay
+                                   and not _under(p, [*unseen, *(f"{q}/" for q in kept)])])
             own = before.keys()  # these came from before, so HEAD's text in one of them is a save
+        except BaseException as exc:
+            stopped = exc
+            raise
         finally:
             texts = {None, *(getattr(was, "content", was) for was in before.values())}
             with contextlib.suppress(OSError, StageError, subprocess.TimeoutExpired):  # git can be what failed
@@ -2010,6 +2190,8 @@ class Runner:
                 changed = {*self._git("diff", "--name-only", "-z", "--no-renames", "HEAD", "--").split("\0")}
                 texts |= {text for p, text in gits.items() if p not in changed}
             mine |= {*filter(reads, had - mine)}
+            # writing one of these back would take a link of a person's away, so what is behind it comes back below
+            mine = {p for p in mine if not _under(p, stay)}
             while wrong := [*filter(harmed, mine - back)]:  # once each, and again when a link went
                 wrong.sort(key=lambda p: (p in before.ends, p))  # a file can bring back what a link reads
                 for p in filter(harmed, wrong):  # asked again in its turn, since a person can save it before that
@@ -2033,8 +2215,81 @@ class Runner:
                             (folder / name).write_bytes(before[p])
                     except OSError:  # the others are still tried
                         left.add(written(folder / name))  # half a write, as on a full disk, is harm too
-        if lost := sorted(filter(harmed, back)):
-            raise StageError(f"the runner could not put back what a person had in {_names(lost)}")
+            # a link of a person's that has to stay can end elsewhere only since the way there changed, as when a stage
+            # moved the folder it leads to
+            led = {p for p in had if _under(p, stay)}
+            for p in filter(harmed, led):
+                with contextlib.suppress(OSError):
+                    self._write_where_it_leads(before, p)
+            # each person's text that is not back: what was to be written, and all behind a link that _restore() got
+            # nothing behind, held-out files too
+            astray = {p for p, was in before.items() if isinstance(was, bytes) and _under(p, kept)}
+            lost = sorted(filter(harmed, back | astray))
+            # an error skips the code below, so name what is behind a link here; other errors stay as they are
+            if stopped and (behind_links := [p for p in lost if p in astray]):
+                said = f"the runner could not put back what a person had in {self._kept(before, behind_links)}"
+                if not isinstance(stopped, Exception):
+                    stopped.add_note(said)  # Ctrl-C goes on up as it came
+                else:
+                    kind = "" if isinstance(stopped, StageError) else f"{type(stopped).__name__}: "
+                    raise StageError(f"{kind}{stopped}; {said}") from stopped
+        # what the stage changed behind a link that has to stay is not put back, so that link is named too
+        stays = sorted({*self._links_left(before, kept),
+                        *(q for q in stay if any(p not in before and _under(p, [f"{q}/"]) for p in paths))})
+        note = f"the stage moved or redirected {_names(stays)}, so the runner changed nothing through such a link"
+        if lost:
+            raise StageError(f"{note + ', and it' if stays else 'the runner'} could not put back what a person had in "
+                             f"{self._kept(before, lost)}")
+        if stays:
+            raise StageError(f"{note}: a person puts it right")
+        if unknown:
+            raise StageError(f"the runner left {_names(unknown)} as it is: a junction leads there, to what was a "
+                             "repository of its own, so nothing tells what is new in it")
+
+    def _blob(self, text: bytes) -> str | None:
+        """The id of a blob in which git now holds text, which nothing points to and no push sends, or None."""
+        with (contextlib.suppress(OSError, StageError, subprocess.TimeoutExpired),  # git or the disk can have failed
+              tempfile.TemporaryDirectory(prefix="ontofactory-kept-", ignore_cleanup_errors=True) as tmp):
+            (file := Path(tmp, "text")).write_bytes(text)
+            return self._git("hash-object", "-w", "--no-filters", "--", str(file))
+        return None
+
+    def _kept(self, before: _Snapshot, paths: Sequence[str]) -> str:
+        """paths for an error, each with the command that prints what it had before the stage (_blob). Where those do
+        not all fit in the stage evidence, one more blob lists them."""
+        said = [f"{p} (git cat-file -p {blob} prints it)" if (blob := self._blob(before[p])) else p for p in paths]
+        if len(", ".join(said)) > 1200 and (listed := self._blob("\n".join(said).encode(errors="replace"))):
+            return f"{_names(paths)}; git cat-file -p {listed} lists each with the command that prints it"
+        return _names(said, 1200)
+
+    def _write_where_it_leads(self, before: _Snapshot, p: str) -> None:
+        """Write p's text from before where a person's link on the way to it leads now, when that is still their file:
+        the same path, in the checkout as it is now, or the same folder, which a stage can move and leave a link to,
+        told by its inode. A link of the stage's goes first only when nothing else is reached through it: one on the
+        way that leads to nothing or to an empty folder, or a file link in p's place."""
+        q = next(q for q in (p, *map(str, PurePosixPath(p).parents)) if q in before.ends)  # the last is "."
+        if not before.ends[q]:
+            return  # Windows cannot tell where it led
+        old, top = Path(before.ends[q]) / PurePosixPath(p).relative_to(q), Path(before.ends["."])
+        here = Path(_end(self.repo, fold=False)) / old.relative_to(top) if old.is_relative_to(top) else old
+        folder = next((f for f in old.parents if str(f) in before.inodes), None)  # the link's end, or what holds it
+
+        def resolved(path: Path) -> Path:
+            """path with the links to its folder followed, which Windows leaves in the path to a missing file."""
+            return Path(_end(path.parent, fold=False) or path.parent) / path.name
+
+        def theirs(file: Path) -> bool:
+            return file == here or folder is not None and any(
+                f / old.relative_to(folder) == file and _inode(f) == before.inodes[str(folder)] for f in file.parents)
+
+        for link in reversed(old.parents):  # before.ends had each link followed, so a link here is a new one
+            if _is_link(link) and (not link.exists() or link.is_dir() and not any(link.iterdir())):
+                _remove(link)
+        if _is_link(spot := resolved(old)) and theirs(spot):
+            _remove(spot)
+        if (end := _end(self.repo / p, fold=False)) and theirs(file := resolved(Path(end))):
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(before[p])
 
     def _rule_files(self) -> tuple[dict[str, bytes | None], list[str]]:
         """Each .gitignore in the checkout by path, with its content, whether git sees it or not (None for a link,
@@ -2092,8 +2347,11 @@ class Runner:
             folder, link = f"{p.rstrip('/')}/", _is_link(self.repo / p)  # git lists a repository of its own as p/
             names = self._git_proc("ls-tree", "-r", "-z", "--name-only", f"HEAD:{p}").stdout.split("\0")
             files = {folder + name for name in names if name}
-            fresh[p] = put = {q for q in files if not _under(f"{q}/", [f"{h}/" for h in held])}
-            if put != files:  # one by one, else git puts a file or a folder in the place of a held-out link
+            # git also writes through a junction below a folder, so nothing goes behind one that has to stay
+            above = {PurePosixPath(f).parent.as_posix() for f in files} if isinstance(before, _Snapshot) else ()
+            stale = [f"{q}/" for q, state in self._changed_links(before, above) if state != "new"]
+            fresh[p] = put = {q for q in files if not _under(f"{q}/", [*(f"{h}/" for h in held), *stale])}
+            if put != files:  # one by one, else git puts a file or a folder in the place of such a link
                 from_git[p] = sorted(put)
             # then what a person had there, which can read as before through a link to where the folder is now
             paths = sorted({*paths, *(q for q in before if q in put or link and _under(q, [folder]))})
@@ -2105,13 +2363,17 @@ class Runner:
         contents = {*had.values()}
         moved: dict[bytes | None, str] = {}  # by content that a person had, the new name that a stage gave it
 
+        def theirs(p: str) -> bool:
+            """The link at p is the one that was there before the stage, which never goes."""
+            return isinstance(before, _Snapshot) and _is_link(self.repo / p) and not self._link_state(before, p)
+
         def take_away(p: str) -> None:
             if p in before:  # what a person had deleted, when it is in the way of a link
                 goes = before[p] is None and _under(p, behind)
             else:  # what is new
                 goes = head[p] != "blob"
             # git lists the files behind a junction and never the junction, so one in the place of p is new
-            if goes or p not in links and (_way(self.repo / p) or ("", ""))[1] == "junction":
+            if (goes or p not in links and (_way(self.repo / p) or ("", ""))[1] == "junction") and not theirs(p):
                 if (content := _state_bytes(self.repo / p)) in contents:
                     moved[content] = p
                 _remove(at(p))
@@ -2137,6 +2399,7 @@ class Runner:
             was = before.get(p)
             if p in head:
                 for q in from_git.get(p, ()):
+                    self._unlink_stage_links(before, q)  # git writes through a junction
                     at(q)
                     # q as written, never a pattern (z[1].txt also matches z1.txt). The flag, not :(literal): with a
                     # Bend lease _git_proc already passes it, and git then takes :(literal) as part of the name.
@@ -2148,7 +2411,9 @@ class Runner:
             elif was is None and not _under(p, [*behind, *below]):
                 # what is not there went under another name, and nothing has to stop here
                 if os.path.lexists(self.repo / p) and (p in changed or not _is_link(self.repo / p)):
-                    _remove(at(p))
+                    self._unlink_stage_links(before, p)  # else this goes through one that the stage put above p
+                    if not theirs(p):
+                        _remove(at(p))
             elif p in links and was.way != _way(self.repo / p):
                 link, (leads_to, kind) = at(p), was.way
                 if kind == "junction":
@@ -2160,6 +2425,7 @@ class Runner:
                 # else it goes through a link that git has and that came back with its folder
                 if _is_link(self.repo / p) and any(_under(q, [p]) for back in fresh.values() for q in back):
                     _remove(at(p))
+                self._unlink_stage_links(before, p)
                 at(p, write=True).parent.mkdir(parents=True, exist_ok=True)
                 (self.repo / p).write_bytes(was)
 
@@ -2248,13 +2514,17 @@ class Runner:
     def _cards_bytes(self, item: Item) -> bytes | None:
         return _read_bytes(self._spec_dir(item) / CARDS_FILE)
 
-    def _guard_cards(self, item: Item, who: str, before: bytes | None) -> tuple[list[int], list[int]]:
+    def _guard_cards(self, item: Item, who: str, before: bytes | None,
+                     snapshot: _Snapshot) -> tuple[list[int], list[int]]:
         """Existing cards must come out of an agent stage exactly as they went in (else the file is
         restored and the stage fails); answers and approvers on new cards are emptied, because only
-        a person answers a card. Returns (new card numbers, numbers whose answers were emptied)."""
+        a person answers a card. snapshot is the checkout from before the stage. Returns (new card numbers, numbers
+        whose answers were emptied)."""
         from ..pdd.intent import clear_answers, parse_cards
 
         path = self._spec_dir(item) / CARDS_FILE
+        # first, since a link that the stage made can pass the path guard, and this writes the cards
+        self._unlink_stage_links(snapshot, f"{self._spec_rel(item)}/{CARDS_FILE}")
         after_raw = _read_bytes(path)
         after_text = after_raw.decode("utf-8-sig", errors="replace") if after_raw is not None else ""
         old = parse_cards(before.decode("utf-8-sig", errors="replace") if before is not None else "")
@@ -3381,9 +3651,12 @@ def _entry_state(path: Path) -> bytes | None:
 def _links(root: Path) -> list[str]:
     """The paths under root that are symbolic links or junctions, relative to root with forward slashes; a linked
     directory is listed, never entered."""
-    junction = getattr(os.path, "isjunction", lambda _: False)  # Python 3.12 and later
-    return sorted(Path(folder, name).relative_to(root).as_posix() for folder, dirs, files in os.walk(root)
-                  for name in (*dirs, *files) if os.path.islink(Path(folder, name)) or junction(Path(folder, name)))
+    found: list[Path] = []
+    for folder, dirs, files in os.walk(root):
+        linked = [d for d in dirs if _is_link(Path(folder, d))]  # os.walk goes into a junction
+        found += [Path(folder, name) for name in (*linked, *files) if _is_link(Path(folder, name))]
+        dirs[:] = [d for d in dirs if d not in linked]
+    return sorted(p.relative_to(root).as_posix() for p in found)
 
 
 def _is_link(path: Path) -> bool:
@@ -3393,7 +3666,18 @@ def _is_link(path: Path) -> bool:
         found = os.lstat(path)
     except OSError:
         return False
-    return stat.S_ISLNK(found.st_mode) or getattr(found, "st_reparse_tag", 0) == 0xA0000003  # a mount point
+    return stat.S_ISLNK(found.st_mode) or getattr(found, "st_reparse_tag", 0) == _JUNCTION
+
+
+def _place(path: str | Path, top: str) -> str:
+    """Where path is on the disk: from the folder top when it is in it, so that it is the same after top has moved."""
+    at = os.path.normcase(os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path)))
+    return at.removeprefix(os.path.normcase(os.path.join(top, "")))
+
+
+def _inside(path: str, folders: Iterable[str]) -> bool:
+    """path is one of folders or in one, each as the disk spells it."""
+    return any(Path(path).is_relative_to(folder) for folder in folders)
 
 
 def _encodes(p: str) -> bool:
@@ -3436,10 +3720,14 @@ def _inode(path: str | Path) -> tuple[int, ...]:
 
 class _Snapshot(dict):
     """Runner._snapshot(). ends has the _end() of the checkout, as ".", and of each link or junction in the place of one
-    of the paths or above it, as the disk spells it. inodes has the _inode() of each of these ends."""
+    of the paths or above it, as the disk spells it. inodes has the _inode() of each of these ends and of the folder
+    that holds it. links and walked are Runner._links_by_place(), and tracked the files that git listed."""
 
     ends: dict[str, str]
     inodes: dict[str, tuple[int, ...]]
+    links: dict[str, tuple[str, tuple[str, str] | None, str]]
+    walked: list[str]
+    tracked: list[str]
 
 
 @dataclass(frozen=True)
