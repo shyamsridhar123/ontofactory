@@ -126,18 +126,164 @@ ontofactory run LFS-1 --repo ../larkspur-erp
 
 ## shift
 
-`shift` is one scheduled pass of the factory. It moves one item on at most and writes one line to `~/.ontofactory/shift.log`. It starts nothing when one of these is true:
+`shift` is one scheduled pass of the factory. It moves one item on at most and writes one line for the pass to `~/.ontofactory/shift.log`. With [`[crew] repository`](configuration.md) set, and not while `STOP` exists, it then tries to start the card program, [`crew`](#crew), and writes a second line for it, unless the shift is interrupted or ends with an error before that, or cannot write that line. It starts no item when one of these is true:
 
-- The [kill switch](configuration.md#operator-files), `~/.ontofactory/STOP`, exists. While it exists, `run` also starts no stage and no agent call.
+- The [kill switch](configuration.md#operator-files), `~/.ontofactory/STOP`, exists. While it exists, `run` also starts no stage and no agent call. The shift then does not start the card program, and the shift log gets no second line.
 - [`[intake] allow`](configuration.md) or `[engine] day_cap_usd` is not set, or in the [agent cell](architecture.md#guards-for-runs-with-no-person) `[engine] usd_per_mtok` is not set.
-- Another shift or a turn of the drill runner, `tools/drill_runner.py`, holds the lease, `~/.ontofactory/shift.lease`. In both cases, the shift log says that another shift holds the lease.
+- Another shift, a turn of the drill runner, `tools/drill_runner.py`, or a run of the card program holds the lease, `~/.ontofactory/shift.lease`. In each of these cases, the shift log says that another shift holds the lease.
 - The agent calls of the UTC day cost `[engine] day_cap_usd` or more. In the agent cell, the cost is the model gateway's meter when that is more than Claude Code's estimates.
 
-Otherwise it first takes a merged item from the run record whose next stage did not start or waits. The merge closed the issue of that item, so the issue list does not show it. Then it takes the oldest open `factory:go` issue that an allowed login opened, if the item of that issue is new, waits at a stage, or did not start its next stage. A new item gets the id `GH-<issue number>`. An item that waits for a person at decide or approve is checked again. If that run runs no other stage and the item still waits, the shift takes the next ready item in the same pass. While the clone has uncommitted changes to tracked files, the shift runs only the item of the branch that is checked out. A person answers decision cards on that branch, and decide commits the answers. An agent can also leave changes when its stage fails. Then the shift runs nothing until a person commits or undoes them. A failed stage waits for a person, so the shift does not take that item. `tools/shift_task.py` registers the shift with Task Scheduler, to run every 30 minutes. With `--probe-issue N`, it also registers the drill runner as a second task. That task runs every 30 minutes, 15 minutes after the shift. Each turn runs the [live drills](DESIGN.md#guards-for-runs-with-no-person) that are due.
+Otherwise it first takes a merged item from the run record whose next stage did not start or waits. The merge closed the issue of that item, so the issue list does not show it. Then it takes the oldest open `factory:go` issue that an allowed login opened, if the item of that issue is new, waits at a stage, or did not start its next stage. A new item gets the id `GH-<issue number>`. An item that waits for a person at decide or approve is checked again. If that run runs no other stage and the item still waits, the shift takes the next ready item in the same pass. While the clone has uncommitted changes to tracked files, the shift runs only the item of the branch that is checked out. A person answers decision cards on that branch, and decide commits the answers. An agent can also leave changes when its stage fails. Then the shift runs no item until a person commits or undoes them. A failed stage waits for a person, so the shift does not take that item. `tools/shift_task.py` registers the shift with Task Scheduler, to run every 30 minutes. With `--probe-issue N`, it also registers the drill runner as a second task. That task runs every 30 minutes, 15 minutes after the shift. Each turn runs the [live drills](DESIGN.md#guards-for-runs-with-no-person) that are due.
+
+With `[crew] repository` set, the shift starts the card program after the line of the pass is in the shift log, also after a pass that failed and after a pass that started no item, but not while `STOP` exists. A line of a pass that ends in `nothing starts`, for the lease or for the day cap, is about the pass. The `crew:` line after it says what the card program did. The exit code of `shift` is the code of the pass, unless an error or an interrupt ends the command. [`crew`](#the-line-in-the-shift-log) gives the forms of the second line.
 
 ```bash
 ontofactory shift --repo ../larkspur-erp
 ```
+
+## crew
+
+`crew` is the card program. One run reads the run record, [`factory-runs/lifecycle.json`](DESIGN.md#lifecyclejson), and writes one card for each item to the board of the [local Gitea server](configuration.md#the-local-gitea-server). A card is an issue in the repository `ontofactory/<name>` on that server, where `<name>` is [`[crew] repository`](configuration.md). A run writes what differs and nothing else: a card that equals the computed card costs no call.
+
+With `[crew] repository` set, [`shift`](#shift) tries to start `crew` as a child process after each pass whose line it wrote and printed, but not while `STOP` exists. A person can start it by hand too.
+
+```bash
+ontofactory crew --repo ../larkspur-erp
+```
+
+A run needs three things:
+
+- `[crew] repository` in the config of the branch that is checked out. With the key empty, `crew` prints `ontofactory crew: [crew] repository is empty: the card program is off` to stderr and exits with code 2.
+- The token of the account `crew-board`, in the file `~/.ontofactory/gitea/crew-board.token` of the operator's [`gitea/` folder](configuration.md#operator-files), where `tools/gitea_setup.py` saves it. When the file is missing or cannot be read, or its text, without the white space at its ends, is not 40 lower-case hex characters, `crew` prints `ontofactory crew: no token of crew-board in <folder>: run tools/gitea_setup.py` to stderr and exits with code 2. `<folder>` is the path of the `gitea/` folder. The run then sends no call and writes no line to its log, and the text holds no part of the token, unless the path of the `gitea/` folder holds it.
+- The 13 labels of the board on the repository, which `tools/gitea_setup.py` makes: one label `stage/<name>` for each of the 12 [stages](how-it-works.md#stages), and `needs/person`. By [the server's source](configuration.md#the-local-gitea-server), a label call with a name that the repository lacks gets the status 200 with that name dropped. So the run reads the answer, and a name that the call sent and that the answer lacks fails the item with `the server has no label <name>: run tools/gitea_setup.py`. A label that the card needs and carried when the run read the list, that the call did not send and that the answer no longer holds, fails no item: that is a person's change between the read and the call, and the next run adds the label again.
+
+A run takes two leases and holds both until its work on the items ends: first the shift lease, `~/.ontofactory/shift.lease`, then the checkout lease of the repository. It holds no lease while it writes the run line to its log. While it holds the shift lease, a shift pass starts no item and a drill runner turn runs no drill. It holds the checkout lease so that no run of the factory is in progress on that checkout while it reads the run record. A run that finds a lease taken sends no call. While the [kill switch](configuration.md#operator-files), `~/.ontofactory/STOP`, exists, a run sends no call either: it looks for the file before it takes a lease and again before each call.
+
+A run writes one file, its log. It writes nothing in the clone, in the run record or in the factory log, and it keeps no state file. Like each holder of the shift lease, it can make the lease file.
+
+### The card
+
+In this section, a stage is done when its status is passed or skipped. A human-lane item is an item whose route stage is done and whose route record names the human lane.
+
+| Part | What it holds |
+| --- | --- |
+| Title | The item id and the item title, with one space between them. Each run of white space is one space, with none at the ends, and the text is cut at 255 bytes of UTF-8, on a character boundary. |
+| Body | `item: <item id>` is always the first line, and a run finds the card of an item by it. Then come `GitHub issue: <URL>` and `GitHub pull request: <URL>`, each only when the run record holds that URL. Then comes `verified head: <commit>`, only while the verify stage has the status passed and the run record holds that commit. The last line is always `ontofactory crew writes this text, and writes it again when it differs. Put a note in a comment.`. |
+| Stage label | Exactly one label `stage/<name>`, for the stage at which the item stands. A human-lane item stands at route. Each other item stands at the first [stage](how-it-works.md#stages) that is not done, or at smoke, the last stage, when each stage is done. So an item with no stage record stands at intake, and no card stands at observe. |
+| `needs/person` | The card carries this label in four cases: the item is a human-lane item, the stage at which the item stands has the status failed, that stage is decide or approve and has the status waiting, or that stage has the status running. A run of the factory that died leaves the status running, and the shift passes over such an item until a person starts it again. A stage with another name that waits does not give the label, such as ci for a check or a stage that `STOP` or the day cap paused. A stage with no record does not give it, and neither does a failed stage after the stage at which the item stands. |
+| State | Closed when each stage is done and the item is no human-lane item. Each other card is open. A restart drops stage records, so the card of a restarted item is open again. |
+
+An item gets no card in two cases. Its id does not match `[A-Za-z0-9_][A-Za-z0-9_.-]*` in full, which gives `the item id is not of the form that the runner takes`. Or its title, its issue URL, its pull request URL, its route record or its metrics have another type than the run record gives them, which gives `the item has a field of the wrong type`. Each id that the runner takes or makes has that form, and a run record that a person edited can hold an item that gets no card. The run counts it as failed and sends no call for it. A Bend item gets a card as each other item does.
+
+### The calls of a run
+
+A run reads the list of the cards at most once, with `GET /repos/ontofactory/<name>/issues?state=all&type=issues` in pages of 50, up to the first empty page. Then it takes each item in the order of the run record and sends what differs. Each write is a call of its own, in this order:
+
+| Call | When | Wanted status |
+| --- | --- | --- |
+| `POST /repos/ontofactory/<name>/issues` with the title and the body | No card has the line of the item. | 201 |
+| `PATCH /repos/ontofactory/<name>/issues/<number>` with the state `open` | The card is closed and the computed state is open. | 201 |
+| The same `PATCH` with the body and the version of the card that the run read | The body differs. | 201 |
+| The same `PATCH` with the title | The title differs. | 201 |
+| `POST /repos/ontofactory/<name>/issues/<number>/labels` with each label that the card needs and lacks | The card lacks a label that it needs. | 200 |
+| `DELETE /repos/ontofactory/<name>/issues/<number>/labels/<label id>` | Once for each label of the card whose name starts with `stage/` or is `needs/person`, and that the card does not need. | 204 |
+| The same `PATCH` with the state `closed` | The card is open and the computed state is closed. | 201 |
+
+A status 409 for the body edit says that the version of the card is not the one that the run read. The item fails for this run, and the next run reads the card again. By the server's source, a body edit raises the version of a card, and a title edit, a label change and a state change do not. So a person's body edit between the read and the body edit of the run gives the 409, and a person's title edit, label change or state change in that time does not. The setup tool makes the stage labels exclusive. So the label call that adds the new stage label takes the old one off, and a move of the stage label alone costs one call.
+
+### The run line and the exit code
+
+A run that has its key and its token prints one line, the run line. The exit code goes with it.
+
+| Run line | Exit code |
+| --- | --- |
+| `STOP is set: no call` | 0 |
+| `the shift lease is taken: no call` | 0 |
+| `the checkout lease is taken: no call` | 0 |
+| `the run record cannot be read: <cause>: no call` | 1 |
+| `the list of cards failed: <what>: no write` | 1 |
+| `the list of cards ended: STOP is set: no write` | 0 |
+| `the list of cards ended: the limit of 90 s: no write` | 1 |
+| `<n> items: ...` with no failed item and no `ended at` part | 0 |
+| `<n> items: ...` with no failed item and `ended at <item>: STOP is set` | 0 |
+| Each other `<n> items: ...` line | 1 |
+| `the run failed: <error type>` | 1 |
+| `the log crew.log in <folder> cannot be opened: no call` | 1 |
+
+So `STOP` after a failed item gives 1. Exit code 2 is for a run with no key or no token, whose text is on stderr.
+
+The lines that end in `no call` are from a run that sent nothing. In `the run record cannot be read`, `<cause>` is the type and the text of the error, or `two items have the id <id>`. A run record that does not exist is a record with no item. `the log crew.log in <folder> cannot be opened: no call` is not in `crew.log`.
+
+The lines that end in `no write` are from a run that did not get through the list of the cards. In `the list of cards failed`, `<what>` is the client's text for a call that failed, or it says what is wrong with a row of the list: `a row of the list is no object`, or `a row of the list has no usable <field>` for the first field that is wrong. When the server does not answer, a run ends so after one call. `the list of cards ended` is from a run that found `STOP` or reached 90 s while it read the pages.
+
+`the run failed: <error type>` is from an error that no rule of the program names. The line gives the type of the error and not its text.
+
+A run that got as far as the items prints `<n> items: <a> made, <b> changed, <c> as they were`, where `<n>` is the count of the items in the run record. These parts follow when they apply:
+
+- `, <d> failed: <item> (<what>), <item> (<what>), <item> (<what>) and <k> more` names the first three failed items in the order of the run record. The log names each one.
+- `; ended at <item>: <reason>; <e> items not done` is there when the run ended before it was through the last item.
+- `; open cards with no item: #<number>, #<number>, #<number> and <k> more` names the three lowest numbers.
+
+| Count | What it counts |
+| --- | --- |
+| made | The run created the card, and each call for the item got the wanted answer. |
+| changed | The card was there, the run sent one write or more for it, and each got the wanted answer. |
+| as they were | The card equals the computed card, and the run sent no call for it. |
+| failed | A call for the item got an answer that is not the wanted one and not the status 401, or the item gets no card. The run sends no further call for the item and goes on with the next one. A failed item counts as failed only, also when the run created its card. |
+| not done | The item at which the run ended, and each item after it. That item can have a part of its calls. The next run compares again and sends the rest. |
+
+The five counts add up to `<n>`. `<what>` is `<METHOD> <path>: status <s>` for a refused call, a text that starts with `the answer to <METHOD> <path>` for an answer of another form than the wanted one, or the text of the rule that failed. `<reason>` is `STOP is set`, `the limit of 90 s`, `the server refused the token (status 401)`, or the client's text for a call with no answer. An item is named by its id. An item whose id is empty or no text is named `item <k>`, where `<k>` is its place in the run record, from 1. So is an item whose id is empty as a part of a line, such as an id that is only white space or only a NUL.
+
+A call with no answer ends the run, and so does the status 401. By the server's source, 401 is the answer to an issue call or a label call with a token that the server does not know. The item at which a run ends is one of the items not done, also when the run created its card. It does not count as failed.
+
+At a call of an item, each other answer that is not the wanted one fails that item only, the status 403 too. By the server's source, 403 is the answer to a write of an issue or of its labels with a token that lacks the scope for a write, and to such a write by an account without write access, and its cause can be one card. With a token that may read and may not write, each item that differs costs one refused call at each run.
+
+A run starts no item and no call once 90 s have passed since its start. Each socket operation of a call has a limit of 10 s.
+
+No line that a run prints or writes to its log holds the token of `crew-board`, unless the path of the operator's `gitea/` folder holds it. In the name of an item, in a `<what>`, in a `<reason>` and in the text of an error, the run replaces the token, and the form of it that a Basic header holds, with `***`. Then it makes the part one line and cuts it: the name of an item to 80 characters, each other part to 200. Each whole line of the [log](#the-log-of-the-card-program) goes through the same replacement once more before the run writes it, so a path of a call or a name of the repository folder that holds the token has `***` in its place there. `<folder>`, in `no token of crew-board in <folder>: run tools/gitea_setup.py` and in `the log crew.log in <folder> cannot be opened: no call`, is the path of the `gitea/` folder as it is, with no replacement and no cut. No line holds a header or the body of an answer. When the command catches an error while loading the config file, it prints the text of that error with no replacement and ends before a run starts.
+
+### The log of the card program
+
+The log is the file `~/.ontofactory/gitea/crew.log` of the operator's [`gitea/` folder](configuration.md#operator-files). A run opens it for append and does not make the folder. Each line starts with the UTC time, to the second, and the name of the repository folder:
+
+| Line | Written for |
+| --- | --- |
+| `<time> <folder name>: <METHOD> <path> <status>` | Each call of the list |
+| `<time> <folder name>: <METHOD> <path> <status> for <item>` | Each call of an item |
+| `<time> <folder name>: failed for <item>: <what>` | Each failed item, when it fails |
+| `<time> <folder name>: run: <run line>` | Each run that has its key, its token and its log, also a run that sends no call |
+
+Where the name of the repository folder or the path of a call holds the token of `crew-board`, or the form of it that a Basic header holds, a line has `***` in its place. But for that replacement, the folder name goes into a line as it is, so a folder name with a line break gives two lines. The path is the path of the call with its query, so each call line names the repository on the server. The status of a call with no answer is `-`, and so is the status of a call that ended with an error of another kind than the client's. A call that the run did not send has no line. A run writes the line of a call after the call ended and before it starts the next call. So a run that the shift ended at its limit leaves the lines that it wrote. The call that was in progress then has no line, and such a run can lack its run line. So can a run that a person interrupts, and the call that was in progress then has no line.
+
+When the line of a call or of a failed item cannot be written, the run sends no further call and ends with `the run failed: <error type>`, which is `the run failed: OSError` for a full disk. When the run line cannot be written, the printed line and the exit code stay as they are.
+
+### The line in the shift log
+
+A run by hand gets no line in the shift log. A run that the shift started gets one, unless the shift is interrupted before it writes that line or cannot write it. The shift writes the line of the pass first. Then it starts `crew`, waits for it for 120 s at most, writes `<time> <folder name>: crew: <line>` to the shift log and prints `crew: <line>`. It starts the child with `PYTHONUTF8=1` in its environment, with the null device as its input and, on Windows, with no console window. `<line>` is one of these:
+
+| `<line>` | When |
+| --- | --- |
+| The last line that is not empty in the last 65,536 bytes of the child's output, with each run of white space as one space, cut to 500 characters | The child ended in time and printed a line. After a run this is the run line. After exit code 2 it is the text on stderr, such as `ontofactory crew: no token of crew-board in <folder>: run tools/gitea_setup.py`. |
+| `exit code <n>, no output` | The child ended in time and printed nothing. |
+| `ended at its limit of 120 s` | The child did not end in time. The shift kills it, and its leases end with it. |
+| `could not run: <error type>` | The call that starts the child, waits for it and reads its output raised an error. After an error of the wait or of the read the child did start, so the card program may have run. |
+
+When the shift cannot write or print that line, it prints `crew: its line was not written to the shift log or was not printed: <error type>` to stderr. When it cannot write or print the line of the pass, it ends with that error and does not start `crew`.
+
+### What a person can change on the board
+
+A run computes each card from the run record again and writes what differs. So these changes of a person do not stay:
+
+- The body. A run writes the computed body again when the two differ. The last line of each body says so and tells a person to put a note in a comment.
+- The title. A run writes the computed title again when the two differ. By the server's source, each such title edit adds a comment to the card.
+- A label whose name starts with `stage/`, and the label `needs/person`. These names are the card program's. A run takes each such label off a card, but for the ones that the card needs. A label with another name stays.
+- The state. A run writes the state that it computes. So a person who closes a card that the run computes as open sees it open again after the next run.
+
+A run finds the card of an item by the first line of the body. A person who changes that line cuts the card off from its item, and the next run makes a second card for the item. The run line names the first card as an open card with no item while it is open. No line names it once it is closed. A body that a browser saved with `\r\n` line ends is still found.
+
+An open card with no item is an open issue that is the card of no item of the run record, and that carries a label whose name starts with `stage/` or has a body whose first line starts with `item: `. That is a card whose first line a person changed, the second card of an item, or the card of an item that the run record no longer holds. Where two cards have the same first line, the one with the lowest number is the card of the item. A run names no closed issue, and no issue of a person that has no `stage/` label and no such first line.
+
+[The local Gitea server](configuration.md#the-local-gitea-server) lists the limits of the card program.
 
 ## prove
 

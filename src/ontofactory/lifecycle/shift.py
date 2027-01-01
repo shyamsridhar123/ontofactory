@@ -2,7 +2,7 @@
 
     ontofactory shift --repo PATH
 
-Task Scheduler starts it (tools/shift_task.py registers the task). It starts nothing while the kill switch,
+Task Scheduler starts it (tools/shift_task.py registers the task). It starts no item while the kill switch,
 runner.STOP_FILE, exists; without [intake] allow or [engine] day_cap_usd, or in cell mode without [engine]
 usd_per_mtok; while another shift holds the lease, an OS lock on LEASE that ends with its process; or once the day's
 agent calls cost the day cap. Otherwise it runs the first ready item. Merged items come first, from the run record: the
@@ -12,13 +12,21 @@ stage (a run that STOP ended). A failed stage waits for a person, so the shift p
 person at decide or approve is run to check it again, and when that run ran no other stage and the item still waits
 there, the shift goes on to the next ready item in the same pass. While the clone has uncommitted changes to tracked
 files, such as a person's answers to decision cards or what an agent left when its stage failed, only the item of the
-branch checked out runs, so the shift may run nothing until a person commits or undoes them. The intake stage then
+branch checked out runs, so the shift may run no item until a person commits or undoes them. The intake stage then
 checks the issue in full, its labeler too (lifecycle/intake.py).
+
+With [crew] repository set, `ontofactory shift` starts the card program, `ontofactory crew`, as a child process after
+each pass: crew(). It does so after a pass that started no item and after a pass that failed too, and not while STOP
+exists. The card program runs in its own process: a shift loads neither it (lifecycle/crew.py) nor the client of the
+local Gitea server (engine/gitea.py).
 """
 
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
+import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -29,8 +37,12 @@ from .intake import GO_LABEL
 from .model import Item, load
 
 LEASE = Path.home() / ".ontofactory" / "shift.lease"
-LOG = Path.home() / ".ontofactory" / "shift.log"  # one line per pass, written by `ontofactory shift`
+# `ontofactory shift` writes it: one line for each pass, and a second line for the card program (cli.cmd_shift)
+LOG = Path.home() / ".ontofactory" / "shift.log"
 PERSON = ("decide", "approve")  # the stages that wait for a person (lifecycle/runner.py)
+# -P: the working folder of a shift can be the target checkout, where an agent writes files, so it stays off the path
+CREW = ("-P", "-m", "ontofactory", "crew")
+CREW_LIMIT_S = 120  # the shift kills the card program at this time, and its leases end with it
 
 
 @contextmanager
@@ -131,3 +143,29 @@ def shift(repo: Path, config: Config, make_runner=None) -> str:
             said = f"ran {item.id}: " + (f"{todo[0]} {stage.status if stage else 'not started'}" if todo else "done")
             break
         return (f"still waiting for a person: {', '.join(waiting)}; " if waiting else "") + said
+
+
+def crew(repo: Path) -> str | None:
+    """Run the card program on repo as a child process, wait for it up to CREW_LIMIT_S, and return what it said, in
+    one line; None, with no start, while STOP exists. The line is the last line of the child's output that is not
+    empty, read from the last 65,536 bytes of it, with each run of white space as one space and cut to 500
+    characters. The read goes through the open file that the child wrote to, so the line can be cut, mixed or lost
+    while a process that the child started still writes to the output. When what the function read holds no line
+    that is not empty, also after a lost line, it returns `exit code <n>, no output`. A child that runs to the limit
+    is killed, and the line names the limit."""
+    if runner_mod.STOP_FILE.exists():
+        return None
+    with tempfile.TemporaryFile() as out:  # a file, not a pipe: a process that the child started can hold a pipe open
+        proc = subprocess.Popen([sys.executable, *CREW, "--repo", str(repo)], env={**os.environ, "PYTHONUTF8": "1"},
+                                stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        try:
+            code = proc.wait(timeout=CREW_LIMIT_S)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+            return f"ended at its limit of {CREW_LIMIT_S} s"
+        out.seek(max(0, out.seek(0, os.SEEK_END) - 65536))
+        lines = [" ".join(line.split()) for line in out.read(65536).decode("utf-8", "replace").splitlines()]
+    said = [line for line in lines if line]
+    return said[-1][:500] if said else f"exit code {code}, no output"

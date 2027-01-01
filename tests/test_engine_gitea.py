@@ -21,8 +21,10 @@ from pathlib import Path
 
 import pytest
 
+from ontofactory import cli
 from ontofactory.engine import gitea
 from ontofactory.engine.gitea import Gitea, GiteaError
+from ontofactory.lifecycle.model import STAGES
 from ontofactory.lifecycle.runner import Runner
 
 TOKEN = "0a1b2c3d" * 5  # 40 hex characters, built from pieces so that this file holds no token
@@ -258,6 +260,43 @@ def test_request_raises_when_the_server_does_not_answer(fake_open):
         assert TOKEN not in printed and BASIC not in printed
 
 
+def test_the_reason_of_a_call_with_no_answer_holds_no_bare_token_and_no_bare_pair(fake_open):
+    """The reason can hold text that the server sent, such as a status line that http.client could not read. So after
+    the whole value of the header, its credential part is masked too, the text after its first space: the bare token
+    of a token header and the bare pair of a Basic header. Each occurrence is masked: a reason can hold the bare
+    token or the bare pair two times. A header with no space has no such part, and a call with no credential leaves
+    the reason as it is."""
+    for header, sent, masked in (
+            (f"token {TOKEN}", f"{TOKEN} and token {TOKEN}", "*** and ***"),
+            (f"Basic {BASIC}", f"{BASIC} and Basic {BASIC}", "*** and ***"),
+            (f"token {TOKEN}", f"{TOKEN} and {TOKEN}", "*** and ***"),
+            (f"Basic {BASIC}", f"{BASIC} and {BASIC}", "*** and ***"),
+            ("opaque", "opaque and more", "*** and more"),
+            (None, f"{TOKEN} and more", f"{TOKEN} and more")):
+        fake_open(http.client.BadStatusLine(f"the server sent {sent}"))
+        with pytest.raises(GiteaError) as raised:
+            gitea.request("GET", "/api/v1/version", header)
+        text = f"GET /api/v1/version: no answer from http://127.0.0.1:3900: the server sent {masked}"
+        assert str(raised.value) == text and raised.value.status is None
+
+
+def test_a_client_gives_each_request_its_time_limit_and_a_subclass_sets_another(fake_open):
+    """Gitea.timeout limits each socket operation of a call. It is 60 s, the default of request(), so the calls of
+    the setup tool keep their limit. The client of the card program is a subclass with a shorter one, and each of its
+    requests reaches the opener with that value, the pages of a list too."""
+    class Short(Gitea):
+        timeout = 10
+
+    fake = fake_open(*[answer({}), answer([{"id": 1}]), answer([])] * 2, answer({}), answer({}))
+    for client in (Gitea(TOKEN), Short(TOKEN)):
+        client.call("GET", "/version")
+        client.pages("/orgs/ontofactory/teams")
+    gitea.request("GET", "/api/healthz")
+    gitea.request("GET", "/api/healthz", timeout=5)
+    assert [timeout for _, timeout in fake.calls] == [60, 60, 60, 10, 10, 10, 60, 5]
+    assert Gitea.timeout == gitea.HTTP_TIMEOUT_S == 60
+
+
 def test_gitea_refuses_a_token_that_is_not_40_hex():
     """A Gitea token is 20 random bytes in lower-case hex. The error never holds the value, which can be a real
     token with a line break after it, as a token file has."""
@@ -446,6 +485,14 @@ def test_the_shared_names_are_fixed():
     assert gitea.ROLES == ("crew-board", "crew-sync", "crew-author", "crew-review-diff")
 
 
+def test_the_labels_of_a_board_are_the_twelve_stage_names_and_needs_person():
+    """The client holds a copy of the stage names, because it imports nothing from lifecycle. This test keeps the copy
+    in step with model.STAGES: one label stage/<name> for each stage, in the order of the stages, and then
+    needs/person. The setup tool makes these 13 labels, and the card program puts them on its cards."""
+    assert (gitea.STAGE_LABEL, gitea.PERSON_LABEL) == ("stage/", "needs/person")
+    assert gitea.LABELS == tuple("stage/" + name for name in STAGES) + ("needs/person",) and len(gitea.LABELS) == 13
+
+
 @pytest.mark.parametrize("repository, refspec, options", [
     ("ontofactory/demo", "c0ffee:refs/heads/main", ()),  # a second path part
     ("..", "c0ffee:refs/heads/main", ()),
@@ -529,17 +576,65 @@ print("ontofactory.lifecycle.runner" in sys.modules, sys.argv[2] in sys.modules)
 """
 
 
-def test_the_package_does_not_load_the_client():
-    """No module of the package imports the client. A new process shows it, because this process loads the client
-    for its own tests. The first value shows that the imports did load the runner."""
+def test_the_command_line_the_engine_package_the_lifecycle_package_and_the_shift_do_not_load_the_client():
+    """One module of the package imports the client: lifecycle/crew.py, the card program. The command line, the
+    engine package, the lifecycle package and the shift do not load the client when they load. A new process shows
+    it, because this process loads the client for its own tests. The first value shows that the imports did load the
+    runner."""
     proc = fresh_python(LOADS_CHILD, gitea.__name__)
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.split() == ["True", "False"]
 
 
-def test_no_source_file_of_the_package_imports_the_client():
-    """The same rule, read from the source: the process above loads about half of the package's modules, and it does
-    not see an import inside a function. This test does not see an import by a string, as importlib makes one."""
+SHIFT_CHILD = """
+import subprocess, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from ontofactory import cli
+from ontofactory.lifecycle import runner, shift
+
+folder = Path(sys.argv[2])
+shift.LOG, shift.LEASE, runner.STOP_FILE = folder / "shift.log", folder / "shift.lease", folder / "STOP"
+shift.shift = lambda repo, config: "the stand-in for the pass"
+starts = []
+
+class Child:
+    def __init__(self, argv, **kwargs):
+        starts.append(argv)
+        kwargs["stdout"].write(b"the stand-in for the card program")
+
+    def wait(self, timeout=None):
+        return 0
+
+subprocess.Popen = Child
+code = cli.main(["shift", "--repo", str(folder / "target")])
+print(code, len(starts), *(name in sys.modules for name in sys.argv[3:]))
+"""
+
+
+def test_a_shift_with_crew_repository_set_loads_neither_the_card_program_nor_the_client(monkeypatch, tmp_path):
+    """The shift starts the card program as a child process, so the shift process itself loads neither
+    lifecycle/crew.py nor the client, also when it runs with the key set. A new process runs `ontofactory shift`
+    through cli.main, with a stand-in for the pass and a stand-in for the process start. Its last line holds the exit
+    code, the count of process starts, and for the runner, the card program and the client whether the module is
+    loaded. The home folder of the process and its shift log are in the test's folder."""
+    home, repo = tmp_path / "home", tmp_path / "target"
+    home.mkdir()
+    (repo / ".ontofactory").mkdir(parents=True)
+    (repo / ".ontofactory" / "config.toml").write_text('[engine]\ncell = true\n\n[crew]\nrepository = "widgets"\n',
+                                                       encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    proc = fresh_python(SHIFT_CHILD, str(tmp_path), "ontofactory.lifecycle.runner", "ontofactory.lifecycle.crew",
+                        gitea.__name__)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.splitlines() == ["the stand-in for the pass", "crew: the stand-in for the card program",
+                                        "0 1 True False False"]
+
+
+def imports_with(part):
+    """Each (file name, imported name) of the package's source files where `part` is one part of the dotted name. The
+    client's own file is left out. An import by a string, as importlib makes one, is not seen."""
     found = []
     for path in sorted((SRC / "ontofactory").rglob("*.py")):
         if path.relative_to(SRC).as_posix() == "ontofactory/engine/gitea.py":
@@ -550,8 +645,25 @@ def test_no_source_file_of_the_package_imports_the_client():
                 names = [alias.name for alias in node.names]
             elif isinstance(node, ast.ImportFrom):
                 names = [f"{node.module or ''}.{alias.name}" for alias in node.names]
-            found += [(path.name, name) for name in names if "gitea" in name.split(".")]
-    assert found == []
+            found += [(path.name, name) for name in names if part in name.split(".")]
+    return found
+
+
+def test_one_source_file_of_the_package_imports_the_client():
+    """The rule on who imports the client, read from the source: the first process above loads about half of the
+    package's modules, and neither process sees an import inside a function that it did not run. The package has one
+    import of the client and no other: the line `from ..engine import gitea` of lifecycle/crew.py."""
+    assert imports_with("gitea") == [("crew.py", "engine.gitea")]
+
+
+def test_the_package_imports_the_card_program_in_cli_py_only_and_there_inside_cmd_crew():
+    """lifecycle/crew.py imports the client, so a module that imports it when it loads would load the client too. The
+    package has one import of lifecycle/crew.py: in cli.py, inside cmd_crew. So `ontofactory crew` loads the card
+    program, and no other command does."""
+    assert imports_with("crew") == [("cli.py", "lifecycle.crew")]
+    in_cmd_crew = [ast.unparse(node) for node in ast.walk(ast.parse(inspect.getsource(cli.cmd_crew)))
+                   if isinstance(node, (ast.Import, ast.ImportFrom))]
+    assert in_cmd_crew == ["from .lifecycle import crew"]
 
 
 def test_the_client_imports_the_standard_library_and_on_path_only():

@@ -5,8 +5,9 @@
 The task runs `<this interpreter> -m ontofactory shift --repo PATH` under `conhost.exe --headless`, so no console
 window opens for it or for the git, gh and docker commands it starts. It runs as the operator, only while they are
 signed in, so it has their az, gh and Docker Desktop sign-ins, and Task Scheduler starts no second copy while one
-runs. Each pass writes one line to the shift log (lifecycle/shift.py LOG). The STOP file (lifecycle/runner.py
-STOP_FILE) stops the factory; `schtasks /Delete /TN NAME /F` removes the task.
+runs. Each pass writes one line to the shift log (lifecycle/shift.py LOG). With [crew] repository set, the shift then
+starts the card program as a child process and writes a second line for it, but not while the STOP file exists. The
+STOP file (lifecycle/runner.py STOP_FILE) stops the factory; `schtasks /Delete /TN NAME /F` removes the task.
 
 With --probe-issue N, it also registers `tools/drill_runner.py --repo PATH --probe-issue N` as a second task, named
 "NAME drills". That task runs every 30 minutes, starting 15 minutes after the shift.

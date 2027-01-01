@@ -1,8 +1,9 @@
 """The setup tool for the local Gitea server (tools/gitea_setup.py). A first run makes the container, the accounts,
-the token files, the organization, the repository, the teams, the rule and the first push, in the plan's order, and a
-second run makes nothing that exists. No token, password or key reaches the screen, an argument list or a call record,
-and each run deletes its admin token at its end, also after a failure. --check makes nothing of the kept setup, and
-each of its 15 checks passes on the answers of a real server and fails on a wrong one.
+the token files, the organization, the repository, the teams, the rule and the first push, in the plan's order, with
+the 13 labels of the board after the rule, and a second run makes nothing that exists. No token, password or key
+reaches the screen, an argument list or a call record, and each run deletes its admin token at its end, also after a
+failure. --check makes nothing of the kept setup, and each of its 15 checks passes on the answers of a real server
+and fails on a wrong one.
 
 No test starts docker or a network connection, and one test starts git: it makes the commits of the scratch clone
 under a private home folder. FakeDocker stands in for the tool's docker helper, FakeServer and Script for the client's
@@ -11,7 +12,11 @@ was asked on 2026-12-29, the fakes give what the records of that day hold: the s
 commands and of the token commands with --raw, and the messages of a refused review, of a refused merge call, of a
 token route with no Basic header, of a deleted token and of a missing account, and the seven lines that git printed
 for a refused push (REFUSAL, with the repository and the commit of that day). One form is made up: the message
-`The target couldn't be found.` of a 404 for a thing that is no account.
+`The target couldn't be found.` of a 404 for a thing that is no account. The label routes of FakeServer rest on two
+other sources. A label row holds four of the seven fields that the board test of 2026-12-25 recorded for the answer
+to a label POST, and its color has no # there. The label list, sorted by name and cut into pages, and a second label
+under a name that is there are read from the server's source. One answer of those routes rests on neither: the 403
+with no body for the one label that a test has the fake refuse.
 """
 
 import ast
@@ -81,6 +86,11 @@ REFUSAL = ("remote: \nremote: error:        \nremote: error: User permission den
 ONE_LINE = " ".join(REFUSAL.splitlines())  # what say() prints of it
 MERGE_LIST = {"message": "User not allowed to merge PR"}
 REJECTION = {"state": "REQUEST_CHANGES", "official": True}  # the row of a rejection by crew-review-diff
+# what the tool sends for each of the 13 labels of the board, in the order of gitea.LABELS: a stage label is exclusive
+# and has the color that ran in the board test, and needs/person is not exclusive and has another color
+LABELS = [*({"name": f"stage/{name}", "color": "#1d76db", "exclusive": True} for name in (
+    "intake", "route", "plan", "decide", "implement", "verify", "pr", "ci", "approve", "merge", "deploy", "smoke")),
+    {"name": "needs/person", "color": "#d93f0b", "exclusive": False}]
 
 
 def commit(name):
@@ -227,18 +237,20 @@ class FakeDocker:
 
 
 class FakeServer:
-    """Stands in for gitea._OPEN in a setup run. It keeps accounts, the organization, repositories, teams, rules and
-    branches in memory, finds the account from the token in the header, in the token form and in the Basic form, and
-    records each request. It answers 403 with no header, 401 for a token that was deleted, and a token route with a
-    Basic header only. A role account reads a repository only through a team. A new rule loses, with no error, each
-    name of its approvals list that cannot read pull requests at that moment, and `drop` names an account that it
-    loses anyway. give() sets an answer to give in place of the played one."""
+    """Stands in for gitea._OPEN in a setup run. It keeps accounts, the organization, repositories, teams, rules,
+    branches and labels in memory, finds the account from the token in the header, in the token form and in the Basic
+    form, and records each request. It answers 403 with no header, 401 for a token that was deleted, and a token
+    route with a Basic header only. A role account reads a repository only through a team. A new rule loses, with no
+    error, each name of its approvals list that cannot read pull requests at that moment, and `drop` names an account
+    that it loses anyway. A label list comes sorted by name, in pages of `limit` rows, and a label POST makes a
+    label also under a name that is there. `refused` names a label whose POST gets 403 with no body and makes no
+    label: it stands for a create that a server refuses. give() sets an answer to give in place of the played one."""
 
     def __init__(self, world):
         self.world, self.requests, self.given = world, [], []
         self.accounts, self.org, self.repos = {}, None, {}
         self.teams = {1: {"name": "Owners", "units_map": {}, "repos": set(), "members": set()}}
-        self.health, self.drop = [200], None
+        self.health, self.drop, self.refused = [200], None, None
 
     def give(self, method, pattern, status, data=None):
         """Answer each request with this method, whose path matches the pattern, with (status, data). A status that
@@ -339,6 +351,17 @@ class FakeServer:
                 repo["rule"] = {**body, "branch_name": body["rule_name"], "priority": 1,
                                 "approvals_whitelist_teams": [], "approvals_whitelist_username": kept}
                 return 201, repo["rule"]
+            if repo and rest == "/labels" and method in ("GET", "POST"):
+                held = repo.setdefault("labels", [])  # a repository that a test planted has no such key
+                if method == "POST" and body["name"] == self.refused:
+                    return 403, None
+                if method == "POST":  # the color comes back with no #
+                    held.append(label(max((row["id"] for row in held), default=0) + 1, body["name"],
+                                      body.get("exclusive", False), body["color"].lstrip("#")))
+                    return 201, held[-1]
+                asked = dict(part.split("=") for part in query.split("&"))
+                start = (int(asked["page"]) - 1) * int(asked["limit"])
+                return 200, sorted(held, key=lambda row: row["name"])[start:start + int(asked["limit"])]
         return missing
 
 
@@ -532,6 +555,18 @@ def review(login, **flags):
 
 def main_at(name):
     return 200, {"name": "main", "commit": {"id": commit(name)}}
+
+
+def label(number, name, exclusive, color="1d76db"):
+    """A row of a label list, with four of the fields that the server gives. The color has no #, as in the answer to
+    a label POST that the board test recorded."""
+    return {"id": number, "name": name, "color": color, "exclusive": exclusive}
+
+
+def label_posts(world, start=0):
+    """The body of each label POST for the item repository, from a position of the requests on."""
+    return [request["body"] for request in world.server.requests[start:]
+            if (request["method"], request["path"]) == ("POST", f"{ITEM}/labels")]
 
 
 def own(world):
@@ -729,20 +764,31 @@ def test_a_failed_admin_token_command_is_reported_with_the_failed_account_comman
     ("POST", "/orgs/ontofactory/repos", 409, "POST /orgs/ontofactory/repos gave status 409, want 201"),
     ("PUT", f"/teams/2/members/{BOARD}", 404,
      f"step 10: PUT of the member of the team {BOARD} gave status 404, want 204"),
+    ("GET", rf"{ITEM}/labels\?.*", 500, f"GET {ITEM}/labels page 1: not status 200 with a list (status 500)"),
+    ("POST", f"{ITEM}/labels", 403, f"POST {ITEM}/labels gave status 403, want 201"),
+    ("POST", f"{ITEM}/labels", 200, f"POST {ITEM}/labels gave status 200, want 201"),
     ("GET", f"{ITEM}/branches/main", 500, f"GET {ITEM}/branches/main gave status 500, want 200 or 404")])
 def test_an_answer_that_no_step_expects_stops_the_tool(world, method, path, status, text):
     """Section 4.3. Each step names the statuses that it takes. Another status, or no answer, stops the tool with
-    the call and the status, before the first push, and the admin token is still deleted."""
+    the call and the status, before the first push, and the admin token is still deleted. The label step is one of
+    them: a label list that fails and a label POST that the server refuses each stop the tool. A label POST takes
+    201 only, so one that gets 200 stops the tool too. The tool stops at that call: here the server gives the
+    status to each label POST, and the tool sends one. The line of the label step comes after the last label POST,
+    so it is not on the screen before this stop."""
     world.server.give(method, path, status)
     assert run(world) == 1
-    assert world.screen()[-2:] == [f"FAIL {text}", "admin tokens: 1 found, 1 deleted"] and world.pushes == []
+    lines = world.screen()
+    assert lines[-2:] == [f"FAIL {text}", "admin tokens: 1 found, 1 deleted"] and world.pushes == []
+    if path == f"{ITEM}/labels":  # the two cases of a label POST
+        assert len(label_posts(world)) == 1 and not any(line.startswith("labels of the board:") for line in lines)
 
 
 def test_a_first_run_works_in_the_plans_order(world):
     """A first run makes each thing once, in the plan's order: the repository, the teams, the rule, then the first
-    push of main by crew-sync. By the server's source, a rule that is made before the teams loses crew-review-diff
-    from its approvals list. On a first run no role account has an old token, so the only calls with a Basic header
-    are the three that end the admin token."""
+    push of main by crew-sync. The 13 labels of the board, a step with no number in the plan, come after the rule.
+    By the server's source, a rule that is made before the teams loses crew-review-diff from its approvals list. On
+    a first run no role account has an old token, so the only calls with a Basic header are the three that end the
+    admin token."""
     assert run(world) == 0
     folder = config.GITEA_DIR
     assert world.screen() == [
@@ -754,6 +800,7 @@ def test_a_first_run_works_in_the_plans_order(world):
         f"token digests: written to {folder / 'token-digests'}",
         "organization ontofactory: made", f"repository ontofactory/{REPO}: made",
         *(f"team {name}: made" for name in ROWS), "rule on main: made, 13 of 13 fields equal",
+        "labels of the board: 13 made, 0 there",
         f"role tokens: each of the 4 reads ontofactory/{REPO}", f"main: pushed {commit('origin')[:12]}",
         "admin tokens: 1 found, 1 deleted", "done"]
     assert [event for event in world.events if event[1] in ("POST", "PUT", "PUSH", "DELETE")] == [
@@ -761,8 +808,8 @@ def test_a_first_run_works_in_the_plans_order(world):
         *(event for number, name in enumerate(ROWS, 2) for event in (
             (ADMIN, "POST", "/orgs/ontofactory/teams"), (ADMIN, "PUT", f"/teams/{number}/repos/ontofactory/{REPO}"),
             (ADMIN, "PUT", f"/teams/{number}/members/{name}"))),
-        (ADMIN, "POST", f"{ITEM}/branch_protections"), (SYNC, "PUSH", "origin:refs/heads/main"),
-        (ADMIN, "DELETE", f"/users/{ADMIN}/tokens/1")]
+        (ADMIN, "POST", f"{ITEM}/branch_protections"), *[(ADMIN, "POST", f"{ITEM}/labels")] * 13,
+        (SYNC, "PUSH", "origin:refs/heads/main"), (ADMIN, "DELETE", f"/users/{ADMIN}/tokens/1")]
     assert world.server.org == {"username": "ontofactory", "visibility": "private"}
     assert world.server.repos[REPO]["body"] == {"name": REPO, "private": True, "auto_init": False,
                                                 "default_branch": "main"}
@@ -970,6 +1017,189 @@ def test_a_stored_rule_that_differs_stops_the_tool(world, rule):
             if "branch_protections" in request["path"] and request["method"] != "GET"] == (
                 ["POST"] if rule == "a new rule" else [])
     assert len(world.pushes) == pushes
+
+
+def test_a_first_run_makes_the_13_labels_after_the_rule_and_before_the_first_role_token_read(world):
+    """The label step. On a repository with no label the tool reads the label list in one call and then sends one
+    POST for each of the 13 labels of the board, in the order of gitea.LABELS. A stage label goes with exclusive
+    true and the color that ran in the board test, and needs/person with exclusive false and another color. The
+    step comes after the read-back of the rule and before the first read with a role token."""
+    assert run(world) == 0
+    assert label_posts(world) == LABELS and [body["name"] for body in LABELS] == list(gitea.LABELS)
+    start = world.events.index((ADMIN, "POST", f"{ITEM}/branch_protections"))
+    assert world.events[start:start + 17] == [
+        (ADMIN, "POST", f"{ITEM}/branch_protections"), (ADMIN, "GET", f"{ITEM}/branch_protections/main"),
+        (ADMIN, "GET", f"{ITEM}/labels{PAGE}"), *[(ADMIN, "POST", f"{ITEM}/labels")] * 13, (BOARD, "GET", ITEM)]
+
+
+def test_a_run_makes_each_label_that_the_repository_lacks_and_no_other(world):
+    """The label step. Here the repository holds 5 of the 13 labels. The run sends 8 POST calls, one for each name
+    that the list lacks, in the order of gitea.LABELS, and none for a name that is there. Its line has both counts,
+    and the repository then holds each of the 13 names once."""
+    assert run(world) == 0
+    world.screen()
+    there = ("stage/route", "stage/verify", "stage/ci", "stage/smoke", "needs/person")
+    held = world.server.repos[REPO]["labels"]
+    held[:] = [row for row in held if row["name"] in there]
+    requests = len(world.server.requests)
+    assert run(world) == 0
+    made = label_posts(world, requests)
+    assert len(made) == 8 and made == [body for body in LABELS if body["name"] not in there]
+    assert "labels of the board: 8 made, 5 there" in world.screen()
+    assert sorted(row["name"] for row in held) == sorted(gitea.LABELS)
+
+
+def test_the_label_list_is_read_to_its_first_empty_page_and_a_label_on_page_2_is_not_made_again(world):
+    """The label step. The tool reads the label list in pages of 50 rows, up to the first empty page. Here the
+    repository holds 60 labels of a person, whose names sort before the names of the board, and stage/plan, which is
+    row 61 of the list and so on its second page. The list costs three GET calls, for page 1, 2 and 3. The run makes
+    the 12 other labels and no second stage/plan."""
+    assert run(world) == 0
+    world.screen()
+    held = world.server.repos[REPO]["labels"]
+    held[:] = [*(label(100 + number, f"area/{number:02d}", False) for number in range(60)),
+               *(row for row in held if row["name"] == "stage/plan")]
+    assert sorted(row["name"] for row in held).index("stage/plan") == 60
+    requests = len(world.server.requests)
+    assert run(world) == 0
+    assert [request["path"] for request in world.server.requests[requests:]
+            if request["method"] == "GET" and "/labels" in request["path"]] == [
+        f"{ITEM}/labels?limit=50&page={page}" for page in (1, 2, 3)]
+    assert label_posts(world, requests) == [body for body in LABELS if body["name"] != "stage/plan"]
+    assert "labels of the board: 12 made, 1 there" in world.screen()
+
+
+def test_a_label_with_another_name_is_not_read_and_does_not_stop_the_tool(world):
+    """The label step. The tool reads the 13 names of gitea.LABELS in the label list and no other label, also none
+    whose name starts with stage/. It compares the whole name, so stage/planning, which starts with the name
+    stage/plan, is another label. It compares each letter as it is, so Stage/Plan is another label too. Here the
+    repository holds none of the 13 and six labels of a person. Under a name of the board five of them would stop
+    the tool: stage/custom is there two times and is not exclusive, stage/planning and Stage/Plan are not
+    exclusive, and needs/people is exclusive. The run makes the 13 labels, counts no label of the person as there,
+    ends with done and sends no other write to a label path."""
+    assert run(world) == 0
+    world.screen()
+    world.server.repos[REPO]["labels"][:] = [label(21, "stage/custom", False), label(22, "stage/custom", False),
+                                             label(23, "needs/people", True), label(24, "bug", False),
+                                             label(25, "stage/planning", False), label(26, "Stage/Plan", False)]
+    requests = len(world.server.requests)
+    assert run(world) == 0
+    lines = world.screen()
+    assert lines[-1] == "done" and "labels of the board: 13 made, 0 there" in lines
+    assert label_posts(world, requests) == LABELS
+    assert [request["method"] for request in world.server.requests[requests:] if "/labels" in request["path"]] == [
+        "GET", "GET", *["POST"] * 13]
+
+
+# the 13 labels of the board as the rows that a label list holds after the tool made them
+LABEL_ROWS = [label(number, body["name"], body["exclusive"], body["color"].lstrip("#"))
+              for number, body in enumerate(LABELS, 1)]
+# each case: the first page of the label list, and the text of the stop after `FAIL labels of the board: `. The list
+# of each case lacks 11 or more of the 13 labels, so a run that went on would make them
+LABEL_FAULTS = {
+    "a stage label that is not exclusive": (
+        [label(1, "stage/plan", False)], "stage/plan is there with another exclusive value"),
+    "needs/person that is exclusive": (
+        [label(1, "needs/person", True)], "needs/person is there with another exclusive value"),
+    "a stage label with no exclusive value": (
+        [{"id": 1, "name": "stage/plan", "color": "1d76db"}], "stage/plan is there with another exclusive value"),
+    "needs/person with no exclusive value": (
+        [{"id": 1, "name": "needs/person", "color": "d93f0b"}], "needs/person is there with another exclusive value"),
+    "a stage label whose exclusive value is the number 1": (
+        [label(1, "stage/plan", 1)], "stage/plan is there with another exclusive value"),
+    "needs/person whose exclusive value is the number 0": (
+        [label(1, "needs/person", 0)], "needs/person is there with another exclusive value"),
+    "a stage label that is there twice": (
+        [label(1, "stage/verify", True), label(2, "stage/verify", True)], "stage/verify is there 2 times"),
+    "needs/person that is there three times": (
+        [label(number, "needs/person", False) for number in (1, 2, 3)], "needs/person is there 3 times"),
+    "a stage label that is there twice, first with another exclusive value": (
+        [label(1, "stage/plan", False), label(2, "stage/plan", True)], "stage/plan is there 2 times"),
+    "a row with no name": (
+        [label(1, "stage/plan", True), {"id": 2, "color": "1d76db", "exclusive": True}],
+        "a row of the label list has no usable name"),
+    "a row whose name is no text": (
+        [{"id": 1, "name": 7, "color": "1d76db", "exclusive": True}], "a row of the label list has no usable name"),
+    "a row that is no object": (
+        [label(1, "stage/plan", True), "stage/route"], "a row of the label list has no usable name"),
+    "a row with no name before a stage label": (
+        [{"id": 1, "color": "1d76db", "exclusive": True}, label(2, "stage/plan", True)],
+        "a row of the label list has no usable name"),
+    "a stage label that is not exclusive before a row with no name": (
+        [label(1, "stage/plan", False), {"id": 2, "color": "1d76db", "exclusive": True}],
+        "a row of the label list has no usable name"),
+    "a stage label that is there twice before a row whose name is no text": (
+        [label(1, "stage/verify", True), label(2, "stage/verify", True),
+         {"id": 3, "name": 7, "color": "1d76db", "exclusive": True}], "a row of the label list has no usable name"),
+    # the two stops for each of the 13 names. The first row of each list is a label of the board as the tool makes
+    # it, under another name: the name before the wrong one in gitea.LABELS, or the last name for the first one
+    **{f"{row['name']} that is there twice after another label of the board": (
+        [LABEL_ROWS[number - 1], row, {**row, "id": 14}], f"{row['name']} is there 2 times")
+       for number, row in enumerate(LABEL_ROWS)},
+    **{f"{row['name']} with the other exclusive value after another label of the board": (
+        [LABEL_ROWS[number - 1], {**row, "exclusive": not row["exclusive"]}],
+        f"{row['name']} is there with another exclusive value") for number, row in enumerate(LABEL_ROWS)},
+}
+
+
+@pytest.mark.parametrize("fault", LABEL_FAULTS)
+def test_a_label_list_that_the_tool_does_not_take_stops_it_before_the_first_label_post(world, fault):
+    """The label step. The tool changes no label that it finds. So it stops at one of the 13 labels that is there
+    more than once, and at one whose exclusive value is not the wanted one: true for a stage label and false for
+    needs/person. A row with no exclusive value has neither. The number 1 is not true and the number 0 is not false:
+    Python counts each of these pairs as equal, so a comparison by value would take a stage label with 1 and a
+    needs/person with 0. The count of a name is tested before its exclusive value. Both are tested for each of the
+    13 names. The text of the stop names the wrong label, and its count is the count of the rows with that name,
+    also when the list holds another label of the board before it. The tool also stops at a row of the list that
+    is no object or has no text as its name, because it cannot tell which label that row is. It reads each row for
+    that, so such a row before a good one stops it too, and it reads the rows first: after a wrong label of the
+    board the stop still has the text of the row. Each stop has its text after `FAIL labels of the board: `. It
+    comes before the first label POST and the first push: the two reads of the list are the only calls on a label
+    path. The line of the label step comes after the checks, so it is not on the screen: no line there starts with
+    `labels of the board:`. The admin token is still deleted."""
+    rows, text = LABEL_FAULTS[fault]
+    world.server.give("GET", re.escape(f"{ITEM}/labels{PAGE}"), 200, rows)
+    assert run(world) == 1
+    lines = world.screen()
+    assert lines[-2:] == [f"FAIL labels of the board: {text}", "admin tokens: 1 found, 1 deleted"]
+    assert not any(line.startswith("labels of the board:") for line in lines)
+    assert [request["method"] for request in world.server.requests if "/labels" in request["path"]] == ["GET", "GET"]
+    assert world.pushes == []
+
+
+@pytest.mark.parametrize("name", gitea.LABELS)
+def test_a_label_post_that_the_server_refuses_stops_the_tool_at_that_call_also_for_a_later_name(world, name):
+    """The label step. Each label POST must get 201, the first one and each later one: a run that went on after a
+    refused create would say `13 made` for a repository that lacks a label. Here the repository has no label, and
+    the server refuses the create of one of the 13 names and takes each other one. The tool stops at the POST of
+    that name, with the line of a call that got another status than the wanted one, which does not name the label.
+    Before that call it made each name that comes earlier in gitea.LABELS. After it, it sends no label POST, does
+    not say the line of the label step and pushes nothing. The admin token is still deleted."""
+    world.server.refused = name
+    assert run(world) == 1
+    lines, earlier = world.screen(), gitea.LABELS.index(name)
+    assert lines[-2:] == [f"FAIL POST {ITEM}/labels gave status 403, want 201", "admin tokens: 1 found, 1 deleted"]
+    assert label_posts(world) == LABELS[:earlier + 1]
+    assert [row["name"] for row in world.server.repos[REPO]["labels"]] == list(gitea.LABELS[:earlier])
+    assert not any(line.startswith("labels of the board:") for line in lines) and world.pushes == []
+
+
+def test_a_label_of_the_board_with_another_color_does_not_stop_the_tool_and_gets_no_write(world):
+    """The label step. The tool compares no color: the server gives a color back with no #, so each stored color
+    differs from the sent text. Here stage/plan also has another color than the tool sends. The run ends with done.
+    It sends the two reads of the label list and no write to a label path, and the label keeps its color."""
+    assert run(world) == 0
+    world.screen()
+    plan = next(row for row in world.server.repos[REPO]["labels"] if row["name"] == "stage/plan")
+    assert plan["color"] == "1d76db"
+    plan["color"] = "ffffff"
+    requests = len(world.server.requests)
+    assert run(world) == 0
+    lines = world.screen()
+    assert lines[-1] == "done" and "labels of the board: 0 made, 13 there" in lines
+    assert [request["method"] for request in world.server.requests[requests:] if "/labels" in request["path"]] == [
+        "GET", "GET"]
+    assert plan["color"] == "ffffff"
 
 
 def test_role_tokens_go_to_one_file_each_with_the_tested_scopes(world):
@@ -1185,6 +1415,7 @@ def test_a_second_run_makes_nothing(world):
         *(f"token of {role}: there" for role in ROLES), f"token digests: written to {folder / 'token-digests'}",
         "organization ontofactory: there", f"repository ontofactory/{REPO}: there",
         *(f"team {name}: there" for name in ROWS), "rule on main: there, 13 of 13 fields equal",
+        "labels of the board: 0 made, 13 there",
         f"role tokens: each of the 4 reads ontofactory/{REPO}", "main: there", "admin tokens: 1 found, 1 deleted",
         "done"]
 

@@ -177,6 +177,10 @@ def parser() -> argparse.ArgumentParser:
     command("shift", cmd_shift, "one scheduled pass: run at most one ready factory:go issue, unless STOP is set, "
                                 "the day cap is reached or another shift holds the lease")
 
+    command("crew", cmd_crew, "write one card for each item of the run record to the board of the local Gitea "
+                              "server, an issue in the repository that [crew] repository names; a run writes what "
+                              "differs and nothing else")
+
     p = command("metrics", cmd_metrics, "summarize factory-runs/lifecycle.json and the approval lines in the "
                                         "factory log, factory-runs/attempts.jsonl, and count the fingerprints of "
                                         "failed verify attempts in that log")
@@ -725,19 +729,50 @@ def cmd_receipt(args, repo: Path, config) -> int:
 
 # ---------------------------------------------------------------- measurement
 def cmd_shift(args, repo: Path, config) -> int:
-    """One pass, with a line in the shift log, which a pass that Task Scheduler starts has instead of a console."""
+    """One pass, with a line in the shift log, which a pass that Task Scheduler starts has instead of a console. With
+    [crew] repository set, and not while STOP exists, the card program then runs as a child process (shift.crew), and
+    the log gets a second line for it, marked `crew:`. That line holds what shift.crew returned: the last line of the
+    child's output that is not empty, or a text that names the exit code of a child with no such line or the limit of
+    a child that ran to it. After a call of shift.crew that raised an error, the line names the type of that error.
+    The exit code is the code of the pass. When the second line cannot be written or printed, the function prints a
+    text to stderr and, when that print raises no error, still returns the code of the pass, and an error from the
+    write or the print of the line of the pass ends the command before the child starts."""
     from datetime import datetime, timezone
 
     from .lifecycle import shift
+
+    def log(text: str) -> None:
+        shift.LOG.parent.mkdir(parents=True, exist_ok=True)
+        with shift.LOG.open("a", encoding="utf-8") as f:
+            f.write(f"{datetime.now(timezone.utc).isoformat(timespec='seconds')} {repo.name}: {text}\n")
 
     try:
         said, code = shift.shift(repo, config), 0
     except Exception as exc:  # the log line is the only trace a scheduled pass leaves
         said, code = f"failed: {type(exc).__name__}: {exc}", 1
-    said = " ".join(said.split())  # one line per pass
-    shift.LOG.parent.mkdir(parents=True, exist_ok=True)
-    with shift.LOG.open("a", encoding="utf-8") as log:
-        log.write(f"{datetime.now(timezone.utc).isoformat(timespec='seconds')} {repo.name}: {said}\n")
+    said = " ".join(said.split())  # one line for the pass
+    log(said)
+    print(said)
+    if config.crew.repository:
+        try:
+            line = shift.crew(repo)
+        except Exception as exc:
+            line = f"could not run: {type(exc).__name__}"
+        if line is not None:
+            try:
+                log(f"crew: {line}")
+                print(f"crew: {line}")
+            except Exception as exc:
+                print(f"crew: its line was not written to the shift log or was not printed: {type(exc).__name__}",
+                      file=sys.stderr)
+    return code
+
+
+def cmd_crew(args, repo: Path, config) -> int:
+    """One run of the card program (lifecycle/crew.py): the line that says what the run did, and its exit code."""
+    from .lifecycle import crew
+
+    said, code = crew.run(repo, config)
     print(said)
     return code
 

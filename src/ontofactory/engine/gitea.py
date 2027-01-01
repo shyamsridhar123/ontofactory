@@ -7,8 +7,9 @@ status path, its pages() reads a list to the first empty page, and its push() ru
 URL with the header in git's environment, so the token is in no argument list and the clone gets no remote. That git
 process opens a connection of its own, to the same URL.
 
-No module of the package imports this one. tools/gitea_setup.py uses it, and the two time limits are set for that
-tool. HTTP_TIMEOUT_S limits each socket operation, not a whole call, and a reply has no size limit. A push that
+One module of the package imports this one: lifecycle/crew.py, the card program. tools/gitea_setup.py uses it too,
+and the two time limits are set for that tool: the card program sets a shorter one for its calls (Gitea.timeout).
+HTTP_TIMEOUT_S limits each socket operation, not a whole call, and a reply has no size limit. A push that
 reaches PUSH_TIMEOUT_S returns None for its exit code after git is killed. A helper process of git can go on and
 finish that push, so None does not show that nothing arrived. While the server is down, another local process can
 listen on the port and get the header.
@@ -33,6 +34,13 @@ PORT = 3900
 ORG = "ontofactory"
 BRANCH = "main"
 ROLES = ("crew-board", "crew-sync", "crew-author", "crew-review-diff")
+STAGE_LABEL = "stage/"  # a label whose name starts with this is the card program's (lifecycle/crew.py)
+PERSON_LABEL = "needs/person"
+# the 13 labels of a board. The stage names are a copy of STAGES in lifecycle/model.py, which this module does not
+# import; a test keeps the two in step
+LABELS = tuple(STAGE_LABEL + name for name in (
+    "intake", "route", "plan", "decide", "implement", "verify", "pr", "ci", "approve", "merge", "deploy", "smoke",
+)) + (PERSON_LABEL,)
 # a copy of the list in Runner._git_proc (lifecycle/runner.py), which is local there; a test keeps the two in step
 HARDENED = ["-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false",
             "-c", "maintenance.auto=false", "-c", "gc.auto=0"]
@@ -64,10 +72,10 @@ class GiteaError(RuntimeError):
 
 
 def request(method: str, path: str, authorization: str | None = None,
-            body: dict | None = None) -> tuple[int, object]:
+            body: dict | None = None, timeout: float = HTTP_TIMEOUT_S) -> tuple[int, object]:
     """One request for URL + path. Returns (status, data) for each answer of the server, an error status and a
     redirect status included: data is the parsed JSON, else the text, else None for an empty body. Raises GiteaError
-    with status None when the server gives no answer or one that ends early."""
+    with status None when the server gives no answer or one that ends early. timeout limits each socket operation."""
     # no #: urllib sends nothing after it, so a query that follows it would not reach the server
     if not path.startswith("/") or re.search(r"[\s#\x00-\x1f\x7f-\x9f]", path):
         raise ValueError("a request path starts with / and holds no white space, no control character and no #: "
@@ -82,7 +90,7 @@ def request(method: str, path: str, authorization: str | None = None,
     req = urllib.request.Request(URL + path, method=method, data=data, headers=headers)
     try:
         try:
-            with _OPEN(req, timeout=HTTP_TIMEOUT_S) as reply:
+            with _OPEN(req, timeout=timeout) as reply:
                 status, raw = reply.status, reply.read()
         except urllib.error.HTTPError as exc:  # an error status, or the redirect that the opener does not follow
             status, raw = exc.code, exc.read()
@@ -90,7 +98,10 @@ def request(method: str, path: str, authorization: str | None = None,
     except (OSError, http.client.HTTPException) as exc:
         reason = str(getattr(exc, "reason", exc))
         if authorization:
-            reason = reason.replace(authorization, "***")  # an error text can echo a header
+            # an error text can echo the header, or its credential alone: the part after the scheme
+            for secret in (authorization, authorization.partition(" ")[2]):
+                if secret:
+                    reason = reason.replace(secret, "***")
         raise GiteaError(f"{method} {path}: no answer from {URL}: {reason}") from None
     if not raw:
         return status, None
@@ -112,6 +123,8 @@ def git_env() -> dict[str, str]:
 class Gitea:
     """The calls and pushes of one account. The token stays in memory for the life of the object."""
 
+    timeout: float = HTTP_TIMEOUT_S  # of each socket operation of a call; the card program sets a shorter one
+
     def __init__(self, token: str) -> None:
         if not isinstance(token, str) or not re.fullmatch("[0-9a-f]{40}", token):
             raise ValueError("a Gitea token is 40 lower-case hex characters")  # never the value
@@ -131,7 +144,7 @@ class Gitea:
         entry = {"method": method, "path": path, "status": None}
         self.calls.append(entry)  # the status stays None when request raises
         authorization = f"Basic {self._basic}" if basic else f"token {self._token}"
-        status, data = request(method, "/api/v1" + path, authorization, body)
+        status, data = request(method, "/api/v1" + path, authorization, body, self.timeout)
         entry["status"] = status
         return status, data
 

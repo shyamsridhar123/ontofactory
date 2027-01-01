@@ -13,7 +13,9 @@ folder. Without --check the tool makes what is missing, in this order, and a sec
 4. the organization, the repository, one team for each role account and one for crew-owner, then the rule on main.
    The rule comes after the teams: by the server's source, the approvals list of a new rule keeps only an account
    that can read pull requests at that moment, and the server sends no error for a name that it drops;
-5. the first push of main with the token of crew-sync, from the checkout's origin ref of [project] default_branch.
+5. the 13 labels of the board on that repository (gitea.LABELS): one exclusive label stage/<name> for each stage
+   of an item, and needs/person, which is not exclusive. The card program, ontofactory crew, puts them on its cards;
+6. the first push of main with the token of crew-sync, from the checkout's origin ref of [project] default_branch.
 
 With --check the tool makes nothing of that setup. It runs 15 checks on the running server, with a scratch repository
 for the checks that write, and prints one line for each check that ran and then PASS or FAIL.
@@ -514,6 +516,32 @@ def rule(admin: Gitea, repo: str) -> None:
     say(f"rule on {gitea.BRANCH}: {state}, {len(RULE)} of {len(RULE)} fields equal")
 
 
+def labels(admin: Gitea, repo: str) -> None:
+    """The labels of the board, a step with no number: the 13 names of gitea.LABELS, which the card program
+    (lifecycle/crew.py) puts on its cards. A stage label is exclusive, so that one label call of the program moves a
+    card from one stage to another, and needs/person is not. The tool makes each of the 13 that the label list
+    lacks. One that is there more than once, or with another exclusive value, stops the tool before it makes a
+    label: it changes no label that it finds. So does a row of the list with no usable name. The tool compares no
+    color, which the server gives back with no #, and it reads no label with another name. The color of a stage
+    label is the one that ran in the board test."""
+    path = f"/repos/{gitea.ORG}/{repo}/labels"
+    exclusive = {name: name.startswith(gitea.STAGE_LABEL) for name in gitea.LABELS}  # the wanted value of each name
+    rows = admin.pages(path)
+    if not all(isinstance(at(row, "name"), str) for row in rows):
+        stop("labels of the board: a row of the label list has no usable name")
+    held = {name: [row for row in rows if row["name"] == name] for name in gitea.LABELS}
+    for name, same in held.items():
+        if len(same) > 1:
+            stop(f"labels of the board: {name} is there {len(same)} times")
+        if same and same[0].get("exclusive") is not exclusive[name]:
+            stop(f"labels of the board: {name} is there with another exclusive value")
+    missing = [name for name in gitea.LABELS if not held[name]]
+    for name in missing:
+        want(admin.call("POST", path, {"name": name, "color": "#1d76db" if exclusive[name] else "#d93f0b",
+                                       "exclusive": exclusive[name]}), 201, f"POST {path}")
+    say(f"labels of the board: {len(missing)} made, {len(held) - len(missing)} there")
+
+
 def first_push(admin: Gitea, sync: str, path: Path, repo: str, branch: str) -> None:
     """Step 12: when the repository has no main, push the commit of the checkout's origin ref of its default branch
     to main, with the token of crew-sync, and read the branch back. The tool runs no fetch."""
@@ -560,7 +588,8 @@ def end_admin(admin: Gitea, name: str) -> tuple[bool, int, int | None]:
 
 
 def setup(path: Path) -> int:
-    """Steps 1 to 14. Step 14 runs in finally, also after a failure and after Ctrl-C."""
+    """Steps 1 to 14, with the labels of the board after step 11. Step 14 runs in finally, also after a failure and
+    after Ctrl-C."""
     repo, branch = target(path)
     config.GITEA_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)  # before the tool makes a thing to save there
     container(make=True)
@@ -577,6 +606,7 @@ def setup(path: Path) -> int:
         repository(admin, repo)
         teams(admin, repo)
         rule(admin, repo)  # after the teams: before them the server drops crew-review-diff from the approvals list
+        labels(admin, repo)
         # step 13 runs before step 12: at the push, a kept token that the server no longer knows fails with no remedy
         refused = []
         for role in gitea.ROLES:  # the one test that a kept token file still fits the server
