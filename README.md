@@ -55,7 +55,7 @@
 
 ## Lights out
 
-`ontofactory shift` is one pass of the factory. `tools/shift_task.py` registers it with Task Scheduler to run every 30 minutes, and each pass moves at most one item on. A shift starts nothing until [`[intake] allow`](docs/configuration.md) and `[engine] day_cap_usd` are set, plus `usd_per_mtok` in the agent cell. On the Python path, a test-lane item can proceed without human approval if `[approval] approver` is set. The larkspur-erp sandbox sets a simulated approver. A proof-lane item waits for a person at decide, and an agent or a check rule can move a test-lane item to the proof lane. A failed stage waits for a person.
+`ontofactory shift` is one pass of the factory. `tools/shift_task.py` registers it with Task Scheduler to run every 30 minutes, and each pass moves at most one item on. A shift starts no item until [`[intake] allow`](docs/configuration.md) and `[engine] day_cap_usd` are set, plus `usd_per_mtok` in the agent cell. On the Python path, a test-lane item can proceed without human approval if `[approval] approver` is set. The larkspur-erp sandbox sets a simulated approver. A proof-lane item waits for a person at decide, and an agent or a check rule can move a test-lane item to the proof lane. A failed stage waits for a person.
 
 | Guard | Setting | What it does |
 | --- | --- | --- |
@@ -145,6 +145,7 @@ Command | What it does
 `plan` | Runs intake, route and plan for an item
 `run` | Starts or resumes an item, and stops when a stage waits or fails
 `shift` | Runs one scheduled pass of the factory
+`crew` | Writes one card for each item of the run record to the board of the [local Gitea server](docs/configuration.md#the-local-gitea-server)
 `prove` | Checks an item's spec against the code
 `qualify-frappe` | Runs [isolated Frappe checks](docs/bend-frappe.md) and can prepare a [private cold-site baseline](docs/bend-frappe.md#first-upgrade-of-a-private-cold-site) for review; does not enroll or release the application
 `restore-frappe` | [Restores a retained synthetic site](docs/bend-frappe.md#recover-after-a-runner-restart) and checks the saved order and files in a fresh offline stack; does not rebuild or deploy
