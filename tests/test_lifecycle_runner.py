@@ -2,6 +2,7 @@
 with a local bare origin, so branches, commits, push, merge and deploy really happen."""
 
 import hashlib
+import io
 import json
 import math
 import os
@@ -9,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -1847,6 +1849,114 @@ def test_a_fingerprint_takes_the_type_from_the_part_of_the_pytest_output_that_ho
     short = [banner("FAILURES"), f"{'_' * 20} test_x[a b] {'_' * 20}", "tests/test_orders.py:4: in helper",
              "    return d['SO-7']", "E   KeyError: 'SO-7'"]
     assert fp(*short, summary=[failed]) == x
+
+
+def test_pytest_fingerprint_ignores_captured_reports_and_other_failures():
+    from ontofactory.lifecycle.runner import failure_fingerprint
+
+    output = """==================== FAILURES ====================
+____________________ test_outer ____________________
+/tmp/my lib/test_outer.py:12: LookupError
+-------------------- Captured stdout call --------------------
+==================== FAILURES ====================
+____________________ test_inner ____________________
+test_inner.py:3: KeyError
+==================== short test summary info ====================
+FAILED test_inner.py::test_inner - KeyError
+==================== short test summary info ====================
+FAILED test_outer.py::test_outer - LookupError"""
+    assert failure_fingerprint("tests", output) == "tests|test_outer.py::test_outer|LookupError"
+
+    xpass = """==================== FAILURES ====================
+____________________ test_xpass ____________________
+[XPASS(strict)] fixed
+____________________ test_other ____________________
+test_outer.py:42: ValueError
+==================== short test summary info ====================
+FAILED test_outer.py::test_xpass
+FAILED test_outer.py::test_other - ValueError"""
+    assert failure_fingerprint("tests", xpass) == "tests|test_outer.py::test_xpass"
+    assert failure_fingerprint("tests", "FAILED test_example.py::test_example") == "tests|test_example.py::test_example"
+
+
+def test_unittest_fingerprint_uses_the_report_and_keeps_the_first_traceback_type():
+    from ontofactory.lifecycle.runner import failure_fingerprint
+
+    header = "ERROR: test_real (example.Tests.test_real)"
+    printed = "ERROR: test_printed (example.Tests.test_printed)\n"
+    for exception in ("StopIteration", "SystemExit: 3", "subprocess.TimeoutExpired: timed out"):
+        actual = failure_fingerprint("tests", printed + unittest_report(header, exception))
+        assert actual == f"tests|example.Tests.test_real|{exception.split(':')[0]}"
+    chained = "KeyError: 'a'\n\nDuring handling of the above exception, another exception occurred:\n\n"
+    chained += "Traceback (most recent call last):\n    raise ValueError\nValueError"
+    assert failure_fingerprint("tests", unittest_report(header, chained)) == "tests|example.Tests.test_real|KeyError"
+
+
+def test_unittest_fingerprint_keeps_the_parent_id_for_a_real_subtest():
+    class Example(unittest.TestCase):
+        def test_value(self):
+            with self.subTest("example", n=1):
+                self.assertEqual(1, 2)
+
+    Example.__qualname__ = "Example"
+    output = io.StringIO()
+    result = unittest.TextTestRunner(stream=output).run(Example("test_value"))
+    assert len(result.failures) == 1
+    expected_id = f"{Example.__module__}.{Example.__qualname__}.test_value"
+    assert runner_mod.failure_fingerprint("tests", output.getvalue()) == f"tests|{expected_id}|AssertionError"
+
+
+def test_pytest_fingerprint_ignores_an_indented_header_in_a_real_traceback(tmp_path):
+    test_file = tmp_path / "test_report.py"
+    test_file.write_text(
+        'def test_fixture():\n'
+        '    output = """\n'
+        '___ fake_header ___\n'
+        '"""\n'
+        '    assert not output\n',
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", test_file.name],
+        cwd=tmp_path, capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert runner_mod.failure_fingerprint("tests", result.stdout) == "tests|test_report.py::test_fixture|AssertionError"
+
+
+
+def test_pytest_fingerprint_ignores_a_location_in_an_exception_message(tmp_path):
+    test_file = tmp_path / "test_message.py"
+    test_file.write_text(
+        'def test_message():\n'
+        '    raise ValueError("input.py:1: Invalid")\n',
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", test_file.name],
+        cwd=tmp_path, capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert runner_mod.failure_fingerprint("tests", result.stdout) == "tests|test_message.py::test_message|ValueError"
+
+
+def test_pytest_fingerprint_uses_the_session_before_the_selected_summary(tmp_path):
+    output = []
+    for name, exception in (("first", "KeyError"), ("second", "ValueError")):
+        test_file = tmp_path / f"test_{name}.py"
+        test_file.write_text(
+            f'def test_{name}():\n'
+            f'    raise {exception}("failure")\n',
+            encoding="utf-8",
+        )
+        result = subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", test_file.name],
+            cwd=tmp_path, capture_output=True, text=True, timeout=30,
+        )
+        assert result.returncode == 1, result.stdout + result.stderr
+        output.append(result.stdout)
+    actual = runner_mod.failure_fingerprint("tests", "\n".join(output))
+    assert actual == "tests|test_second.py::test_second|ValueError"
 
 
 def test_tail_strips_terminal_colour_codes():
